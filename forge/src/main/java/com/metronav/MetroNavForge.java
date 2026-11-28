@@ -1,6 +1,6 @@
 package com.metronav;
 
-import com.metronav.gui.MapScreen;
+import com.metronav.gui.MapScreenImpl;
 import com.metronav.nav.NavigationSession;
 import com.metronav.render.NavHud;
 import com.metronav.render.NavWorldRenderer;
@@ -62,7 +62,7 @@ public final class MetroNavForge {
             if (openMapKey != null) {
                 while (openMapKey.consumeClick()) {
                     if (mc.level != null && mc.player != null) {
-                        mc.setScreen(new MapScreen());
+                        mc.setScreen(new MapScreenImpl());
                     }
                 }
             }

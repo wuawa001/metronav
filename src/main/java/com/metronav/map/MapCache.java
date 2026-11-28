@@ -1,40 +1,57 @@
 package com.metronav.map;
 
 import com.metronav.nav.RailwayIndex;
-import com.mojang.blaze3d.platform.NativeImage;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.texture.DynamicTexture;
-import net.minecraft.core.BlockPos;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.ChunkAccess;
-import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.level.material.MapColor;
-
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import com.mojang.blaze3d.platform.NativeImage;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.level.material.MapColor;
+import net.minecraft.client.multiplayer.ClientLevel;
 
-/**
- * Top-down map: samples chunk columns into a 512x512 texture on the render thread
- * (throttled budget per frame), caches per chunk, and stamps metro route lines
- * into a transparent overlay texture.
- */
 public class MapCache {
     public static final int SIZE = 512;
-    /** Number of Xaero regions per side composited into one texture. */
     public static final int GRID = 6;
-    public static final int TEX_SIZE = GRID * SIZE;
+    public static final int TEX_SIZE = 3072;
     public static final ResourceLocation BASE_LOC = new ResourceLocation("metronav", "map_base");
     public static final ResourceLocation OVERLAY_LOC = new ResourceLocation("metronav", "map_overlay");
 
-    private static final class ChunkSample {
-        long time;
-        final int[] rgba = new int[256];
+    private static final MapCache INSTANCE = new MapCache();
+
+    public static MapCache get() {
+        return INSTANCE;
     }
+
+    public static final class RegionTile {
+        public final int rx;
+        public final int rz;
+        public final ResourceLocation loc;
+        public final NativeImage img;
+        public final DynamicTexture tex;
+
+        public RegionTile(int rx, int rz, ResourceLocation loc, NativeImage img, DynamicTexture tex) {
+            this.rx = rx;
+            this.rz = rz;
+            this.loc = loc;
+            this.img = img;
+            this.tex = tex;
+        }
+    }
+
+    private final Map<Long, RegionTile> regionTiles = new LinkedHashMap<>();
+    private final Set<Long> xaeroApplied = new HashSet<>();
 
     private NativeImage base;
     private NativeImage overlay;
@@ -50,207 +67,281 @@ public class MapCache {
     private final List<Long> pending = new ArrayList<>();
     private RailwayIndex index;
     private XaeroMapSource xaero;
-    private int xaeroAppliedX = Integer.MIN_VALUE;
-    private int xaeroAppliedZ;
-    private final java.util.Set<Long> xaeroApplied = new java.util.HashSet<>();
-    private int texSize = SIZE;
+    private int texSize = 512;
+    private String lastWorldKey = "";
+    private long lastBgTickMs = 0L;
+    private long lastDetectTryMs = 0L;
 
-    public void setIndex(RailwayIndex index) {
-        if (this.index == index) {
+    public MapCache() {
+    }
+
+    public XaeroMapSource getXaero() {
+        return this.xaero;
+    }
+
+    public Collection<RegionTile> getRegionTiles() {
+        return this.regionTiles.values();
+    }
+
+    public boolean hasRegionTiles() {
+        return !this.regionTiles.isEmpty();
+    }
+
+    public boolean hasRegionTile(int rx, int rz) {
+        return this.regionTiles.containsKey(key(rx, rz));
+    }
+
+    public void checkWorldChange(Minecraft client) {
+        if (client == null || client.level == null) {
             return;
         }
-        this.index = index;
-        if (regionSet && overlay != null) {
-            stampRoutes();
-            overlayDirty = true;
-        }
-    }
-
-    public void setXaero(XaeroMapSource source) {
-        this.xaero = source;
-        this.xaeroAppliedX = Integer.MIN_VALUE;
-        this.xaeroApplied.clear();
-        this.texSize = source != null ? TEX_SIZE : SIZE;
-    }
-
-    public int texSize() {
-        return texSize;
-    }
-
-    public int regionX0() {
-        return anchorX - texSize / 2;
-    }
-
-    public int regionZ0() {
-        return anchorZ - texSize / 2;
-    }
-
-    public int baseTexture() {
-        return baseTex != null ? baseTex.getId() : -1;
-    }
-
-    public boolean ready() {
-        return registered;
-    }
-
-    public void updateRegion(ClientLevel level, int viewCX, int viewCZ) {
-        if (xaero != null) {
-            int rx = Math.floorDiv(viewCX, SIZE);
-            int rz = Math.floorDiv(viewCZ, SIZE);
-            boolean need = !regionSet;
-            if (regionSet) {
-                // Rebuild only when the view reaches the outer ring of the composite,
-                // so dragging inside the composite stays cheap.
-                int baseRX = Math.floorDiv(anchorX - texSize / 2, SIZE);
-                int baseRZ = Math.floorDiv(anchorZ - texSize / 2, SIZE);
-                need = rx <= baseRX || rx >= baseRX + GRID - 1
-                        || rz <= baseRZ || rz >= baseRZ + GRID - 1;
-            }
-            if (need) {
-                anchorX = rx * SIZE;
-                anchorZ = rz * SIZE;
-                regionSet = true;
-                if (base == null) {
-                    base = new NativeImage(NativeImage.Format.RGBA, texSize, texSize, false);
-                    overlay = new NativeImage(NativeImage.Format.RGBA, texSize, texSize, false);
+        ResourceLocation dim = client.level.dimension() != null
+                ? client.level.dimension().location()
+                : null;
+        String xaeroKey = XaeroLiveBridge.getActiveWorldKey();
+        String key = (dim != null ? dim.toString() : "null")
+                + "@" + System.identityHashCode(client.level)
+                + "#" + xaeroKey;
+        if (!key.equals(this.lastWorldKey)) {
+            this.lastWorldKey = key;
+            this.lastDetectTryMs = 0L;
+            this.regionSet = false;
+            this.xaero = null;
+            this.xaeroApplied.clear();
+            if (!this.regionTiles.isEmpty()) {
+                for (RegionTile tile : this.regionTiles.values()) {
+                    try {
+                        if (client.getTextureManager() != null && tile.loc != null) {
+                            client.getTextureManager().release(tile.loc);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        if (tile.tex != null) {
+                            tile.tex.close();
+                        }
+                    } catch (Throwable ignored) {
+                    }
                 }
-                base.fillRect(0, 0, texSize, texSize, 0);
-                overlay.fillRect(0, 0, texSize, texSize, 0);
-                xaeroApplied.clear();
-                stampRoutes();
-                baseDirty = true;
-                overlayDirty = true;
+                this.regionTiles.clear();
             }
-            return;
-        }
-        if (!regionSet) {
-            anchorX = viewCX;
-            anchorZ = viewCZ;
-            regionSet = true;
-            base = new NativeImage(NativeImage.Format.RGBA, SIZE, SIZE, false);
-            overlay = new NativeImage(NativeImage.Format.RGBA, SIZE, SIZE, false);
-            overlay.fillRect(0, 0, texSize, texSize, 0);
-            rebuildQueue();
-            stampRoutes();
-            baseDirty = true;
-            overlayDirty = true;
-            return;
-        }
-        if (Math.abs(viewCX - anchorX) > 128 || Math.abs(viewCZ - anchorZ) > 128) {
-            anchorX = viewCX;
-            anchorZ = viewCZ;
-            base.fillRect(0, 0, texSize, texSize, 0);
-            overlay.fillRect(0, 0, texSize, texSize, 0);
-            rebuildQueue();
-            stampRoutes();
-            baseDirty = true;
-            overlayDirty = true;
+            this.cache.clear();
+            this.pending.clear();
         }
     }
 
-    public void update(Minecraft mc) {
-        if (!regionSet || base == null) {
-            return;
-        }
-        ClientLevel level = mc.level;
-        if (level == null) {
+    public void backgroundTick(Minecraft client) {
+        if (client == null || client.level == null || client.player == null) {
             return;
         }
         long now = System.currentTimeMillis();
-        if (xaero != null) {
-            int baseRX = Math.floorDiv(regionX0(), SIZE);
-            int baseRZ = Math.floorDiv(regionZ0(), SIZE);
-            boolean anyNew = false;
-            int budget = 4; // apply at most a few regions per frame to avoid lag spikes
-            for (int gx = 0; gx < GRID && budget > 0; gx++) {
-                for (int gz = 0; gz < GRID && budget > 0; gz++) {
-                    int rrX = baseRX + gx;
-                    int rrZ = baseRZ + gz;
-                    long rk = key(rrX, rrZ);
-                    if (xaeroApplied.contains(rk)) {
-                        continue;
-                    }
-                    xaero.request(rrX, rrZ);
-                    int[] px = xaero.pollReady(rrX, rrZ);
-                    if (px == null) {
-                        continue;
-                    }
-                    int offX = gx * SIZE;
-                    int offZ = gz * SIZE;
-                    for (int i = 0; i < SIZE * SIZE; i++) {
-                        base.setPixelRGBA(offX + i % SIZE, offZ + i / SIZE, px[i]);
-                    }
-                    xaeroApplied.add(rk);
-                    anyNew = true;
-                    budget--;
-                }
-            }
-            if (anyNew) {
-                baseDirty = true;
-            }
-        } else {
-            int budget = 2048; // columns per frame
-            while (budget >= 256 && !pending.isEmpty()) {
-                long k = pending.remove(0);
-                int cx = cxOf(k);
-                int cz = czOf(k);
-                ChunkSample s = cache.get(k);
-                if (s != null && now - s.time < 30000) {
-                    writeSampleToBase(k, s.rgba);
-                    continue;
-                }
-                if (!level.getChunkSource().hasChunk(cx, cz)) {
-                    continue; // picked up again by the sliding refresh
-                }
-                if (s == null) {
-                    s = new ChunkSample();
-                    cache.put(k, s);
-                }
-                sampleChunk(level, cx, cz, s);
-                s.time = now;
-                writeSampleToBase(k, s.rgba);
-                budget -= 256;
-            }
-            if (pending.isEmpty()) {
-                int x0 = regionX0();
-                int z0 = regionZ0();
-                outer:
-                for (int cx = x0 >> 4; cx <= (x0 + SIZE - 1) >> 4; cx++) {
-                    for (int cz = z0 >> 4; cz <= (z0 + SIZE - 1) >> 4; cz++) {
-                        long k = key(cx, cz);
-                        ChunkSample s = cache.get(k);
-                        if (s == null || now - s.time > 30000) {
-                            pending.add(k);
-                            if (pending.size() >= 64) {
-                                break outer;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (!registered) {
-            baseTex = new DynamicTexture(base);
-            overlayTex = new DynamicTexture(overlay);
-            mc.getTextureManager().register(BASE_LOC, baseTex);
-            mc.getTextureManager().register(OVERLAY_LOC, overlayTex);
-            registered = true;
-            baseDirty = false;
-            overlayDirty = false;
+        if (now - this.lastBgTickMs < 50L) {
             return;
         }
-        if (baseDirty) {
-            baseTex.upload();
-            baseDirty = false;
+        this.lastBgTickMs = now;
+        checkWorldChange(client);
+        if (this.xaero == null && now - this.lastDetectTryMs >= 2000L) {
+            this.lastDetectTryMs = now;
+            XaeroMapSource detected = XaeroMapSource.detect(client);
+            if (detected != null) {
+                setXaero(detected);
+            }
         }
-        if (overlayDirty) {
-            overlayTex.upload();
-            overlayDirty = false;
+        if (this.xaero != null) {
+            uploadReadyXaeroRegions(client, 2);
+        }
+    }
+
+    public void setIndex(RailwayIndex newIndex) {
+        if (this.index == newIndex) {
+            return;
+        }
+        this.index = newIndex;
+        if (this.xaero == null && this.regionSet && this.overlay != null) {
+            stampRoutes();
+            this.overlayDirty = true;
+        }
+    }
+
+    public void setXaero(XaeroMapSource src) {
+        if (src != null && this.xaero != null) {
+            return;
+        }
+        this.xaero = src;
+        this.xaeroApplied.clear();
+        this.texSize = src != null ? TEX_SIZE : 512;
+        if (src != null) {
+            this.regionSet = true;
+        }
+    }
+
+    public int texSize() {
+        return this.texSize;
+    }
+
+    public int regionX0() {
+        return this.anchorX - this.texSize / 2;
+    }
+
+    public int regionZ0() {
+        return this.anchorZ - this.texSize / 2;
+    }
+
+    public int baseTexture() {
+        return this.baseTex != null ? this.baseTex.getId() : -1;
+    }
+
+    public boolean ready() {
+        if (this.xaero != null) {
+            return !this.regionTiles.isEmpty();
+        }
+        return this.registered;
+    }
+
+    public void updateRegion(ClientLevel level, int viewCX, int viewCZ) {
+        if (this.xaero != null) {
+            // In Xaero mode, EVERY region in the world has its own permanent 512x512 RegionTile texture!
+            // Never reset or wipe when panning with the mouse!
+            this.regionSet = true;
+            return;
+        }
+        if (!this.regionSet) {
+            this.anchorX = viewCX;
+            this.anchorZ = viewCZ;
+            this.regionSet = true;
+            this.base = new NativeImage(NativeImage.Format.RGBA, 512, 512, false);
+            this.overlay = new NativeImage(NativeImage.Format.RGBA, 512, 512, false);
+            this.overlay.fillRect(0, 0, this.texSize, this.texSize, 0);
+            rebuildQueue();
+            stampRoutes();
+            this.baseDirty = true;
+            this.overlayDirty = true;
+            return;
+        }
+        if (Math.abs(viewCX - this.anchorX) > 128 || Math.abs(viewCZ - this.anchorZ) > 128) {
+            this.anchorX = viewCX;
+            this.anchorZ = viewCZ;
+            this.base.fillRect(0, 0, this.texSize, this.texSize, 0);
+            this.overlay.fillRect(0, 0, this.texSize, this.texSize, 0);
+            rebuildQueue();
+            stampRoutes();
+            this.baseDirty = true;
+            this.overlayDirty = true;
+        }
+    }
+
+    public void update(Minecraft client) {
+        if (client == null || client.level == null) {
+            return;
+        }
+        if (this.xaero != null) {
+            uploadReadyXaeroRegions(client, 2);
+            return;
+        }
+        if (!this.regionSet || this.base == null) {
+            return;
+        }
+        ClientLevel level = client.level;
+        long now = System.currentTimeMillis();
+        int budget = 4096;
+        while (budget >= 256 && !this.pending.isEmpty()) {
+            long k = this.pending.remove(0);
+            int cx = cxOf(k);
+            int cz = czOf(k);
+            ChunkSample s = this.cache.get(k);
+            if (s != null && now - s.time < 30000L) {
+                writeSampleToBase(k, s.rgba);
+                continue;
+            }
+            if (!level.getChunkSource().hasChunk(cx, cz)) {
+                continue;
+            }
+            if (s == null) {
+                s = new ChunkSample();
+                this.cache.put(k, s);
+            }
+            sampleChunk(level, cx, cz, s);
+            s.time = now;
+            writeSampleToBase(k, s.rgba);
+            budget -= 256;
+        }
+        if (this.pending.isEmpty()) {
+            int x0 = regionX0();
+            int z0 = regionZ0();
+            for (int cx = x0 >> 4; cx <= (x0 + 512 - 1) >> 4 && this.pending.size() < 64; cx++) {
+                for (int cz = z0 >> 4; cz <= (z0 + 512 - 1) >> 4 && this.pending.size() < 64; cz++) {
+                    if (!level.getChunkSource().hasChunk(cx, cz)) {
+                        continue;
+                    }
+                    long k = key(cx, cz);
+                    ChunkSample s = this.cache.get(k);
+                    if (s == null || now - s.time > 30000L) {
+                        this.pending.add(k);
+                    }
+                }
+            }
+        }
+        if (!this.registered) {
+            this.baseTex = new DynamicTexture(this.base);
+            this.overlayTex = new DynamicTexture(this.overlay);
+            client.getTextureManager().register(BASE_LOC, this.baseTex);
+            client.getTextureManager().register(OVERLAY_LOC, this.overlayTex);
+            this.registered = true;
+            this.baseDirty = false;
+            this.overlayDirty = false;
+            return;
+        }
+        if (this.baseDirty) {
+            this.baseTex.upload();
+            this.baseDirty = false;
+        }
+        if (this.overlayDirty) {
+            this.overlayTex.upload();
+            this.overlayDirty = false;
+        }
+    }
+
+    private void uploadReadyXaeroRegions(Minecraft client, int maxUploadsPerTick) {
+        if (this.xaero == null || client.getTextureManager() == null) {
+            return;
+        }
+        List<long[]> all = this.xaero.getAllRegions();
+        int remaining = maxUploadsPerTick;
+        for (int idx = 0, n = all.size(); idx < n && remaining > 0; idx++) {
+            long[] reg = all.get(idx);
+            int rx = (int) reg[0];
+            int rz = (int) reg[1];
+            long k = key(rx, rz);
+            if (this.xaeroApplied.contains(k)) {
+                continue;
+            }
+            if (this.xaero.isConfirmedEmpty(rx, rz)) {
+                this.xaeroApplied.add(k);
+                continue;
+            }
+            this.xaero.request(rx, rz);
+            int[] px = this.xaero.pollReady(rx, rz);
+            if (px == null) {
+                continue;
+            }
+            NativeImage img = new NativeImage(NativeImage.Format.RGBA, 512, 512, false);
+            for (int i = 0; i < 262144; i++) {
+                img.setPixelRGBA(i & 511, i >>> 9, px[i]);
+            }
+            DynamicTexture tex = new DynamicTexture(img);
+            String rxs = rx < 0 ? "m" + (-rx) : String.valueOf(rx);
+            String rzs = rz < 0 ? "m" + (-rz) : String.valueOf(rz);
+            ResourceLocation loc = new ResourceLocation("metronav", "xreg_" + rxs + "_" + rzs);
+            client.getTextureManager().register(loc, tex);
+            this.regionTiles.put(k, new RegionTile(rx, rz, loc, img, tex));
+            this.xaeroApplied.add(k);
+            this.xaero.markUploaded(rx, rz);
+            remaining--;
         }
     }
 
     private static long key(int cx, int cz) {
-        return ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+        return ((long) cx << 32) ^ ((long) cz & 0xFFFFFFFFL);
     }
 
     private static int cxOf(long k) {
@@ -258,83 +349,82 @@ public class MapCache {
     }
 
     private static int czOf(long k) {
-        return (int) (long) k;
+        return (int) k;
     }
 
     private void rebuildQueue() {
-        pending.clear();
-        List<Long> keys = new ArrayList<>();
+        this.pending.clear();
+        List<Long> all = new ArrayList<>();
         int x0 = regionX0();
         int z0 = regionZ0();
-        for (int cx = x0 >> 4; cx <= (x0 + SIZE - 1) >> 4; cx++) {
-            for (int cz = z0 >> 4; cz <= (z0 + SIZE - 1) >> 4; cz++) {
-                keys.add(key(cx, cz));
+        for (int cx = x0 >> 4; cx <= (x0 + 512 - 1) >> 4; cx++) {
+            for (int cz = z0 >> 4; cz <= (z0 + 512 - 1) >> 4; cz++) {
+                all.add(key(cx, cz));
             }
         }
-        final int ax = anchorX;
-        final int az = anchorZ;
-        keys.sort((a, b) -> {
-            double da = Math.pow((double) cxOf(a) * 16 + 8 - ax, 2) + Math.pow((double) czOf(a) * 16 + 8 - az, 2);
-            double db = Math.pow((double) cxOf(b) * 16 + 8 - ax, 2) + Math.pow((double) czOf(b) * 16 + 8 - az, 2);
+        int ax = this.anchorX;
+        int az = this.anchorZ;
+        all.sort((a, b) -> {
+            double da = Math.pow(cxOf(a) * 16.0 + 8.0 - ax, 2.0) + Math.pow(czOf(a) * 16.0 + 8.0 - az, 2.0);
+            double db = Math.pow(cxOf(b) * 16.0 + 8.0 - ax, 2.0) + Math.pow(czOf(b) * 16.0 + 8.0 - az, 2.0);
             return Double.compare(da, db);
         });
-        pending.addAll(keys);
+        this.pending.addAll(all);
     }
 
     private void writeSampleToBase(long k, int[] rgba) {
-        int x0 = (cxOf(k) << 4) - regionX0();
-        int z0 = (czOf(k) << 4) - regionZ0();
-        if (x0 < -16 || z0 < -16 || x0 >= SIZE || z0 >= SIZE) {
+        int bx = (cxOf(k) << 4) - regionX0();
+        int bz = (czOf(k) << 4) - regionZ0();
+        if (bx < -16 || bz < -16 || bx >= 512 || bz >= 512) {
             return;
         }
-        for (int z = 0; z < 16; z++) {
-            int pz = z0 + z;
-            if (pz < 0 || pz >= SIZE) {
+        for (int lz = 0; lz < 16; lz++) {
+            int py = bz + lz;
+            if (py < 0 || py >= 512) {
                 continue;
             }
-            for (int x = 0; x < 16; x++) {
-                int px = x0 + x;
-                if (px < 0 || px >= SIZE) {
+            for (int lx = 0; lx < 16; lx++) {
+                int px = bx + lx;
+                if (px < 0 || px >= 512) {
                     continue;
                 }
-                base.setPixelRGBA(px, pz, rgba[z * 16 + x]);
+                this.base.setPixelRGBA(px, py, rgba[lz * 16 + lx]);
             }
         }
-        baseDirty = true;
+        this.baseDirty = true;
     }
 
     private void sampleChunk(ClientLevel level, int cx, int cz, ChunkSample out) {
-        ChunkAccess chunk = level.getChunk(cx, cz);
+        LevelChunk chunk = level.getChunk(cx, cz);
         int minY = level.getMinBuildHeight();
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        int bx = cx << 4;
-        int bz = cz << 4;
-        for (int z = 0; z < 16; z++) {
-            for (int x = 0; x < 16; x++) {
+        int bx0 = cx << 4;
+        int bz0 = cz << 4;
+        for (int lz = 0; lz < 16; lz++) {
+            for (int lx = 0; lx < 16; lx++) {
                 int color = 0;
-                // Heightmap sampling: O(1) per column instead of scanning 384 Y levels.
-                int y = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
-                if (y >= minY) {
-                    pos.set(bx + x, y, bz + z);
-                    BlockState st = chunk.getBlockState(pos);
-                    for (int d = 0; d <= 4 && st.isAir(); d++) {
-                        pos.set(bx + x, y - d, bz + z);
-                        st = chunk.getBlockState(pos);
+                int topY = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, lx, lz);
+                if (topY >= minY) {
+                    pos.set(bx0 + lx, topY, bz0 + lz);
+                    BlockState state = chunk.getBlockState(pos);
+                    for (int step = 0; step <= 4 && state.isAir(); step++) {
+                        pos.set(bx0 + lx, topY - step, bz0 + lz);
+                        state = chunk.getBlockState(pos);
                     }
-                    if (!st.isAir()) {
-                        if (st.is(Blocks.WATER)) {
-                            color = pack(255, 0x3F, 0x6F, 0x76);
+                    if (!state.isAir()) {
+                        if (state.is(Blocks.WATER)) {
+                            color = pack(255, 63, 111, 118);
                         } else {
-                            MapColor mapColor = st.getMapColor(level, pos);
-                            int r = (mapColor.col >> 16) & 0xFF;
-                            int g = (mapColor.col >> 8) & 0xFF;
-                            int b = mapColor.col & 0xFF;
-                            if (isTintable(st)) {
+                            MapColor mc = state.getMapColor(level, pos);
+                            int r = (mc.col >> 16) & 0xFF;
+                            int g = (mc.col >> 8) & 0xFF;
+                            int b = mc.col & 0xFF;
+                            if (isTintable(state)) {
                                 try {
-                                    int t = Minecraft.getInstance().getBlockColors().getColor(st, level, pos, 0);
-                                    r = (t >> 16) & 0xFF;
-                                    g = (t >> 8) & 0xFF;
-                                    b = t & 0xFF;
+                                    int tint = Minecraft.getInstance().getBlockColors().getColor(state, level, pos, 0);
+                                    r = (tint >> 16) & 0xFF;
+                                    g = (tint >> 8) & 0xFF;
+                                    b = tint & 0xFF;
                                 } catch (Throwable ignored) {
                                 }
                             }
@@ -342,106 +432,115 @@ public class MapCache {
                         }
                     }
                 }
-                out.rgba[z * 16 + x] = color;
+                out.rgba[lz * 16 + lx] = color;
             }
         }
     }
 
-    private static boolean isTintable(BlockState s) {
-        return s.is(Blocks.GRASS_BLOCK) || s.is(Blocks.TALL_GRASS) || s.is(Blocks.FERN)
-                || s.is(Blocks.LARGE_FERN) || s.is(Blocks.OAK_LEAVES) || s.is(Blocks.BIRCH_LEAVES)
-                || s.is(Blocks.SPRUCE_LEAVES) || s.is(Blocks.JUNGLE_LEAVES) || s.is(Blocks.ACACIA_LEAVES)
-                || s.is(Blocks.DARK_OAK_LEAVES) || s.is(Blocks.MANGROVE_LEAVES) || s.is(Blocks.VINE);
+    private static boolean isTintable(BlockState state) {
+        return state.is(Blocks.GRASS_BLOCK)
+                || state.is(Blocks.OAK_LEAVES)
+                || state.is(Blocks.SPRUCE_LEAVES)
+                || state.is(Blocks.BIRCH_LEAVES)
+                || state.is(Blocks.JUNGLE_LEAVES)
+                || state.is(Blocks.ACACIA_LEAVES)
+                || state.is(Blocks.DARK_OAK_LEAVES)
+                || state.is(Blocks.MANGROVE_LEAVES)
+                || state.is(Blocks.AZALEA_LEAVES)
+                || state.is(Blocks.FLOWERING_AZALEA_LEAVES)
+                || state.is(Blocks.CHERRY_LEAVES)
+                || state.is(Blocks.VINE);
     }
 
-    /** Packs ARGB into the ABGR int expected by NativeImage.setPixelRGBA. */
     private static int pack(int a, int r, int g, int b) {
         return (a << 24) | (b << 16) | (g << 8) | r;
     }
 
     private void stampRoutes() {
-        if (overlay == null) {
+        if (this.overlay == null) {
             return;
         }
-        overlay.fillRect(0, 0, texSize, texSize, 0);
-        if (index == null) {
+        this.overlay.fillRect(0, 0, this.texSize, this.texSize, 0);
+        if (this.index == null) {
             return;
         }
         int x0 = regionX0();
         int z0 = regionZ0();
         int count = 0;
-        for (RailwayIndex.RouteNode rn : index.routes.values()) {
-            if (count++ >= 100 || rn.stationIds.size() > 48) {
+        for (RailwayIndex.RouteNode route : this.index.routes.values()) {
+            if (count++ >= 100) {
                 continue;
             }
-            int r = (rn.color >> 16) & 0xFF;
-            int g = (rn.color >> 8) & 0xFF;
-            int b = rn.color & 0xFF;
+            if (route.stationIds.size() > 48) {
+                continue;
+            }
+            int r = (route.color >> 16) & 0xFF;
+            int g = (route.color >> 8) & 0xFF;
+            int b = route.color & 0xFF;
             int packed = pack(170, r, g, b);
-            List<Long> ids = rn.stationIds;
-            for (int i = 0; i + 1 < ids.size(); i++) {
-                RailwayIndex.StationNode a = index.stations.get(ids.get(i));
-                RailwayIndex.StationNode bn = index.stations.get(ids.get(i + 1));
-                if (a != null && bn != null) {
-                    stampLine(packed, a.x - x0, a.z - z0, bn.x - x0, bn.z - z0);
+            List<Long> sids = route.stationIds;
+            for (int i = 0; i + 1 < sids.size(); i++) {
+                RailwayIndex.StationNode a = this.index.stations.get(sids.get(i));
+                RailwayIndex.StationNode bNode = this.index.stations.get(sids.get(i + 1));
+                if (a != null && bNode != null) {
+                    stampLine(packed, a.x - x0, a.z - z0, bNode.x - x0, bNode.z - z0);
                 }
             }
-            if (rn.circular && ids.size() >= 2) {
-                RailwayIndex.StationNode a = index.stations.get(ids.get(ids.size() - 1));
-                RailwayIndex.StationNode bn = index.stations.get(ids.get(0));
-                if (a != null && bn != null) {
-                    stampLine(packed, a.x - x0, a.z - z0, bn.x - x0, bn.z - z0);
+            if (route.circular && sids.size() >= 2) {
+                RailwayIndex.StationNode last = this.index.stations.get(sids.get(sids.size() - 1));
+                RailwayIndex.StationNode first = this.index.stations.get(sids.get(0));
+                if (last != null && first != null) {
+                    stampLine(packed, last.x - x0, last.z - z0, first.x - x0, first.z - z0);
                 }
             }
         }
     }
 
-    private void stampLine(int packed, double x1, double z1, double x2, double z2) {
-        double dx = x2 - x1;
-        double dz = z2 - z1;
-        // Clip the segment to the overlay bounds so off-screen routes cost nothing.
-        double t0 = 0.0;
-        double t1 = 1.0;
-        double[] clip = {t0, t1};
-        if (!clipAxis(x1, dx, clip)) {
+    private void stampLine(int color, double x0, double z0, double x1, double z1) {
+        double dx = x1 - x0;
+        double dz = z1 - z0;
+        double[] t = new double[]{0.0, 1.0};
+        if (!clipAxis(x0, dx, t)) {
             return;
         }
-        if (!clipAxis(z1, dz, clip)) {
+        if (!clipAxis(z0, dz, t)) {
             return;
         }
-        t0 = clip[0];
-        t1 = clip[1];
-        double cx1 = x1 + dx * t0;
-        double cz1 = z1 + dz * t0;
-        double cx2 = x1 + dx * t1;
-        double cz2 = z1 + dz * t1;
-        int steps = (int) Math.ceil(Math.max(Math.abs(cx2 - cx1), Math.abs(cz2 - cz1)));
+        double cx0 = x0 + dx * t[0];
+        double cz0 = z0 + dz * t[0];
+        double cx1 = x0 + dx * t[1];
+        double cz1 = z0 + dz * t[1];
+        int steps = (int) Math.ceil(Math.max(Math.abs(cx1 - cx0), Math.abs(cz1 - cz0)));
         if (steps <= 0) {
             return;
         }
         for (int i = 0; i <= steps; i++) {
-            int px = (int) Math.round(cx1 + (cx2 - cx1) * i / steps);
-            int pz = (int) Math.round(cz1 + (cz2 - cz1) * i / steps);
-            if (px >= 0 && pz >= 0 && px < texSize && pz < texSize) {
-                overlay.setPixelRGBA(px, pz, packed);
+            int px = (int) Math.round(cx0 + (cx1 - cx0) * i / steps);
+            int pz = (int) Math.round(cz0 + (cz1 - cz0) * i / steps);
+            if (px >= 0 && pz >= 0 && px < this.texSize && pz < this.texSize) {
+                this.overlay.setPixelRGBA(px, pz, color);
             }
         }
     }
 
-    /** Liang-Barsky clip along one axis against [0, texSize); returns false if fully outside. */
     private boolean clipAxis(double p, double d, double[] t) {
-        if (d == 0) {
-            return p >= 0 && p < texSize;
+        if (d == 0.0) {
+            return p >= 0.0 && p < this.texSize;
         }
-        double tLo = (0 - p) / d;
-        double tHi = (texSize - 1 - p) / d;
-        if (d > 0) {
-            t[0] = Math.max(t[0], tLo);
-            t[1] = Math.min(t[1], tHi);
+        double t0 = (0.0 - p) / d;
+        double t1 = ((this.texSize - 1) - p) / d;
+        if (d > 0.0) {
+            t[0] = Math.max(t[0], t0);
+            t[1] = Math.min(t[1], t1);
         } else {
-            t[0] = Math.max(t[0], tHi);
-            t[1] = Math.min(t[1], tLo);
+            t[0] = Math.max(t[0], t1);
+            t[1] = Math.min(t[1], t0);
         }
         return t[0] <= t[1];
+    }
+
+    static final class ChunkSample {
+        long time;
+        final int[] rgba = new int[256];
     }
 }

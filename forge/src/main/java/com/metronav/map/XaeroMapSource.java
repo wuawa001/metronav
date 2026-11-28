@@ -1,243 +1,500 @@
 package com.metronav.map;
 
-import net.minecraftforge.fml.ModList;
-import net.minecraftforge.fml.loading.FMLPaths;
-import net.minecraft.client.Minecraft;
-import net.minecraft.resources.ResourceLocation;
-
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.stream.Stream;
+import net.minecraftforge.fml.ModList;
+import net.minecraftforge.fml.loading.FMLPaths;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.client.Minecraft;
 
-/**
- * Loads Xaero's World Map data as the map backdrop. Two sources are supported:
- *  - the server save format: <x>_<z>.zip (region.xaero) — multiplayer / converted singleplayer;
- *  - the singleplayer cache: <x>_<z>.xwmc (cache.xaero) — the whole explored world.
- * All known regions are enumerated and loaded up-front so panning never shows "loading".
- * Falls back to null (built-in renderer) when Xaero or its files are unavailable.
- */
 public final class XaeroMapSource {
+    private static final int[] EMPTY_MARKER = new int[0];
+    private static final int[] UPLOADED_MARKER = new int[1];
+    private static final ExecutorService SHARED_EXEC = Executors.newFixedThreadPool(
+            Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors())),
+            r -> {
+                Thread t = new Thread(r, "metronav-xaero");
+                t.setDaemon(true);
+                return t;
+            }
+    );
+
     private final List<Path> mapDirs;
     private final List<Path> cacheDirs;
     private final List<long[]> allRegions = new ArrayList<>();
-    private final Map<Long, int[]> cache = new LinkedHashMap<Long, int[]>(128, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<Long, int[]> eldest) {
-            return size() > 128;
-        }
-    };
-    private final ExecutorService exec = Executors.newFixedThreadPool(3, r -> {
-        Thread t = new Thread(r, "metronav-xaero");
-        t.setDaemon(true);
-        return t;
-    });
-
-    private volatile int readyX = Integer.MIN_VALUE;
-    private volatile int readyZ;
-    private volatile int[] readyPixels;
-    private final Set<Long> queued = java.util.Collections.synchronizedSet(new HashSet<>());
+    private final Map<Long, int[]> cache = new ConcurrentHashMap<>();
+    private final Set<Long> queued = Collections.synchronizedSet(new HashSet<>());
     private volatile boolean loadedAll = false;
 
-    private XaeroMapSource(List<Path> mapDirs, List<Path> cacheDirs, List<long[]> allRegions) {
+    private XaeroMapSource(List<Path> mapDirs, List<Path> cacheDirs, List<long[]> regions, int centerRx, int centerRz) {
         this.mapDirs = mapDirs;
         this.cacheDirs = cacheDirs;
-        this.allRegions.addAll(allRegions);
+        this.allRegions.addAll(regions);
+        startPreloadAll(centerRx, centerRz);
     }
 
     public int regionCount() {
-        return allRegions.size();
+        return this.allRegions.size();
     }
 
-    /** 最近一次 detect 的结论（地图页会显示，用来一眼看出为什么没有地形）。 */
-    public static String lastDiag = "未检测";
-
-    /**
-     * 在「所有可能的游戏目录」里找 Xaero 数据，取区域最多的那份。
-     *
-     * <p>启动器开版本隔离时，游戏目录是 {@code <mc>/versions/<ver>/}，玩家以前的 Xaero 数据
-     * 往往还留在全局的 {@code <mc>/XaeroWorldMap/} 里；只认当前目录就会「一张地形都没有」。
-     * 所以这里把当前目录和上两级都试一遍。
-     */
-    public static XaeroMapSource detect(Minecraft mc) {
-        XaeroMapSource best = null;
-        int bestRegions = 0;
-        StringBuilder tried = new StringBuilder();
-        for (Path dir : gameRoots(mc)) {
-            Path root = xaeroRoot(dir);
-            if (root == null) {
-                continue;
-            }
-            XaeroMapSource s = detectIn(mc, root);
-            tried.append(root.getParent() == null ? root : root.getParent().getFileName()).append(' ')
-                 .append(s == null ? "(0)" : "(" + s.regionCount() + ")").append("  ");
-            if (s != null && s.regionCount() > bestRegions) {
-                best = s;
-                bestRegions = s.regionCount();
-            }
-        }
-        // 无论成败都写清楚：试过哪些目录、各找到多少区域。
-        // 之前这里保留了初始值「未检测」，等于什么都没说。
-        String detail = tried.toString().trim();
-        if (best == null) {
-            lastDiag = "未找到（试过: " + (detail.isEmpty() ? "无候选目录" : detail) + "）";
-            return null;
-        }
-        lastDiag = "regions=" + bestRegions + "（" + tried.toString().trim() + "）";
-        return best;
+    public List<long[]> getAllRegions() {
+        return this.allRegions;
     }
 
-    /** 候选游戏目录：当前目录 + 上两级（版本隔离时父级才是全局 .minecraft）。 */
-    private static java.util.List<Path> gameRoots(Minecraft mc) {
-        java.util.LinkedHashSet<Path> out = new java.util.LinkedHashSet<>();
-        try {
-            out.add(java.nio.file.Paths.get(System.getProperty("user.dir")));
-        } catch (Throwable ignored) {
-        }
-        try {
-            Path g = gameDirectory(mc);
-            for (int i = 0; i < 3 && g != null; i++) {
-                out.add(g);
-                g = g.getParent();
-            }
-        } catch (Throwable ignored) {
-        }
-        java.util.List<Path> list = new java.util.ArrayList<>();
-        for (Path p : out) {
-            if (p != null && Files.isDirectory(p)) {
-                list.add(p);
-            }
-        }
-        return list;
-    }
-
-    private static XaeroMapSource detectIn(Minecraft mc, Path root) {
+    public static XaeroMapSource detect(Minecraft client) {
         try {
             if (!ModList.get().isLoaded("xaeroworldmap")) {
-                lastDiag = "Xaero 世界地图未安装";
                 return null;
             }
+            Path root = xaeroRoot(gameDirectory(client));
             if (root == null) {
                 return null;
             }
-            String dim = dimensionFolder(mc.level == null ? null : mc.level.dimension().location());
-
+            String dimFolder = dimensionFolder(
+                    client.level == null ? null : client.level.dimension().location()
+            );
             List<Path> mapDirs = new ArrayList<>();
             List<Path> cacheDirs = new ArrayList<>();
+
+            // 1. Prefer Xaero's own live active dimension/multiworld directory first!
+            //    This works accurately on singleplayer, LAN, IP:port servers, BungeeCord/Velocity,
+            //    and Multiverse servers without ever mixing regions from different sub-worlds.
+            Path activeDir = XaeroLiveBridge.getActiveDimensionDir();
+            if (activeDir != null && Files.isDirectory(activeDir, new LinkOption[0])) {
+                mapDirs = allDirsWith(activeDir, "*_*.zip");
+                cacheDirs = allCacheDirs(activeDir);
+            }
+
             Path subworld = null;
-            if (mc.getSingleplayerServer() != null) {
-                subworld = root.resolve(mc.getSingleplayerServer().getWorldData().getLevelName());
-            } else if (mc.getCurrentServer() != null) {
-                subworld = root.resolve("Multiplayer_" + mc.getCurrentServer().ip);
+            if (mapDirs.isEmpty() && cacheDirs.isEmpty()) {
+                if (client.getSingleplayerServer() != null) {
+                    subworld = resolveSafe(root, client.getSingleplayerServer().getWorldData().getLevelName());
+                } else if (client.getCurrentServer() != null) {
+                    subworld = resolveMultiplayerSubworld(root, client.getCurrentServer().ip);
+                }
+                if (subworld == null || !Files.isDirectory(subworld, new LinkOption[0])) {
+                    subworld = bestSubworld(root, client.getSingleplayerServer() != null ? null : "Multiplayer_");
+                }
             }
-            if (subworld == null || !Files.isDirectory(subworld)) {
-                subworld = bestSubworld(root, mc.getSingleplayerServer() != null ? null : "Multiplayer_");
-            }
-            if (subworld != null) {
-                Path dimDir = subworld.resolve(dim);
-                if (!Files.isDirectory(dimDir)) {
+            if (subworld != null && mapDirs.isEmpty() && cacheDirs.isEmpty()) {
+                Path dimDir = subworld.resolve(dimFolder);
+                if (!Files.isDirectory(dimDir, new LinkOption[0]) && "null".equals(dimFolder)) {
+                    Path alt = subworld.resolve("dim%0");
+                    if (Files.isDirectory(alt, new LinkOption[0])) {
+                        dimDir = alt;
+                    }
+                }
+                if (!Files.isDirectory(dimDir, new LinkOption[0])) {
                     dimDir = subworld.resolve("null");
                 }
-                if (Files.isDirectory(dimDir)) {
-                    mapDirs = allDirsWith(dimDir, "*.zip");
-                    cacheDirs = allDirsWith(dimDir, "*.xwmc");
+                if (Files.isDirectory(dimDir, new LinkOption[0])) {
+                    mapDirs = allDirsWith(dimDir, "*_*.zip");
+                    cacheDirs = allCacheDirs(dimDir);
+                }
+                // For overworld, Xaero may store .zip under null/ and .xwmc under dim%0/ or cm$converted/
+                // (or vice versa). If either list is empty, search within subworld (excluding Nether/End).
+                if ("null".equals(dimFolder) && (mapDirs.isEmpty() || cacheDirs.isEmpty())) {
+                    if (mapDirs.isEmpty()) {
+                        for (Path d : allDirsWith(subworld, "*_*.zip")) {
+                            String ds = d.toString();
+                            if (!ds.contains("DIM-1") && !ds.contains("DIM1") && !ds.contains("dim%-1") && !ds.contains("dim%1")) {
+                                mapDirs.add(d);
+                            }
+                        }
+                    }
+                    if (cacheDirs.isEmpty()) {
+                        for (Path d : allCacheDirs(subworld)) {
+                            String ds = d.toString();
+                            if (!ds.contains("DIM-1") && !ds.contains("DIM1") && !ds.contains("dim%-1") && !ds.contains("dim%1")) {
+                                cacheDirs.add(d);
+                            }
+                        }
+                    }
                 }
             }
-            // Fallback: search the whole Xaero root recursively (handles unknown layouts / launchers).
             if (mapDirs.isEmpty() && cacheDirs.isEmpty()) {
-                mapDirs = allDirsWith(root, "*.zip");
-                cacheDirs = allDirsWith(root, "*.xwmc");
+                mapDirs = allDirsWith(root, "*_*.zip");
+                cacheDirs = allCacheDirs(root);
             }
             if (mapDirs.isEmpty() && cacheDirs.isEmpty()) {
-                lastDiag = "Xaero 目录里没有区域文件（root=" + root.getFileName() + "）";
                 return null;
+            }
+
+            // Keep all verified Level-0 cacheDirs (excluding caves and positive-numbered branch folders 1/, 2/, 3/)
+            // so regions cached across sibling Level-0 folders are all loaded without ever mixing zoomed-out mipmaps.
+            if (!cacheDirs.isEmpty()) {
+                List<Path> verifiedCaches = new ArrayList<>();
+                for (Path c : cacheDirs) {
+                    if (isVerifiedLevel0CacheDir(c)) {
+                        verifiedCaches.add(c);
+                    }
+                }
+                if (!verifiedCaches.isEmpty()) {
+                    cacheDirs = verifiedCaches;
+                } else {
+                    cacheDirs = Collections.singletonList(cacheDirs.get(0));
+                }
             }
 
             List<long[]> regions = new ArrayList<>();
             Set<Long> seen = new HashSet<>();
-            for (Path d : cacheDirs) {
-                enumerateRegions(d, "*.xwmc", regions, seen);
-            }
             for (Path d : mapDirs) {
-                enumerateRegions(d, "*.zip", regions, seen);
+                enumerateRegions(d, "*_*.zip", regions, seen);
             }
-            lastDiag = "root=" + root.getFileName() + " sub=" + (subworld == null ? "-" : subworld.getFileName())
-                    + " dirs=" + mapDirs.size() + "/" + cacheDirs.size() + " regions=" + regions.size();
+            for (Path d : cacheDirs) {
+                enumerateRegions(d, "*_*.xwmc", regions, seen);
+                enumerateRegions(d, "*_*.xwmc.outdated", regions, seen);
+            }
             if (regions.isEmpty()) {
-                lastDiag += "（解析出 0 个区块）";
                 return null;
             }
-            return new XaeroMapSource(mapDirs, cacheDirs, regions);
+
+            int centerRx = 0;
+            int centerRz = 0;
+            if (client != null && client.player != null) {
+                centerRx = Math.floorDiv((int) Math.floor(client.player.getX()), 512);
+                centerRz = Math.floorDiv((int) Math.floor(client.player.getZ()), 512);
+            }
+            System.out.println("[MetroNav] Xaero detected: mapDirs=" + mapDirs + " cacheDirs=" + cacheDirs + " regions=" + regions.size());
+            return new XaeroMapSource(mapDirs, cacheDirs, regions, centerRx, centerRz);
         } catch (Throwable t) {
             return null;
         }
     }
 
-    private static Path bestSubworld(Path root, String prefix) {
-        Path best = null;
-        long bestCount = -1;
+    private void startPreloadAll(int centerRx, int centerRz) {
+        if (this.loadedAll) {
+            return;
+        }
+        this.loadedAll = true;
+        List<long[]> sorted = new ArrayList<>(this.allRegions);
+        sorted.sort((a, b) -> {
+            long dax = a[0] - centerRx;
+            long daz = a[1] - centerRz;
+            long dbx = b[0] - centerRx;
+            long dbz = b[1] - centerRz;
+            return Long.compare(dax * dax + daz * daz, dbx * dbx + dbz * dbz);
+        });
+        for (long[] r : sorted) {
+            enqueue((int) r[0], (int) r[1]);
+        }
+    }
+
+    public void request(int rx, int rz) {
+        if (!this.loadedAll) {
+            startPreloadAll(rx, rz);
+        }
+        long k = key(rx, rz);
+        if (this.cache.containsKey(k)) {
+            return;
+        }
+        enqueue(rx, rz);
+    }
+
+    public int[] pollReady(int rx, int rz) {
+        int[] px = this.cache.get(key(rx, rz));
+        if (px != null && px.length == 262144) {
+            return px;
+        }
+        return null;
+    }
+
+    public void markUploaded(int rx, int rz) {
+        this.cache.put(key(rx, rz), UPLOADED_MARKER);
+    }
+
+    public boolean isConfirmedEmpty(int rx, int rz) {
+        int[] px = this.cache.get(key(rx, rz));
+        return px != null && px.length == 0;
+    }
+
+    private void enqueue(int rx, int rz) {
+        long k = key(rx, rz);
+        if (this.cache.containsKey(k) || !this.queued.add(k)) {
+            return;
+        }
+        List<Path> mDirs = this.mapDirs;
+        List<Path> cDirs = this.cacheDirs;
+        SHARED_EXEC.submit(() -> {
+            try {
+                Path bestXwmc = null;
+                long bestXwmcTime = Long.MIN_VALUE;
+                Path bestOutdated = null;
+                long bestOutdatedTime = Long.MIN_VALUE;
+                for (Path cDir : cDirs) {
+                    Path f = cDir.resolve(rx + "_" + rz + ".xwmc");
+                    if (Files.isRegularFile(f, new LinkOption[0])) {
+                        long mt = lastModifiedSafe(f);
+                        if (mt >= bestXwmcTime) {
+                            bestXwmcTime = mt;
+                            bestXwmc = f;
+                        }
+                    }
+                    Path fo = cDir.resolve(rx + "_" + rz + ".xwmc.outdated");
+                    if (Files.isRegularFile(fo, new LinkOption[0])) {
+                        long mt = lastModifiedSafe(fo);
+                        if (mt >= bestOutdatedTime) {
+                            bestOutdatedTime = mt;
+                            bestOutdated = fo;
+                        }
+                    }
+                }
+                Path bestZip = null;
+                long bestZipTime = Long.MIN_VALUE;
+                for (Path mDir : mDirs) {
+                    Path f = mDir.resolve(rx + "_" + rz + ".zip");
+                    if (Files.isRegularFile(f, new LinkOption[0])) {
+                        long mt = lastModifiedSafe(f);
+                        if (mt >= bestZipTime) {
+                            bestZipTime = mt;
+                            bestZip = f;
+                        }
+                    }
+                }
+
+                int[] pixels = null;
+                // Prefer Level-0 .xwmc (cache_1), then .xwmc.outdated (still valid pre-rendered full-color cache
+                // that Xaero marks outdated while rebuilding), and fall back to .zip only when neither exists
+                // or has empty 64x64 sub-tiles.
+                if (bestXwmc != null) {
+                    pixels = XaeroRegionReader.readCacheRegion(bestXwmc);
+                }
+                if (pixels == null && bestOutdated != null) {
+                    pixels = XaeroRegionReader.readCacheRegion(bestOutdated);
+                }
+                if (pixels == null && bestZip != null) {
+                    pixels = XaeroRegionReader.readRegion(bestZip);
+                } else if (pixels != null && bestZip != null) {
+                    boolean hasMissingSubtile = false;
+                    outer:
+                    for (int ty = 0; ty < 8; ty++) {
+                        for (int tx = 0; tx < 8; tx++) {
+                            int cIdx = (ty * 64 + 32) * 512 + (tx * 64 + 32);
+                            if (pixels[cIdx] == 0 && pixels[(ty * 64) * 512 + (tx * 64)] == 0) {
+                                hasMissingSubtile = true;
+                                break outer;
+                            }
+                        }
+                    }
+                    if (hasMissingSubtile) {
+                        int[] zipPx = XaeroRegionReader.readRegion(bestZip);
+                        if (zipPx != null) {
+                            for (int i = 0; i < 262144; i++) {
+                                if (pixels[i] == 0 && zipPx[i] != 0) {
+                                    pixels[i] = zipPx[i];
+                                }
+                            }
+                        }
+                    }
+                }
+                this.cache.put(k, pixels != null ? pixels : EMPTY_MARKER);
+            } catch (Throwable t) {
+                this.cache.put(k, EMPTY_MARKER);
+            } finally {
+                this.queued.remove(k);
+            }
+        });
+    }
+
+    private static long lastModifiedSafe(Path f) {
+        try {
+            return Files.getLastModifiedTime(f, new LinkOption[0]).toMillis();
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
+    public static long key(int rx, int rz) {
+        return ((long) rx << 32) ^ ((long) rz & 0xFFFFFFFFL);
+    }
+
+    private static boolean isBranchOrCaveDir(Path root, Path dir) {
+        if (dir == null) {
+            return false;
+        }
+        try {
+            Path rel = root.relativize(dir);
+            for (Path part : rel) {
+                String s = part.toString().toLowerCase();
+                if (s.isEmpty()) continue;
+                if (s.contains("caves") || s.equals("cave")) {
+                    return true;
+                }
+                // Xaero stores zoomed-out branch mipmaps in positive numbered folders (1, 2, 3...)
+                // while Level-0 may sit in cm$converted or 0.
+                if (s.matches("[1-9]\\d*")) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        String name = dir.getFileName() != null ? dir.getFileName().toString().toLowerCase() : "";
+        return name.contains("caves") || name.equals("cave") || name.matches("[1-9]\\d*");
+    }
+
+    private static boolean isVerifiedLevel0CacheDir(Path dir) {
+        if (dir == null || !Files.isDirectory(dir, new LinkOption[0])) {
+            return false;
+        }
+        for (String glob : new String[]{"*_*.xwmc", "*_*.xwmc.outdated"}) {
+            int checked = 0;
+            try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir, glob)) {
+                for (Path f : ds) {
+                    if (!Files.isRegularFile(f, new LinkOption[0])) {
+                        continue;
+                    }
+                    if (XaeroRegionReader.readCacheRegion(f) != null) {
+                        return true;
+                    }
+                    if (++checked >= 3) {
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    private static Path resolveSafe(Path root, String child) {
+        if (root == null || child == null || child.isEmpty()) {
+            return null;
+        }
+        try {
+            Path p = root.resolve(child);
+            return Files.isDirectory(p, new LinkOption[0]) ? p : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Path resolveMultiplayerSubworld(Path root, String serverIp) {
+        if (root == null || serverIp == null || serverIp.isEmpty()) {
+            return null;
+        }
+        String raw = serverIp.trim();
+        String hostOnly = raw;
+        int colon = raw.lastIndexOf(':');
+        if (colon > 0 && raw.indexOf(':') == colon) {
+            hostOnly = raw.substring(0, colon);
+        }
+        String[] candidates = new String[]{
+                "Multiplayer_" + raw.replace(':', '\u00A7'),
+                "Multiplayer_" + raw.replace(':', '_'),
+                "Multiplayer_" + hostOnly,
+                "Multiplayer_" + raw.replaceAll("[:\\\\/*?\"<>|]", "_")
+        };
+        for (String c : candidates) {
+            Path hit = resolveSafe(root, c);
+            if (hit != null) {
+                return hit;
+            }
+        }
+        String lowerHost = hostOnly.toLowerCase();
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(root)) {
             for (Path p : ds) {
-                if (!Files.isDirectory(p)) {
+                if (!Files.isDirectory(p, new LinkOption[0])) continue;
+                String name = p.getFileName().toString().toLowerCase();
+                if (name.startsWith("multiplayer_") && name.contains(lowerHost)) {
+                    return p;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static Path bestSubworld(Path root, String prefix) {
+        Path best = null;
+        long bestCount = -1L;
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(root)) {
+            for (Path p : ds) {
+                if (!Files.isDirectory(p, new LinkOption[0])) {
                     continue;
                 }
-                String n = p.getFileName().toString();
-                if (prefix != null && !n.startsWith(prefix)) {
+                String name = p.getFileName().toString();
+                if (prefix != null && !name.startsWith(prefix)) {
                     continue;
                 }
-                long c = countRecursive(p, "xwmc") + countRecursive(p, "zip");
+                long c = countRecursive(p, "xwmc") + countRecursive(p, "xwmc.outdated") + countRecursive(p, "zip");
                 if (c > bestCount) {
                     bestCount = c;
                     best = p;
                 }
             }
-        } catch (Throwable t) {
+        } catch (Throwable ignored) {
         }
         return best;
     }
 
     private static long countRecursive(Path dir, String ext) {
         try (Stream<Path> s = Files.walk(dir, 6)) {
-            return s.filter(Files::isRegularFile)
+            return s.filter(p -> Files.isRegularFile(p, new LinkOption[0]))
+                    .filter(p -> !isBranchOrCaveDir(dir, p.getParent()))
                     .filter(p -> p.getFileName().toString().endsWith("." + ext))
                     .count();
         } catch (Throwable t) {
-            return 0;
+            return 0L;
         }
     }
 
-    /** Returns all directories under root that contain files matching glob, sorted by count descending. */
-    private static List<Path> allDirsWith(Path root, String glob) {
-        List<Path> dirs = new ArrayList<>();
+    private static List<Path> allCacheDirs(Path root) {
+        List<Path> out = new ArrayList<>();
         try (Stream<Path> s = Files.walk(root, 6)) {
-            s.filter(Files::isDirectory).forEach(d -> {
-                if (countIn(d, glob) > 0) {
-                    dirs.add(d);
-                }
-            });
-        } catch (Throwable t) {
+            s.filter(p -> Files.isDirectory(p, new LinkOption[0]))
+                    .filter(p -> !isBranchOrCaveDir(root, p))
+                    .forEach(p -> {
+                        if (countIn(p, "*_*.xwmc") + countIn(p, "*_*.xwmc.outdated") > 0L) {
+                            out.add(p);
+                        }
+                    });
+        } catch (Throwable ignored) {
         }
-        dirs.sort((a, b) -> Long.compare(countIn(b, glob), countIn(a, glob)));
-        return dirs;
+        out.sort((a, b) -> Long.compare(
+                countIn(b, "*_*.xwmc") + countIn(b, "*_*.xwmc.outdated"),
+                countIn(a, "*_*.xwmc") + countIn(a, "*_*.xwmc.outdated")
+        ));
+        return out;
+    }
+
+    private static List<Path> allDirsWith(Path root, String glob) {
+        List<Path> out = new ArrayList<>();
+        try (Stream<Path> s = Files.walk(root, 6)) {
+            s.filter(p -> Files.isDirectory(p, new LinkOption[0]))
+                    .filter(p -> !isBranchOrCaveDir(root, p))
+                    .forEach(p -> {
+                        if (countIn(p, glob) > 0L) {
+                            out.add(p);
+                        }
+                    });
+        } catch (Throwable ignored) {
+        }
+        out.sort((a, b) -> Long.compare(countIn(b, glob), countIn(a, glob)));
+        return out;
     }
 
     private static long countIn(Path dir, String glob) {
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir, glob)) {
-            long n = 0;
-            for (Path p : ds) {
-                n++;
+            long c = 0L;
+            for (Path ignored : ds) {
+                c++;
             }
-            return n;
+            return c;
         } catch (Throwable t) {
-            return 0;
+            return 0L;
         }
     }
 
@@ -246,45 +503,30 @@ public final class XaeroMapSource {
             return;
         }
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir, glob)) {
-            for (Path p : ds) {
-                String name = p.getFileName().toString();
-                int dot = name.lastIndexOf('.');
-                if (dot <= 0) {
+            for (Path f : ds) {
+                String name = f.getFileName().toString();
+                int u = name.indexOf('_');
+                int dot = name.indexOf('.', u + 1);
+                if (u <= 0 || dot <= u) {
                     continue;
                 }
-                String stem = name.substring(0, dot);
                 try {
-                    int x;
-                    int z;
-                    if (stem.indexOf('_') > 0) {              // 0_0
-                        int us = stem.indexOf('_');
-                        x = Integer.parseInt(stem.substring(0, us));
-                        z = Integer.parseInt(stem.substring(us + 1));
-                    } else if (stem.startsWith("r.")) {       // r.0.0
-                        String rest = stem.substring(2);
-                        int dot2 = rest.indexOf('.');
-                        if (dot2 <= 0) {
-                            continue;
-                        }
-                        x = Integer.parseInt(rest.substring(0, dot2));
-                        z = Integer.parseInt(rest.substring(dot2 + 1));
-                    } else {
-                        continue;
-                    }
-                    if (seen.add(key(x, z))) {
-                        out.add(new long[]{x, z});
+                    int rx = Integer.parseInt(name.substring(0, u));
+                    int rz = Integer.parseInt(name.substring(u + 1, dot));
+                    if (seen.add(key(rx, rz))) {
+                        out.add(new long[]{rx, rz});
                     }
                 } catch (NumberFormatException ignored) {
                 }
             }
-        } catch (Throwable t) {
+        } catch (Throwable ignored) {
         }
     }
 
-    private static Path gameDirectory(Minecraft mc) {
-        java.util.List<Path> candidates = new java.util.ArrayList<>();
+    private static Path gameDirectory(Minecraft client) {
+        List<Path> candidates = new ArrayList<>();
         try {
-            candidates.add(java.nio.file.Paths.get(System.getProperty("user.dir")));
+            candidates.add(Paths.get(System.getProperty("user.dir")));
         } catch (Throwable ignored) {
         }
         try {
@@ -292,133 +534,59 @@ public final class XaeroMapSource {
         } catch (Throwable ignored) {
         }
         try {
-            Path c = FMLPaths.CONFIGDIR.get();
-            if (c != null && c.getParent() != null) {
-                candidates.add(c.getParent());
+            Path cfg = FMLPaths.CONFIGDIR.get();
+            if (cfg != null && cfg.getParent() != null) {
+                candidates.add(cfg.getParent());
             }
         } catch (Throwable ignored) {
         }
-        // Pick the candidate that looks like a game directory (has Xaero data or a mods folder),
-        // which handles version isolation in launchers like HMCL / PCL2 / BakaXL.
         for (Path p : candidates) {
             if (p == null) {
                 continue;
             }
-            if (Files.isDirectory(p.resolve("XaeroWorldMap"))
-                    || Files.isDirectory(p.resolve("xaero"))
-                    || Files.isDirectory(p.resolve("mods"))) {
+            if (Files.isDirectory(p.resolve("XaeroWorldMap"), new LinkOption[0])
+                    || Files.isDirectory(p.resolve("xaero"), new LinkOption[0])
+                    || Files.isDirectory(p.resolve("mods"), new LinkOption[0])) {
                 return p;
             }
         }
         return candidates.isEmpty() ? null : candidates.get(0);
     }
 
-    /** Finds the Xaero world-map data root under a game directory, supporting multiple layouts. */
     private static Path xaeroRoot(Path gameDir) {
         if (gameDir == null) {
             return null;
         }
-        String[] names = {
+        String[] rels = new String[]{
                 "XaeroWorldMap",
                 "xaero/world-map",
                 "xaero/worldmap",
                 "xaero",
                 "config/xaero/world-map"
         };
-        for (String n : names) {
-            Path p = gameDir.resolve(n);
-            if (Files.isDirectory(p)) {
+        for (String r : rels) {
+            Path p = gameDir.resolve(r);
+            if (Files.isDirectory(p, new LinkOption[0])) {
                 return p;
             }
         }
         return null;
     }
 
-    private static String dimensionFolder(ResourceLocation dim) {
-        if (dim == null) {
+    private static String dimensionFolder(ResourceLocation dimId) {
+        if (dimId == null) {
             return "null";
         }
-        String s = dim.toString();
-        if (s.equals("minecraft:overworld")) {
+        String s = dimId.toString();
+        if ("minecraft:overworld".equals(s)) {
             return "null";
         }
-        if (s.equals("minecraft:the_nether")) {
+        if ("minecraft:the_nether".equals(s)) {
             return "DIM-1";
         }
-        if (s.equals("minecraft:the_end")) {
+        if ("minecraft:the_end".equals(s)) {
             return "DIM1";
         }
         return s.replace(':', '$');
-    }
-
-    public void request(int regionX, int regionZ) {
-        if (!loadedAll) {
-            loadedAll = true;
-            // Load every known region up-front so the whole explored map is available.
-            for (long[] k : allRegions) {
-                enqueue((int) k[0], (int) k[1]);
-            }
-        }
-        int[] hit = cache.get(key(regionX, regionZ));
-        if (hit != null) {
-            readyPixels = hit;
-            readyX = regionX;
-            readyZ = regionZ;
-            return;
-        }
-        // Safety net: also enqueue the neighbourhood in case new regions appeared.
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                enqueue(regionX + dx, regionZ + dz);
-            }
-        }
-    }
-
-    private void enqueue(final int rx, final int rz) {
-        final long k = key(rx, rz);
-        if (cache.containsKey(k) || !queued.add(k)) {
-            return;
-        }
-        final List<Path> mds = this.mapDirs;
-        final List<Path> cds = this.cacheDirs;
-        exec.submit(() -> {
-            int[] px = null;
-            // Prefer the native cache (.xwmc, newest first), then server-format zips.
-            for (Path cd : cds) {
-                px = XaeroRegionReader.readCacheRegion(cd.resolve(rx + "_" + rz + ".xwmc"));
-                if (px != null) {
-                    break;
-                }
-            }
-            if (px == null) {
-                for (Path md : mds) {
-                    px = XaeroRegionReader.readRegion(md.resolve(rx + "_" + rz + ".zip"));
-                    if (px != null) {
-                        break;
-                    }
-                }
-            }
-            if (px == null) {
-                px = new int[0];
-            }
-            synchronized (cache) {
-                cache.put(k, px);
-            }
-            readyPixels = px;
-            readyX = rx;
-            readyZ = rz;
-            queued.remove(k);
-        });
-    }
-
-    public int[] pollReady(int regionX, int regionZ) {
-        if (readyX == regionX && readyZ == regionZ && readyPixels != null) {
-            return readyPixels.length > 0 ? readyPixels : null;
-        }
-        return null;
-    }
-
-    private static long key(int x, int z) {
-        return ((long) x << 32) ^ (z & 0xFFFFFFFFL);
     }
 }

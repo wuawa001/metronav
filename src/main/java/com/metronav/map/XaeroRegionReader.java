@@ -1,14 +1,5 @@
 package com.metronav.map;
 
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.NbtIo;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.material.MapColor;
-
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
@@ -16,22 +7,29 @@ import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.material.MapColor;
+import net.minecraft.core.registries.BuiltInRegistries;
 
-/**
- * Reads a single Xaero's World Map region (a .zip containing "region.xaero",
- * 512x512 blocks, 1 px = 1 block) into an ABGR-packed RGBA array.
- * Format ported from the open-source XaerosMapFormat reference reader.
- */
 public final class XaeroRegionReader {
-    private XaeroRegionReader() {}
-
     public static final int SIZE = 512;
+    private static final int AIR_COLOR = 0;
+    private static final int GRASS_COLOR = -16777216 | (54 << 16) | (110 << 8) | 82;
+    private static final int WATER_COLOR = -16777216 | (118 << 16) | (111 << 8) | 63;
+    private static final Map<String, Integer> NAME_COLOR_CACHE = new ConcurrentHashMap<>();
 
-    /** Returns an int[] of size SIZE*SIZE in ABGR (NativeImage.setPixelRGBA) order, or null. */
-    public static int[] readRegion(Path zipPath) {
-        try (ZipFile zip = new ZipFile(zipPath.toFile())) {
+    private XaeroRegionReader() {
+    }
+
+    public static int[] readRegion(Path path) {
+        try (ZipFile zip = new ZipFile(path.toFile())) {
             ZipEntry entry = zip.getEntry("region.xaero");
             if (entry == null) {
                 return null;
@@ -44,13 +42,8 @@ public final class XaeroRegionReader {
         }
     }
 
-    /**
-     * Reads a singleplayer cache file (<x>_<z>.xwmc, a zip containing "cache.xaero").
-     * The preamble (tile metadata + biome palette) varies between Xaero forks, so we
-     * scan for the first tile's signature and decode the 64x64 RGBA tiles from there.
-     */
-    public static int[] readCacheRegion(Path xwmcPath) {
-        try (ZipFile zip = new ZipFile(xwmcPath.toFile())) {
+    public static int[] readCacheRegion(Path path) {
+        try (ZipFile zip = new ZipFile(path.toFile())) {
             ZipEntry entry = zip.getEntry("cache.xaero");
             if (entry == null) {
                 return null;
@@ -64,102 +57,79 @@ public final class XaeroRegionReader {
     }
 
     private static byte[] readAll(InputStream in) throws Exception {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream(1 << 20);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(1048576);
         byte[] buf = new byte[16384];
         int n;
         while ((n = in.read(buf)) >= 0) {
-            bos.write(buf, 0, n);
+            out.write(buf, 0, n);
         }
-        return bos.toByteArray();
+        return out.toByteArray();
     }
 
+    /**
+     * Exact Level-0 parseCache implementation.
+     * Strictly rejects zoomed-out branch mipmap .xwmc files (which lack the 2 * extraLen height/light arrays).
+     */
     private static int[] parseCache(byte[] data) {
-        int start = findTileStart(data);
+        int start = findTileStart(data, 0);
         if (start < 0) {
             return null;
         }
-        int fullVersion = readIntBE(data, 0);
-        int major = (fullVersion >> 16) & 0xFFFF;
-        int heightBytes = (major == 0 ? 586 : 1024) * 8;
-
-        int[] rgba = new int[SIZE * SIZE];
-        byte[] color = new byte[16384];
-        int pos = start;
-        while (true) {
-            if (pos >= data.length) {
-                break;
-            }
-            int coord = data[pos] & 0xFF;
-            if (coord == 255) {
-                break;
-            }
-            int tileX = (coord >> 4) & 0x0F;
-            int tileZ = coord & 0x0F;
-            if (tileX >= 8 || tileZ >= 8) {
-                break;
-            }
-            pos += 1; // coord
-            pos += 1; // compressed flag
-            pos += 4; // color buffer format
-            int length = readIntBE(data, pos);
-            pos += 4;
-            if (length < 0 || pos + length > data.length) {
-                break;
-            }
-            boolean hasColor = length == 16384;
-            if (hasColor) {
-                System.arraycopy(data, pos, color, 0, 16384);
-            }
-            pos += length;
-            pos += 1; // bufferHasLight
-            pos += heightBytes; // heights
-            pos += heightBytes; // top heights
-            int bps = readIntBE(data, pos);
-            pos += 4;
-            if (bps > 0) {
-                for (int i = 0; i < bps; i++) {
-                    int v = readIntBE(data, pos);
-                    pos += 4;
-                    if (v != -1) {
-                        pos += 2;
-                    }
-                }
-                int flag = data[pos] & 0xFF;
-                pos += 1;
-                if (flag == 1) {
-                    pos += 1024 * 8;
-                }
-            }
-            if (hasColor) {
-                for (int pz = 0; pz < 64; pz++) {
-                    for (int px = 0; px < 64; px++) {
-                        int o = (pz * 64 + px) * 4;
-                        // Xaero packs blue<<24|green<<16|red<<8|alpha into a little-endian
-                        // direct buffer, so the byte order is: alpha, red, green, blue.
-                        int r = color[o + 1] & 0xFF;
-                        int g = color[o + 2] & 0xFF;
-                        int b = color[o + 3] & 0xFF;
-                        int gx = tileX * 64 + px;
-                        int gz = tileZ * 64 + pz;
-                        if (gx < SIZE && gz < SIZE) {
-                            rgba[gz * SIZE + gx] = (255 << 24) | (b << 16) | (g << 8) | r;
-                        }
-                    }
-                }
-            }
+        // Reject zoomed-out branch mipmap files (where tiles are packed back-to-back with < 32 bytes gap).
+        int peekNext = findTileStart(data, start + 10 + 16384);
+        if (peekNext >= 0 && peekNext - (start + 10 + 16384) < 32) {
+            return null;
         }
-        return rgba;
-    }
 
-    /** Finds the first tile: a valid coord (0..0x77) followed by a compressed flag and an RGBA color buffer. */
-    private static int findTileStart(byte[] data) {
-        for (int i = 0; i + 10 < data.length; i++) {
-            int coord = data[i] & 0xFF;
-            if (coord > 0x77 || (coord & 0x0F) > 7) {
+        int[] out = new int[262144];
+        byte[] tileBuf = new byte[16384];
+        int pos = start;
+        boolean anyDecoded = false;
+
+        while (pos >= 0 && pos + 10 <= data.length) {
+            int b0 = data[pos] & 255;
+            int tx = (b0 >> 4) & 15;
+            int tz = b0 & 15;
+            int len = readIntBE(data, pos + 6);
+            int pixelStart = pos + 10;
+            if (tx >= 8 || tz >= 8 || len != 16384 || pixelStart + 16384 > data.length) {
+                pos = findTileStart(data, pos + 1);
                 continue;
             }
-            int compressed = data[i + 1] & 0xFF;
-            if (compressed > 1) {
+            System.arraycopy(data, pixelStart, tileBuf, 0, 16384);
+            anyDecoded = true;
+            for (int py = 0; py < 64; py++) {
+                for (int px = 0; px < 64; px++) {
+                    int idx = (py * 64 + px) * 4;
+                    int a = tileBuf[idx] & 255;
+                    int r = tileBuf[idx + 1] & 255;
+                    int g = tileBuf[idx + 2] & 255;
+                    int b = tileBuf[idx + 3] & 255;
+                    if ((a | r | g | b) == 0) {
+                        continue;
+                    }
+                    int gx = tx * 64 + px;
+                    int gz = tz * 64 + py;
+                    if (gx < 512 && gz < 512) {
+                        out[gz * 512 + gx] = -16777216 | (b << 16) | (g << 8) | r;
+                    }
+                }
+            }
+            // Scan immediately after the 16384 pixel bytes so short or variable-length
+            // Xaero 1.40.x trailers NEVER jump over the next 64x64 tile header.
+            pos = findTileStart(data, pixelStart + 16384);
+        }
+        return anyDecoded ? out : null;
+    }
+
+    private static int findTileStart(byte[] data, int from) {
+        int start = Math.max(0, from);
+        for (int i = start; i + 10 <= data.length; i++) {
+            int b = data[i] & 255;
+            if (b > 119 || (b & 15) > 7) {
+                continue;
+            }
+            if (data[i + 1] != 0) {
                 continue;
             }
             int fmt = readIntBE(data, i + 2);
@@ -173,169 +143,168 @@ public final class XaeroRegionReader {
         return -1;
     }
 
-    private static int readIntBE(byte[] b, int i) {
-        return ((b[i] & 0xFF) << 24) | ((b[i + 1] & 0xFF) << 16) | ((b[i + 2] & 0xFF) << 8) | (b[i + 3] & 0xFF);
-    }
-
-    private static void skipLongs(DataInputStream in, int count) throws Exception {
-        for (int i = 0; i < count; i++) {
-            in.readLong();
-        }
-    }
-
-    private static void skipBytes(DataInputStream in, int count, byte[] buf) throws Exception {
-        int remaining = count;
-        while (remaining > 0) {
-            int n = Math.min(remaining, buf.length);
-            in.readFully(buf, 0, n);
-            remaining -= n;
-        }
+    private static int readIntBE(byte[] data, int offset) {
+        return ((data[offset] & 255) << 24)
+                | ((data[offset + 1] & 255) << 16)
+                | ((data[offset + 2] & 255) << 8)
+                | (data[offset + 3] & 255);
     }
 
     private static int[] parse(DataInputStream in) throws Exception {
-        int[] rgba = new int[SIZE * SIZE];
-        List<Block> statePalette = new ArrayList<>();
-
+        int[] out = new int[262144];
+        short[] heights = new short[262144];
+        List<Integer> paletteColors = new ArrayList<>(128);
         int major = 0;
         int minor = 0;
-        boolean is115not114 = false;
-        int first = in.readUnsignedByte();
-        boolean hasFullVersion = first == 255;
-        if (hasFullVersion) {
+        boolean hasFlag = false;
+        int firstByte = in.readUnsignedByte();
+        boolean isVersioned = (firstByte == 255);
+        if (isVersioned) {
             major = in.readShort();
             minor = in.readShort();
             if (major == 2 && minor >= 5) {
-                is115not114 = in.readUnsignedByte() == 1;
+                hasFlag = (in.readUnsignedByte() == 1);
             }
         }
-        boolean usesColorTypes = minor < 5 || (major <= 2 && !is115not114);
+        boolean oldLight = (minor < 5 || (major <= 2 && !hasFlag));
+        boolean useFirst = !isVersioned;
+        int savedFirst = firstByte;
+        boolean anyWritten = false;
 
-        boolean firstTilePending = !hasFullVersion;
-        int pendingTileCoord = first;
         while (true) {
-            int coord;
-            if (firstTilePending) {
-                coord = pendingTileCoord;
-                firstTilePending = false;
+            int tileByte;
+            if (useFirst) {
+                tileByte = savedFirst;
+                useFirst = false;
             } else {
                 try {
-                    coord = in.readUnsignedByte();
+                    tileByte = in.readUnsignedByte();
                 } catch (EOFException eof) {
                     break;
                 }
             }
-            int tileZ = coord & 0x0F;
-            int tileX = (coord >> 4) & 0x0F;
-            for (int cx = 0; cx < 4; cx++) {
-                for (int cz = 0; cz < 4; cz++) {
-                    int firstParams = in.readInt();
-                    if (firstParams == -1) {
-                        continue; // empty chunk
+            int var12 = tileByte & 15;
+            int var13 = (tileByte >> 4) & 15;
+            for (int var14 = 0; var14 < 4; var14++) {
+                for (int var15 = 0; var15 < 4; var15++) {
+                    int var16 = in.readInt();
+                    if (var16 == -1) {
+                        continue;
                     }
-                    for (int px = 0; px < 16; px++) {
-                        for (int pz = 0; pz < 16; pz++) {
-                            int params;
-                            if (pz == 0 && px == 0) {
-                                params = firstParams;
+                    for (int var17 = 0; var17 < 16; var17++) {
+                        for (int var18 = 0; var18 < 16; var18++) {
+                            int var19 = (var18 == 0 && var17 == 0) ? var16 : in.readInt();
+                            BitReader var20 = new BitReader(var19);
+                            boolean var21 = var20.get(1) == 1;
+                            boolean var22 = var20.get(1) == 1;
+                            int var23Raw = var20.get(2);
+                            int var23 = oldLight ? var23Raw : 0;
+                            var20.get(1);
+                            var20.get(1);
+                            boolean var24 = var20.get(1) == 0;
+                            var20.skipToNextByte();
+                            var20.get(4);
+                            int var25;
+                            if (var24) {
+                                var25 = var20.get(8);
                             } else {
-                                params = in.readInt();
+                                var20.get(8);
+                                var25 = 0;
                             }
-                            BitReader br = new BitReader(params);
-                            boolean isNotGrass = br.get(1) == 1;
-                            boolean hasOverlays = br.get(1) == 1;
-                            int colorType = br.get(2);
-                            br.get(1); // hasSlope (minor==2) or skipped
-                            br.get(1); // ignored
-                            boolean heightInParameters = br.get(1) == 0;
-                            br.skipToNextByte();
-                            br.get(4); // light
-                            int height;
-                            if (heightInParameters) {
-                                height = br.get(8);
-                            } else {
-                                br.get(8);
-                                height = 0;
-                            }
-                            boolean hasBiome = br.get(1) == 1;
-                            boolean newStatePaletteEntry = br.get(1) == 1;
-                            boolean newBiomePaletteEntry = br.get(1) == 1;
-                            boolean biomeAsInt = br.get(1) == 1;
-                            boolean topHeightAndHeightDontMatch = minor >= 4 && br.get(1) == 1;
-                            if (heightInParameters) {
-                                height |= br.get(4) << 8;
-                                height &= 0x0FFF;
-                                if ((height & 0x0800) != 0) {
-                                    height |= 0xF000;
+                            boolean var26 = var20.get(1) == 1;
+                            boolean var27 = var20.get(1) == 1;
+                            boolean var28 = var20.get(1) == 1;
+                            boolean var29 = var20.get(1) == 1;
+                            boolean var30 = (minor >= 4 && var20.get(1) == 1);
+                            if (var24) {
+                                var25 |= var20.get(4) << 8;
+                                var25 &= 4095;
+                                if ((var25 & 2048) != 0) {
+                                    var25 |= 61440;
                                 }
                             }
-
-                            Block block;
-                            if (isNotGrass) {
+                            int pixelColor;
+                            if (var21) {
                                 if (major == 0) {
                                     in.readInt();
-                                    block = Blocks.AIR;
-                                } else if (newStatePaletteEntry) {
-                                    block = readPaletteEntry(in);
-                                    statePalette.add(block);
+                                    pixelColor = AIR_COLOR;
+                                } else if (var27) {
+                                    pixelColor = readPaletteEntryColor(in);
+                                    paletteColors.add(pixelColor);
                                 } else {
                                     int idx = in.readInt();
-                                    block = idx >= 0 && idx < statePalette.size() ? statePalette.get(idx) : Blocks.AIR;
+                                    pixelColor = (idx >= 0 && idx < paletteColors.size()) ? paletteColors.get(idx) : AIR_COLOR;
                                 }
                             } else {
-                                block = Blocks.GRASS_BLOCK;
+                                pixelColor = GRASS_COLOR;
                             }
-                            if (!heightInParameters) {
-                                height = in.readUnsignedByte();
-                            }
-                            if (topHeightAndHeightDontMatch) {
+                            if (!var24) {
                                 in.readUnsignedByte();
                             }
-                            if (hasOverlays) {
-                                int size = in.readUnsignedByte();
-                                for (int o = 0; o < size; o++) {
-                                    int op = in.readInt();
-                                    BitReader obr = new BitReader(op);
-                                    boolean isWater = obr.get(1) == 0;
-                                    boolean legacyOpacity = obr.get(1) == 1;
-                                    boolean customColor = obr.get(1) == 1;
-                                    boolean hasOpacity = obr.get(1) == 1;
-                                    obr.get(4); // light
-                                    int ocType = usesColorTypes ? obr.get(2) : 0;
-                                    boolean newOverlayState = obr.get(1) == 1;
+                            if (var30) {
+                                in.readUnsignedByte();
+                            }
+                            if (var22) {
+                                int var32 = in.readUnsignedByte();
+                                for (int var33 = 0; var33 < var32; var33++) {
+                                    int var34 = in.readInt();
+                                    BitReader var35 = new BitReader(var34);
+                                    boolean var36 = var35.get(1) == 0;
+                                    boolean var37 = var35.get(1) == 1;
+                                    boolean var38 = var35.get(1) == 1;
+                                    boolean var39 = var35.get(1) == 1;
+                                    var35.get(4);
+                                    int var40Raw = var35.get(2);
+                                    int var40 = oldLight ? var40Raw : 0;
+                                    boolean var41 = var35.get(1) == 1;
                                     if (minor >= 8) {
-                                        obr.get(4); // opacity
+                                        var35.get(4);
                                     }
-                                    if (!isWater) {
+                                    if (var36) {
+                                        pixelColor = (pixelColor == AIR_COLOR)
+                                                ? WATER_COLOR
+                                                : blendColor(pixelColor, WATER_COLOR, 184);
+                                    } else {
+                                        int ovCol = AIR_COLOR;
                                         if (major == 0) {
                                             in.readInt();
-                                        } else if (newOverlayState) {
-                                            statePalette.add(readPaletteEntry(in));
+                                        } else if (var41) {
+                                            ovCol = readPaletteEntryColor(in);
+                                            paletteColors.add(ovCol);
                                         } else {
-                                            in.readInt();
+                                            int ovIdx = in.readInt();
+                                            if (ovIdx >= 0 && ovIdx < paletteColors.size()) {
+                                                ovCol = paletteColors.get(ovIdx);
+                                            }
+                                        }
+                                        if (ovCol != AIR_COLOR) {
+                                            pixelColor = (pixelColor == AIR_COLOR)
+                                                    ? ovCol
+                                                    : blendColor(pixelColor, ovCol, 140);
                                         }
                                     }
-                                    if (minor < 1 && legacyOpacity) {
+                                    if (minor < 1 && var37) {
                                         in.readInt();
                                     }
-                                    if (ocType == 3 || customColor) {
+                                    if (var40 == 2 || var38) {
                                         in.readInt();
                                     }
-                                    if (minor < 8 && hasOpacity) {
+                                    if (minor < 8 && var39) {
                                         in.readInt();
                                     }
                                 }
                             }
-                            if (colorType == 3) {
+                            if (var23 == 3) {
                                 in.readInt();
                             }
-                            if ((colorType != 0 && colorType != 3) || hasBiome) {
+                            if ((var23 != 0 && var23 != 3) || var26) {
                                 if (major < 4) {
-                                    int bb = in.readUnsignedByte();
-                                    if (minor >= 3 && bb >= 255) {
+                                    int bVal = in.readUnsignedByte();
+                                    if (minor >= 3 && bVal >= 255) {
                                         in.readInt();
                                     }
-                                } else if (newBiomePaletteEntry) {
-                                    if (biomeAsInt) {
+                                } else if (var28) {
+                                    if (var29) {
                                         in.readInt();
                                     } else {
                                         in.readUTF();
@@ -344,60 +313,209 @@ public final class XaeroRegionReader {
                                     in.readInt();
                                 }
                             }
-
-                            int gx = tileX * 64 + cx * 16 + px;
-                            int gz = tileZ * 64 + cz * 16 + pz;
-                            rgba[gz * SIZE + gx] = colorOf(block);
+                            int var32 = var13 * 64 + var14 * 16 + var17;
+                            int var33 = var12 * 64 + var15 * 16 + var18;
+                            if (var32 >= 0 && var32 < 512 && var33 >= 0 && var33 < 512) {
+                                int pIdx = var33 * 512 + var32;
+                                out[pIdx] = pixelColor;
+                                heights[pIdx] = (short) var25;
+                                anyWritten = true;
+                            }
                         }
                     }
                     if (minor >= 4) {
-                        in.readByte(); // chunk interpretation version
+                        in.readByte();
                     }
                     if (minor >= 6) {
-                        in.readInt(); // cave start
+                        in.readInt();
                         if (minor >= 7) {
-                            in.readByte(); // cave depth
+                            in.readByte();
                         }
                     }
                 }
             }
         }
-        return rgba;
+        if (!anyWritten) {
+            return null;
+        }
+        // Apply subtle Minecraft-style north/south height-slope shading so .zip regions blend smoothly with .xwmc
+        for (int z = 1; z < 512; z++) {
+            int row = z * 512;
+            int prevRow = (z - 1) * 512;
+            for (int x = 0; x < 512; x++) {
+                int c = out[row + x];
+                if (c == 0) continue;
+                int dh = heights[row + x] - heights[prevRow + x];
+                if (dh == 0) continue;
+                int mul = dh > 0 ? 280 : 225;
+                int r = Math.min(255, ((c & 255) * mul) >> 8);
+                int g = Math.min(255, (((c >> 8) & 255) * mul) >> 8);
+                int b = Math.min(255, (((c >> 16) & 255) * mul) >> 8);
+                out[row + x] = -16777216 | (b << 16) | (g << 8) | r;
+            }
+        }
+        return out;
     }
 
-    private static Block readPaletteEntry(DataInputStream in) throws Exception {
-        CompoundTag tag = NbtIo.read(in);
-        if (tag == null) {
-            return Blocks.AIR;
+    private static int readPaletteEntryColor(DataInputStream in) throws Exception {
+        byte rootType = in.readByte();
+        if (rootType != 10) {
+            return AIR_COLOR;
         }
-        String name = tag.getString("Name");
-        ResourceLocation loc = ResourceLocation.tryParse(name);
-        if (loc == null) {
-            return Blocks.AIR;
+        in.readUTF();
+        String name = readCompoundForName(in);
+        if (name == null || name.isEmpty()) {
+            return AIR_COLOR;
         }
-        return BuiltInRegistries.BLOCK.getOptional(loc).orElse(Blocks.AIR);
+        Integer cached = NAME_COLOR_CACHE.get(name);
+        if (cached != null) {
+            return cached;
+        }
+        int computed = computeColorForBlockName(name);
+        NAME_COLOR_CACHE.put(name, computed);
+        return computed;
+    }
+
+    private static int computeColorForBlockName(String name) {
+        try {
+            if ("minecraft:air".equals(name) || "minecraft:cave_air".equals(name) || "minecraft:void_air".equals(name)) {
+                return AIR_COLOR;
+            }
+            if ("minecraft:water".equals(name) || "minecraft:bubble_column".equals(name)) {
+                return WATER_COLOR;
+            }
+            if ("minecraft:grass_block".equals(name) || "minecraft:short_grass".equals(name) || "minecraft:grass".equals(name)) {
+                return GRASS_COLOR;
+            }
+            ResourceLocation id = ResourceLocation.tryParse(name);
+            if (id == null) {
+                return AIR_COLOR;
+            }
+            Block block = BuiltInRegistries.BLOCK.getOptional(id).orElse(Blocks.AIR);
+            return colorOf(block);
+        } catch (Throwable t) {
+            return -8421505;
+        }
+    }
+
+    private static String readCompoundForName(DataInputStream in) throws Exception {
+        String name = null;
+        while (true) {
+            byte tagType = in.readByte();
+            if (tagType == 0) {
+                break;
+            }
+            String key = in.readUTF();
+            if (tagType == 8) {
+                String val = in.readUTF();
+                if ("Name".equals(key)) {
+                    name = val;
+                }
+            } else {
+                skipTagPayload(in, tagType);
+            }
+        }
+        return name;
+    }
+
+    private static void skipTagPayload(DataInputStream in, byte tagType) throws Exception {
+        switch (tagType) {
+            case 1:
+                in.readByte();
+                break;
+            case 2:
+                in.readShort();
+                break;
+            case 3:
+                in.readInt();
+                break;
+            case 4:
+                in.readLong();
+                break;
+            case 5:
+                in.readFloat();
+                break;
+            case 6:
+                in.readDouble();
+                break;
+            case 7: {
+                int len = in.readInt();
+                if (len > 0) {
+                    in.readFully(new byte[len]);
+                }
+                break;
+            }
+            case 8:
+                in.readUTF();
+                break;
+            case 9: {
+                byte elemType = in.readByte();
+                int len = in.readInt();
+                for (int i = 0; i < len; i++) {
+                    skipTagPayload(in, elemType);
+                }
+                break;
+            }
+            case 10:
+                readCompoundForName(in);
+                break;
+            case 11: {
+                int len = in.readInt();
+                for (int i = 0; i < len; i++) {
+                    in.readInt();
+                }
+                break;
+            }
+            case 12: {
+                int len = in.readInt();
+                for (int i = 0; i < len; i++) {
+                    in.readLong();
+                }
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    private static int blendColor(int baseAbgr, int topAbgr, int topAlpha) {
+        int inv = 255 - topAlpha;
+        int br = baseAbgr & 255;
+        int bg = (baseAbgr >> 8) & 255;
+        int bb = (baseAbgr >> 16) & 255;
+        int tr = topAbgr & 255;
+        int tg = (topAbgr >> 8) & 255;
+        int tb = (topAbgr >> 16) & 255;
+        int r = (br * inv + tr * topAlpha) / 255;
+        int g = (bg * inv + tg * topAlpha) / 255;
+        int b = (bb * inv + tb * topAlpha) / 255;
+        return -16777216 | (b << 16) | (g << 8) | r;
     }
 
     private static int colorOf(Block block) {
         try {
-            int col;
+            int rgb;
             if (block == null || block == Blocks.AIR) {
-                col = 0;
+                return AIR_COLOR;
+            } else if (block == Blocks.WATER) {
+                return WATER_COLOR;
             } else {
                 MapColor mc = block.defaultBlockState().getMapColor(null, BlockPos.ZERO);
-                col = mc == null ? 0x7F7F7F : mc.col;
+                if (mc == null || mc.col == 0) {
+                    return AIR_COLOR;
+                }
+                rgb = mc.col;
             }
-            int r = (col >> 16) & 0xFF;
-            int g = (col >> 8) & 0xFF;
-            int b = col & 0xFF;
-            return (255 << 24) | (b << 16) | (g << 8) | r; // ABGR
+            int r = (rgb >> 16) & 255;
+            int g = (rgb >> 8) & 255;
+            int b = rgb & 255;
+            return -16777216 | (b << 16) | (g << 8) | r;
         } catch (Throwable t) {
-            return (255 << 24) | (0x7F << 16) | (0x7F << 8) | 0x7F;
+            return -8421505;
         }
     }
 
-    /** Reads bits from an int LSB-first, matching Xaero's BitView. */
-    private static final class BitReader {
+    static final class BitReader {
         private final int data;
         private int position;
 
@@ -405,14 +523,14 @@ public final class XaeroRegionReader {
             this.data = data;
         }
 
-        int get(int n) {
-            int v = (data >>> position) & ((1 << n) - 1);
-            position += n;
-            return v;
+        int get(int bits) {
+            int val = (this.data >>> this.position) & ((1 << bits) - 1);
+            this.position += bits;
+            return val;
         }
 
         void skipToNextByte() {
-            position = ((position >> 3) + 1) << 3;
+            this.position = ((this.position >> 3) + 1) << 3;
         }
     }
 }
