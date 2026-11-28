@@ -3,20 +3,21 @@
 <p align="center"><img src="logo.png" width="180" alt="MetroNav"></p>
 
 <p align="center">
-  <a href="https://github.com/wuawa001/metronav/releases"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=Latest&color=00E5FF" alt="Latest release"></a>
+  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v20"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=Latest&color=00E5FF" alt="Latest release"></a>
   <a href="https://github.com/wuawa001/metronav/releases"><img src="https://img.shields.io/github/downloads/wuawa001/metronav/total?label=Downloads&color=00E5FF" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/wuawa001/metronav?color=00E5FF" alt="License"></a>
   <img src="https://img.shields.io/badge/Minecraft-1.20.1%20%7C%201.20.4-62B47A" alt="Minecraft">
-  <img src="https://img.shields.io/badge/Loader-Fabric-ffb4b4" alt="Fabric">
-  <img src="https://img.shields.io/badge/Requires-Fabric%20API-ffb4b4" alt="Fabric API">
+  <img src="https://img.shields.io/badge/Loader-Fabric%20%7C%20Forge-ffb4b4" alt="Fabric and Forge">
 </p>
 
-A **client-side Fabric mod** that adds map-based navigation for [MTR (Minecraft Transit Railway)](https://modrinth.com/mod/mtr): click a point on the map, and it automatically plans a combined **metro + walking** route, guiding you with an on-screen HUD and in-world 3D lines.
+A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Minecraft Transit Railway)](https://modrinth.com/mod/mtr): click any point on the map to automatically plan a combined **metro + walking** route, guided by an on-screen turn-by-turn HUD and camera-aligned 3D world lines.
 
-- **Click-to-navigate**: like a real navigation app — click anywhere on the map to start.
-- **Combined metro + walking routing**: automatically plans "walk → metro → walk".
+- **Click-to-navigate**: click anywhere on the map to start, or use **multi-segment waypoint mode** to chain stops.
+- **Combined metro + walking routing**: automatically plans optimal "walk → metro → walk" routes with transfer & express hints.
+- **Smooth map experience**: batched GPU route rendering, inertial pan gliding, cursor-anchored smooth zoom, camera fly-to animations, and live pulsing markers.
+- **Xaero WorldMap integration**: reads Xaero's live GPU textures via XaeroLib's map shader plus Level-0 `.xwmc` / `.xwmc.outdated` / `.zip` caches, with a built-in terrain fallback.
+- **Multiplayer & multiworld ready**: pure client-side mod (no server installation needed); automatically detects active Xaero server & multiworld folders (BungeeCord / Velocity / Multiverse).
 - **MTR is optional**: walking navigation works even without MTR.
-- **Xaero map backdrop**: reads your explored Xaero WorldMap (including the singleplayer `.xwmc` cache), with a built-in terrain fallback.
 
 > 中文说明：[README_zh.md](README_zh.md)
 
@@ -27,26 +28,31 @@ A **client-side Fabric mod** that adds map-based navigation for [MTR (Minecraft 
 | | Version |
 | --- | --- |
 | Minecraft | 1.20.1 / 1.20.4 |
-| Mod loader | Fabric (Fabric Loader 0.15+) |
-| Required | Fabric API (matching MC version) |
-| Optional | MTR 4.0.5 (metro), Xaero WorldMap (map backdrop) |
+| Mod loaders | **Fabric** (Loader 0.15+) & **Forge** (47+ for 1.20.1 / 49+ for 1.20.4) |
+| Required | Fabric API (Fabric builds only) |
+| Optional | MTR 4.0.5 (metro routing), Xaero's World Map (map backdrop) |
 | Java | 17+ |
 
-> Pick the jar by MC version:
-> - `metronav-mc1.20.4-<version>.jar` → Minecraft 1.20.4
-> - `metronav-mc1.20.1-<version>.jar` → Minecraft 1.20.1
->
-> This is a **client-side mod** — drop it into your own `mods` folder; servers do not need it.
+### Download the right JAR ([Latest Release v1.7.9-v20](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v20))
+
+| Target | File |
+| --- | --- |
+| Minecraft 1.20.4 — **Fabric** | `metronav-mc1.20.4-1.7.9-guide-v20.jar` |
+| Minecraft 1.20.4 — **Forge** | `metronav-mc1.20.4-1.7.9-forge-v20.jar` |
+| Minecraft 1.20.1 — **Fabric** | `metronav-mc1.20.1-1.7.9-fabric-v20.jar` |
+| Minecraft 1.20.1 — **Forge** | `metronav-mc1.20.1-1.7.9-forge-v20.jar` |
+
+> **Client-side only** — place the jar in your client `.minecraft/mods/` folder. Servers do **not** need MetroNav installed.
+> Older releases (`v1.0.0` – `v1.7.9`) are deprecated; please use **`v1.7.9-v20`**.
 
 ## Installation
 
-1. Install **Fabric Loader** for your MC version.
-2. Install **Fabric API** (matching MC version).
-3. (Optional) Install **MTR 4.0.5** for metro navigation.
-4. (Optional) Install **Xaero WorldMap** for the map backdrop.
-5. Put the jar into `.minecraft/mods/` and join a world.
+1. Install **Fabric Loader** (+ matching **Fabric API**) or **Minecraft Forge** for your MC version.
+2. *(Optional)* Install **MTR 4.0.5** for metro navigation.
+3. *(Optional)* Install **Xaero's World Map** for the explored map backdrop.
+4. Put the matching MetroNav jar into `.minecraft/mods/` and launch the game.
 
-> 💡 **Tip**: We recommend enabling **version isolation** in your launcher (HMCL / PCL2 / BakaXL, etc.) so each Minecraft version gets its own isolated game directory — this prevents mods, configs and map data from clashing between versions.
+> 💡 **Tip**: Enable **version isolation** in your launcher (HMCL / PCL2 / BakaXL, etc.) so mods, configs, and Xaero map data stay cleanly separated per Minecraft version.
 
 ## Usage
 
@@ -54,29 +60,24 @@ A **client-side Fabric mod** that adds map-based navigation for [MTR (Minecraft 
 Press **N** (rebindable in Options → Controls).
 
 The map backdrop is chosen automatically:
-- Xaero WorldMap data available → **Xaero explored map**;
+- Xaero's World Map available → **Xaero explored & live map** (including `.xwmc` / `.xwmc.outdated` caches and live GPU tiles on brand-new servers);
 - otherwise → **built-in terrain** (heightmap sampling).
 
-Overlays: metro lines (line color), stations, your position (white dot), destination (red cross).
-
 ### 2. Click to navigate
-- **Left-click** the map: set the destination and start navigating.
-  - Clicking near a station snaps to it (metro);
-  - Clicking elsewhere plans "walk → metro → walk" or a pure walk.
-- **Drag** = pan, **scroll** = zoom, **right-click** = cancel.
-- Top buttons: clear destination, station list, refresh, recenter on player, close.
+- **Left-click**: set destination and start navigating (snaps to nearby stations automatically).
+- **Drag & flick**: smooth inertial panning; **scroll**: cursor-anchored smooth zoom; **right-click**: cancel / undo waypoint.
+- **Top bar**: Clear Destination, Station List, Refresh Data, Multi-Segment Waypoints, Fit Overview, Recenter on Player, Close.
 
 ### 3. Follow the route
-- **HUD (top-left)**: current line / walking, action, direction arrow, remaining distance and ETA.
-- **Transfer hint**: when the next stop is a transfer, the HUD shows "Next transfer: Line X".
-- **Express detection**: lines whose code contains `k` or whose name contains "快车" are labeled as express.
-- **3D guidance**: walking = cyan ground line + small beacons; metro = line-colored line + station pillars.
-- **Arrival**: entering a station's footprint advances to the next step (no need to reach the track).
+- **HUD (top-left)**: maneuver icon with look-ahead walking direction, line badge, next transfer hint, progress bar, speed, compass heading, and ETA clock.
+- **Express detection**: lines whose code contains `k` or name contains "快车" are labeled as express.
+- **3D guidance**: camera-aligned cyan ground line + beacons for walking; line-colored guide + station pillars for metro.
+- **Arrival**: entering a station's footprint automatically advances to the next leg.
 
 ## Without MTR
 
-- Walking navigation still works (click anywhere on the map).
-- Clicking "Station list" opens an MTR download prompt.
+- Walking navigation works normally (click anywhere on the map).
+- Clicking **Station List** opens an MTR download prompt.
 
 ## Configuration
 
@@ -98,22 +99,31 @@ Overlays: metro lines (line color), stations, your position (white dot), destina
 
 ## Building from source
 
-Requirements: JDK 17, Gradle (fabric-loom 1.9.2).
+Requirements: JDK 17, Gradle.
 
-1. Put MTR 4.0.5 jars in `libs/` (`MTR-fabric-4.0.5+1.20.4.jar` and `MTR-fabric-4.0.5+1.20.1.jar`).
-2. Build:
+### Fabric (1.20.4 / 1.20.1)
+1. Place `MTR-fabric-4.0.5+1.20.4.jar` / `MTR-fabric-4.0.5+1.20.1.jar` in `libs/`.
+2. Run:
    ```bash
    gradle build -Pminecraft_version=1.20.4 -Pfabric_api_version=0.97.3+1.20.4 -Pmtr_jar=libs/MTR-fabric-4.0.5+1.20.4.jar
-   gradle build -Pminecraft_version=1.20.1 -Pfabric_api_version=0.92.12+1.20.1 -Pmtr_jar=libs/MTR-fabric-4.0.5+1.20.1.jar
+   gradle build -Pminecraft_version=1.20.1 -Pfabric_api_version=0.92.2+1.20.1 -Pmtr_jar=libs/MTR-fabric-4.0.5+1.20.1.jar
    ```
 3. Output is in `build/libs/`.
 
+### Forge (1.20.1 / 1.20.4)
+1. Place `MTR-forge-4.0.5+1.20.1.jar` in `libs/`.
+2. Run inside `forge/`:
+   ```bash
+   cd forge
+   gradle build
+   ```
+3. Output is in `forge/build/libs/`.
+
 ## FAQ
 
-- **0 lines shown**: wait a few seconds for the route request; ensure MTR is 4.0.5 and the server has routes, then click "Refresh".
-- **Blank areas**: Xaero only caches explored/generated chunks; explored areas load automatically.
-- **Brief MTR dashboard flash**: normal while fetching route data (~1 s).
-- **Walking guide is a straight line**: walk around obstacles yourself; the HUD arrow always points at the target.
+- **0 lines shown**: wait a few seconds after joining a server for MTR route sync, verify MTR is 4.0.5, and click **Refresh**.
+- **Blank areas on map**: Xaero only stores explored/generated chunks; newly explored areas appear live automatically.
+- **Brief MTR dashboard flash**: normal while requesting full route data (~1 s).
 
 Full changelog: [CHANGELOG.md](CHANGELOG.md)
 
@@ -123,10 +133,3 @@ Full changelog: [CHANGELOG.md](CHANGELOG.md)
 
 > The `region.xaero` parser derives from the GPL-3.0 [XaerosMapFormat](https://github.com/DanDucky/XaerosMapFormat) project, hence GPL-3.0.
 > See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for third-party notices.
-
-# Forge 1.20.1
-1. Put `MTR-forge-4.0.5+1.20.1.jar` in `libs/`.
-2. Build:
-   cd forge
-   gradle build
-3. Output is in `forge/build/libs/`.

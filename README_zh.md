@@ -3,51 +3,57 @@
 <p align="center"><img src="logo.png" width="180" alt="MetroNav"></p>
 
 <p align="center">
-  <a href="https://github.com/wuawa001/metronav/releases"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=最新版&color=00E5FF" alt="Latest release"></a>
+  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v20"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=最新版&color=00E5FF" alt="Latest release"></a>
   <a href="https://github.com/wuawa001/metronav/releases"><img src="https://img.shields.io/github/downloads/wuawa001/metronav/total?label=下载量&color=00E5FF" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/wuawa001/metronav?color=00E5FF" alt="License"></a>
   <img src="https://img.shields.io/badge/Minecraft-1.20.1%20%7C%201.20.4-62B47A" alt="Minecraft">
-  <img src="https://img.shields.io/badge/加载器-Fabric-ffb4b4" alt="Fabric">
-  <img src="https://img.shields.io/badge/前置-Fabric%20API-ffb4b4" alt="Fabric API">
+  <img src="https://img.shields.io/badge/加载器-Fabric%20%7C%20Forge-ffb4b4" alt="Fabric and Forge">
 </p>
 
-一个 **Fabric 客户端模组**，为 [MTR（Minecraft Transit Railway）](https://modrinth.com/mod/mtr) 提供"**地图点选导航**"：
-在地图上点一个点，自动规划 **地铁 + 步行** 混合路线，并在屏幕 HUD 与 3D 世界内给出引导。
+一个 **Fabric & Forge 纯客户端模组**，为 [MTR（Minecraft Transit Railway）](https://modrinth.com/mod/mtr) 提供「**地图点选导航**」：
+在地图上点一个点，自动规划 **地铁 + 步行** 混合路线，并在屏幕 HUD 与 3D 世界内给出精准指引。
 
-- **点选即导航**：像真实导航 App 一样，在地图上点一下就开始导航；
-- **地铁 + 步行混合规划**：自动组合"步行 → 地铁 → 步行"的最优路线；
-- **MTR 可选依赖**：没装 MTR 也能纯步行导航；
-- **Xaero 地图底图**：优先读取 Xaero WorldMap 的已探索地图（含单人 `.xwmc` 缓存），否则用内置地形图。
+- **点选即导航**：像真实导航 App 一样点一下即刻出发，并支持「分段标点」连续规划多段行程；
+- **地铁 + 步行混合规划**：自动组合「步行 → 地铁 → 步行」最优路线，带换乘与快车提示；
+- **丝滑地图体验**：全城线路单批次 GPU 绘制，支持惯性滑行拖动、以鼠标为中心的平滑缩放、镜头飞跃动画与动态脉冲标记；
+- **Xaero 地图无缝对接**：通过 XaeroLib 地图着色器直读实时显存底图，并支持 `.xwmc` / `.xwmc.outdated` / `.zip` 全缓存与内置地形兜底；
+- **联机与多世界支持**：纯客户端模组（服务器无需安装），自动识别 Xaero 当前服务器与多世界子目录（BungeeCord / Velocity / Multiverse），首次进新服也能秒出实时底图；
+- **MTR 可选依赖**：没装 MTR 也能正常使用地图与纯步行导航。
 
 > English: [README.md](README.md)
 
 ---
 
-## 一、支持版本
+## 一、支持版本与下载
 
 | 项目 | 版本 |
 | --- | --- |
 | Minecraft | 1.20.1 / 1.20.4 |
-| 模组加载器 | Fabric（Fabric Loader 0.15+） |
-| 必需前置 | Fabric API（与 MC 版本对应） |
-| 可选模组 | MTR 4.0.5（地铁导航）、Xaero WorldMap（地图底图） |
+| 模组加载器 | **Fabric**（Fabric Loader 0.15+）与 **Forge**（1.20.1 需 47+ / 1.20.4 需 49+） |
+| 必需前置 | Fabric 版需对应版本 Fabric API；Forge 版无额外前置 |
+| 可选模组 | MTR 4.0.5（地铁导航）、Xaero's World Map（地图底图） |
 | Java | 17 及以上 |
 
-> 按 MC 版本选择 jar：
-> - `metronav-mc1.20.4-<版本>.jar` → Minecraft 1.20.4
-> - `metronav-mc1.20.1-<版本>.jar` → Minecraft 1.20.1
->
-> 本模组是**客户端模组**，放入你自己的 mods 文件夹即可，服务器无需安装。
+### 按版本与加载器选择 JAR（[前往最新推荐版 v1.7.9-v20](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v20)）
+
+| 游戏版本与加载器 | 对应文件 |
+| --- | --- |
+| Minecraft 1.20.4 — **Fabric** | `metronav-mc1.20.4-1.7.9-guide-v20.jar` |
+| Minecraft 1.20.4 — **Forge** | `metronav-mc1.20.4-1.7.9-forge-v20.jar` |
+| Minecraft 1.20.1 — **Fabric** | `metronav-mc1.20.1-1.7.9-fabric-v20.jar` |
+| Minecraft 1.20.1 — **Forge** | `metronav-mc1.20.1-1.7.9-forge-v20.jar` |
+
+> 本模组为**纯客户端模组**，放入你自己的 `mods` 文件夹即可，**服务器无需安装**。
+> `v1.0.0` ～ `v1.7.9` 历史版本均已过时且不推荐使用，请直接下载 **`v1.7.9-v20`**。
 
 ## 二、安装
 
-1. 安装对应 MC 版本的 **Fabric Loader**；
-2. 安装 **Fabric API**（版本与 MC 匹配）；
-3. （可选，需要地铁导航）安装 **MTR 4.0.5**；
-4. （可选，需要 Xaero 地图底图）安装 **Xaero WorldMap**；
-5. 将 jar 放入 `.minecraft/mods/` 并进入世界。
+1. 安装对应 MC 版本的 **Fabric Loader（+ Fabric API）** 或 **Forge**；
+2. *（可选，需要地铁导航）* 安装 **MTR 4.0.5**；
+3. *（可选，需要 Xaero 地图底图）* 安装 **Xaero's World Map**；
+4. 将对应版本的 MetroNav jar 放入 `.minecraft/mods/` 并启动游戏。
 
-> 💡 **提示**：建议在启动器（HMCL / PCL2 / BakaXL 等）中开启**版本隔离**，让每个 Minecraft 版本拥有独立的游戏目录，避免不同版本的 mods、配置和地图数据互相冲突。
+> 💡 **提示**：建议在启动器（HMCL / PCL2 / BakaXL 等）中开启**版本隔离**，避免不同版本的模组、配置和地图缓存互相冲突。
 
 ## 三、使用方法
 
@@ -55,29 +61,24 @@
 按 **N 键**（可在 选项 → 按键设置 中修改）。
 
 地图底图自动选择：
-- 装有 Xaero WorldMap 且有地图数据 → 使用 **Xaero 已探索地图**；
+- 装有 Xaero's World Map → 自动优先使用 **Xaero 已探索缓存与实时显存地图**；
 - 否则 → 使用**内置地形图**（高度图采样）。
 
-叠加显示：地铁线路（线路色）、车站标记、你的位置（白点）、目的地（红叉）。
-
-### 2. 点选导航
-- **左键点击地图**：立即设为目的地并自动开始导航；
-  - 点车站附近自动吸附车站（走地铁）；
-  - 点普通位置为"步行 → 地铁 → 步行"最优组合或纯步行；
-- **拖拽** = 平移，**滚轮** = 缩放，**右键** = 取消导航；
-- 顶部按钮：清除目的地、车站列表、刷新数据、回到玩家、关闭。
+### 2. 点选与交互
+- **左键点击地图**：设为终点并自动开始导航（靠近车站自动吸附站点）；
+- **拖拽 / 甩动**：带惯性滑行的平滑平移；**滚轮**：以鼠标指针为中心的平滑缩放；**右键**：取消导航 / 撤销上一个途经点；
+- **顶部工具栏**：清除终点、车站列表、刷新数据、分段标点、全图总览、回到玩家、关闭。
 
 ### 3. 跟随导航
-- **左上角 HUD**：当前线路/步行、动作、方向箭头、剩余距离与预计时间；
-- **换乘提示**：下一站就是换乘站时，HUD 额外提示"下一站换乘: X号线"；
-- **快车识别**：线路代码含 `k` 或线路名含"快车"的，自动标注为"快车"；
-- **3D 指引**：步行 = 青色地面指引线 + 小信标；地铁 = 线路色指引线 + 车站光柱；
-- **到站判定**：进入车站占地范围即进入下一步，无需走到轨道/站台中心。
+- **左上角 HUD**：带前瞻平滑的方向箭头与转向提示、线路徽章、下一站换乘提示、进度条、实时速度、朝向与预计到达时间；
+- **快车识别**：线路代码含 `k` 或线路名含「快车」的自动标注为快车；
+- **3D 指引**：步行 = 贴地青色指引线 + 信标；地铁 = 线路色指引线 + 车站光柱；
+- **到站判定**：进入车站占地范围自动推进至下一步。
 
 ## 四、没有 MTR 时
 
-- 不装 MTR 时**步行导航照常可用**（点地图任意位置即可）；
-- 点击【车站列表】会弹出 MTR 下载页提示（一键打开浏览器）。
+- 不装 MTR 时**步行导航照常可用**（点击地图任意位置即可）；
+- 点击【车站列表】会弹出 MTR 下载提示。
 
 ## 五、配置文件
 
@@ -99,22 +100,31 @@
 
 ## 六、从源码构建
 
-环境：JDK 17、Gradle（已内置 wrapper 配置，使用 fabric-loom 1.9.2）。
+环境要求：JDK 17、Gradle。
 
-1. 把 MTR 4.0.5 的 jar 放到 `libs/` 目录（`MTR-fabric-4.0.5+1.20.4.jar` 与 `MTR-fabric-4.0.5+1.20.1.jar`）；
+### Fabric（1.20.4 / 1.20.1）
+1. 把 `MTR-fabric-4.0.5+1.20.4.jar` / `MTR-fabric-4.0.5+1.20.1.jar` 放到 `libs/`；
 2. 执行构建：
    ```bash
    gradle build -Pminecraft_version=1.20.4 -Pfabric_api_version=0.97.3+1.20.4 -Pmtr_jar=libs/MTR-fabric-4.0.5+1.20.4.jar
-   gradle build -Pminecraft_version=1.20.1 -Pfabric_api_version=0.92.12+1.20.1 -Pmtr_jar=libs/MTR-fabric-4.0.5+1.20.1.jar
+   gradle build -Pminecraft_version=1.20.1 -Pfabric_api_version=0.92.2+1.20.1 -Pmtr_jar=libs/MTR-fabric-4.0.5+1.20.1.jar
    ```
 3. 产物在 `build/libs/` 下。
 
+### Forge（1.20.1 / 1.20.4）
+1. 把 `MTR-forge-4.0.5+1.20.1.jar` 放进根目录的 `libs/`；
+2. 进入 `forge/` 构建：
+   ```bash
+   cd forge
+   gradle build
+   ```
+3. 产物在 `forge/build/libs/` 下。
+
 ## 七、常见问题
 
-- **线路显示 0**：稍等几秒自动向服务器请求线路；仍为 0 请确认 MTR 为 4.0.5 且服务器确有线路，点【刷新数据】重试。
-- **地图有空白**：Xaero 未探索区域没有地形数据（Xaero 只缓存走过/生成过的区域）；已探索区域会自动加载。
-- **短暂闪出 MTR 仪表盘**：拉取线路数据的正常现象，约 1 秒自动关闭。
-- **步行指引为直线示意**：遇障碍自行绕行，HUD 箭头始终指向目标。
+- **线路显示 0**：进服后稍等几秒自动请求 MTR 线路数据；确认服务器已装 MTR 4.0.5 并点【刷新数据】重试。
+- **地图有空白**：Xaero 仅缓存探索过的区域，新探索区域会通过实时底图自动显示。
+- **短暂闪出 MTR 仪表盘**：拉取全服线路数据时的正常现象，约 1 秒自动关闭。
 
 完整更新日志见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -124,10 +134,3 @@
 
 > 本模组的 `region.xaero` 解析部分参考了 GPL-3.0 的 [XaerosMapFormat](https://github.com/DanDucky/XaerosMapFormat) 项目，故整体采用 GPL-3.0。
 > 第三方组件与声明详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
-
-## Forge 1.20.1 构建
-1. 把 `MTR-forge-4.0.5+1.20.1.jar` 放进根目录的 `libs/`。
-2. 构建：
-   cd forge
-   gradle build
-3. 产物在 `forge/build/libs/`。
