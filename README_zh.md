@@ -3,7 +3,7 @@
 <p align="center"><img src="logo.png" width="180" alt="MetroNav"></p>
 
 <p align="center">
-  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v20"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=最新版&color=00E5FF" alt="Latest release"></a>
+  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v21"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=最新版&color=00E5FF" alt="Latest release"></a>
   <a href="https://github.com/wuawa001/metronav/releases"><img src="https://img.shields.io/github/downloads/wuawa001/metronav/total?label=下载量&color=00E5FF" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/wuawa001/metronav?color=00E5FF" alt="License"></a>
   <img src="https://img.shields.io/badge/Minecraft-1.20.1%20%7C%201.20.4-62B47A" alt="Minecraft">
@@ -11,10 +11,12 @@
 </p>
 
 一个 **Fabric & Forge 纯客户端模组**，为 [MTR（Minecraft Transit Railway）](https://modrinth.com/mod/mtr) 提供「**地图点选导航**」：
-在地图上点一个点，自动规划 **地铁 + 步行** 混合路线，并在屏幕 HUD 与 3D 世界内给出精准指引。
+在地图上搜索站点或点一个点，自动规划 **地铁 + 步行** 混合路线，并在屏幕 HUD 与 3D 世界内给出精准指引。
 
+- **现代玻璃拟态 UI 与双主题**：高德 / Apple Maps 风格全屏交互地图与半透明毛玻璃卡片，支持**深邃夜间 / 晴朗浅色**一键实时切换；
+- **地图内直接搜站 & 线路筛选**：左上角悬浮搜索框支持站名/线路名实时联想与飞镜定位；可折叠线路图例面板支持点击高亮单条或多条地铁线路；
+- **升级导航 HUD**：大尺寸光泽转向/列车方牌、彩色胶囊换乘链徽章、独立「下一站 / 转向 / 换乘」悬浮提示条、进度条与预计到达时间；
 - **点选即导航**：像真实导航 App 一样点一下即刻出发，并支持「分段标点」连续规划多段行程；
-- **地铁 + 步行混合规划**：自动组合「步行 → 地铁 → 步行」最优路线，带换乘与快车提示；
 - **丝滑地图体验**：全城线路单批次 GPU 绘制，支持惯性滑行拖动、以鼠标为中心的平滑缩放、镜头飞跃动画与动态脉冲标记；
 - **Xaero 地图无缝对接**：通过 XaeroLib 地图着色器直读实时显存底图，并支持 `.xwmc` / `.xwmc.outdated` / `.zip` 全缓存与内置地形兜底；
 - **联机与多世界支持**：纯客户端模组（服务器无需安装），自动识别 Xaero 当前服务器与多世界子目录（BungeeCord / Velocity / Multiverse），首次进新服也能秒出实时底图；
@@ -34,17 +36,17 @@
 | 可选模组 | MTR 4.0.5（地铁导航）、Xaero's World Map（地图底图） |
 | Java | 17 及以上 |
 
-### 按版本与加载器选择 JAR（[前往最新推荐版 v1.7.9-v20](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v20)）
+### 按版本与加载器选择 JAR（[前往最新推荐版 v1.7.9-v21](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v21)）
 
 | 游戏版本与加载器 | 对应文件 |
 | --- | --- |
-| Minecraft 1.20.4 — **Fabric** | `metronav-mc1.20.4-1.7.9-guide-v20.jar` |
-| Minecraft 1.20.4 — **Forge** | `metronav-mc1.20.4-1.7.9-forge-v20.jar` |
-| Minecraft 1.20.1 — **Fabric** | `metronav-mc1.20.1-1.7.9-fabric-v20.jar` |
-| Minecraft 1.20.1 — **Forge** | `metronav-mc1.20.1-1.7.9-forge-v20.jar` |
+| Minecraft 1.20.4 — **Fabric** | `metronav-mc1.20.4-1.7.9-guide-v21.jar` |
+| Minecraft 1.20.4 — **Forge** | `metronav-mc1.20.4-1.7.9-forge-v21.jar` |
+| Minecraft 1.20.1 — **Fabric** | `metronav-mc1.20.1-1.7.9-fabric-v21.jar` |
+| Minecraft 1.20.1 — **Forge** | `metronav-mc1.20.1-1.7.9-forge-v21.jar` |
 
 > 本模组为**纯客户端模组**，放入你自己的 `mods` 文件夹即可，**服务器无需安装**。
-> `v1.0.0` ～ `v1.7.9` 历史版本均已过时且不推荐使用，请直接下载 **`v1.7.9-v20`**。
+> `v1.0.0` ～ `v1.7.9` 历史版本均已过时且不推荐使用，请直接下载 **`v1.7.9-v21`**。
 
 ## 二、安装
 
@@ -65,12 +67,14 @@
 - 否则 → 使用**内置地形图**（高度图采样）。
 
 ### 2. 点选与交互
+- **左上角搜索框**：输入车站名或线路名实时联想，点击或回车飞镜定位并生成路线预览；
+- **线路图例筛选**：点击「线路」展开所有 MTR 线路，点选即可在地图上高亮特定线路、淡化其余线路；
+- **右侧控制坞**：快捷放大/缩小、定位与跟随玩家、全图概览、一键切换**深色/浅色毛玻璃主题**、关闭地图；
 - **左键点击地图**：设为终点并自动开始导航（靠近车站自动吸附站点）；
-- **拖拽 / 甩动**：带惯性滑行的平滑平移；**滚轮**：以鼠标指针为中心的平滑缩放；**右键**：取消导航 / 撤销上一个途经点；
-- **顶部工具栏**：清除终点、车站列表、刷新数据、分段标点、全图总览、回到玩家、关闭。
+- **拖拽 / 甩动**：带惯性滑行的平滑平移；**滚轮**：以鼠标指针为中心的平滑缩放；**右键**：取消导航 / 撤销上一个途经点。
 
 ### 3. 跟随导航
-- **左上角 HUD**：带前瞻平滑的方向箭头与转向提示、线路徽章、下一站换乘提示、进度条、实时速度、朝向与预计到达时间；
+- **左上角 HUD**：大尺寸光泽转向/列车方牌、彩色胶囊换乘链徽章、独立「下一站 / 转向 / 换乘」悬浮提示条、圆角进度条、实时速度、朝向与预计到达时间；
 - **快车识别**：线路代码含 `k` 或线路名含「快车」的自动标注为快车；
 - **3D 指引**：步行 = 贴地青色指引线 + 信标；地铁 = 线路色指引线 + 车站光柱；
 - **到站判定**：进入车站占地范围自动推进至下一步。
@@ -89,6 +93,7 @@
   "hudEnabled": true,
   "pathLineEnabled": true,
   "beaconEnabled": true,
+  "lightTheme": false,
   "arrivalRadius": 40.0,
   "walkArrivalRadius": 4.0,
   "transferPenaltySeconds": 150.0,

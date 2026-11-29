@@ -12,6 +12,15 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 
+/**
+ * Upgraded Apple Maps / Amap style Frosted-Glass Navigation HUD (v21).
+ * Features:
+ * 1. Glossy 2-tone maneuver sign box with bold geometric arrow/train/check icons
+ * 2. Colored capsule pill-badge transfer chain ([步行] > [1号线] > [2号线]) + sleek progress bar
+ * 3. Dedicated floating "下一站 / 即将动作" sub-pill when approaching turns, transfers, or stations
+ * 4. Compact ETA clock, live speedometer, compass heading, and [N] map keycap strip
+ * Fully adaptive to Dark & Light frosted-glass themes via NavTheme.
+ */
 public final class NavHud {
     private static final String[] ARROWS = {"v", "/", "<", "\\", "^", "/", ">", "\\"};
     private static final String[] TURN_LABELS = {"掉头", "左后转", "左转", "左前方", "直行", "右前方", "右转", "右后转"};
@@ -25,6 +34,20 @@ public final class NavHud {
     private static double prevPlayerZ = Double.NaN;
     private static long prevSampleMs = 0L;
     private static double smoothSpeedMps = 0.0;
+
+    private static final class LegChip {
+        final int legIndex;
+        final String label;
+        final int color;
+        final boolean metro;
+
+        LegChip(int legIndex, String label, int color, boolean metro) {
+            this.legIndex = legIndex;
+            this.label = label;
+            this.color = color;
+            this.metro = metro;
+        }
+    }
 
     private NavHud() {}
 
@@ -62,8 +85,8 @@ public final class NavHud {
 
             int x0 = 10;
             int y0 = 10;
-            int cardW = 248;
-            int topCardH = 56;
+            int cardW = 268;
+            int topCardH = 60;
 
             int signColor;
             int iconIndex;
@@ -97,29 +120,30 @@ public final class NavHud {
                 boxSubLabel = shortDist(stepDist);
             }
 
-            // 1. Top Turn-by-Turn / Transit Sign Banner
-            int borderCol = readout.state == NavReadout.State.OFF_ROUTE ? 0xFFF87171 : NavTheme.BORDER_BRIGHT;
-            NavTheme.drawRoundedCard(ctx, x0, y0, cardW, topCardH, NavTheme.BG_CARD, borderCol);
-            ctx.fill(x0 + 2, y0 + 1, x0 + cardW - 2, y0 + 4, signColor);
+            // -----------------------------------------------------------------
+            // 1. Top Turn-by-Turn / Transit Frosted-Glass Banner
+            // -----------------------------------------------------------------
+            int borderCol = readout.state == NavReadout.State.OFF_ROUTE ? NavTheme.SIGN_RED : NavTheme.borderBright();
+            NavTheme.drawGlassPanel(ctx, x0, y0, cardW, topCardH, borderCol, signColor);
 
-            // Left Maneuver Sign Box (44 x 44)
-            int boxX = x0 + 6;
-            int boxY = y0 + 7;
-            int boxS = 44;
-            NavTheme.fillRoundedRect(ctx, boxX, boxY, boxS, boxS, signColor);
-            ctx.fill(boxX + 2, boxY + 1, boxX + boxS - 2, boxY + 2, NavTheme.withAlpha(0xFFFFFF, 80));
+            // Left Glossy Maneuver Sign Tile (48 x 46)
+            int boxX = x0 + 7;
+            int boxY = y0 + 8;
+            int boxW = 48;
+            int boxH = 46;
+            NavTheme.fillGlossyRoundedRect(ctx, boxX, boxY, boxW, boxH, signColor);
 
             int iconColor = NavTheme.idealTextColor(signColor);
-            NavTheme.drawManeuverIcon(ctx, boxX + boxS / 2, boxY + 15, iconIndex, iconColor);
+            NavTheme.drawManeuverIcon(ctx, boxX + boxW / 2, boxY + 17, iconIndex, iconColor);
 
-            String trimmedSub = NavTheme.truncate(font, boxSubLabel, boxS - 4);
+            String trimmedSub = NavTheme.truncate(font, boxSubLabel, boxW - 4);
             int subW = font.width(trimmedSub);
-            ctx.drawString(font, trimmedSub, boxX + (boxS - subW) / 2, boxY + 32, iconColor);
+            ctx.drawString(font, trimmedSub, boxX + (boxW - subW) / 2, boxY + 34, iconColor, iconColor == 0xFFFFFFFF);
 
-            int textX = boxX + boxS + 8;
-            int availW = cardW - (textX - x0) - 8;
+            int textX = boxX + boxW + 9;
+            int availW = cardW - (textX - x0) - 9;
 
-            // Row 1: Line Pill Badge + Destination Header
+            // Row 1: Line / Mode Pill Badge + Destination Header
             String badgeText;
             int badgeRgb;
             if (readout.state == NavReadout.State.OFF_ROUTE) {
@@ -135,79 +159,193 @@ public final class NavHud {
                 badgeText = "步行导航";
                 badgeRgb = 0x0284C7;
             }
-            int pillW = NavTheme.drawPillBadge(ctx, font, badgeText, textX, y0 + 7, badgeRgb);
+            int pillW = NavTheme.drawPillBadge(ctx, font, badgeText, textX, y0 + 8, badgeRgb);
 
             String headerStr = NavTheme.truncate(font, readout.header, availW - pillW - 6);
-            ctx.drawString(font, headerStr, textX + pillW + 5, y0 + 9, NavTheme.TEXT_SECONDARY);
+            NavTheme.drawText(ctx, font, headerStr, textX + pillW + 5, y0 + 10, NavTheme.textSecondary());
 
             // Row 2: Primary Action Instruction
+            String turnHint = (readout.state == NavReadout.State.STEP && target != null && !target.isMetro())
+                    ? upcomingWalkTurn(session, px, pz) : "";
             String mainInst = readout.instruction;
-            if (readout.state == NavReadout.State.STEP && target != null && !target.isMetro()) {
-                String turnHint = upcomingWalkTurn(session, px, pz);
-                if (!turnHint.isEmpty() && !mainInst.contains(turnHint)) {
-                    mainInst = TURN_LABELS[dirIdx] + " | " + mainInst + " (" + turnHint + ")";
-                } else if (stepDist >= 1.5) {
-                    mainInst = TURN_LABELS[dirIdx] + " | " + mainInst;
-                }
+            if (readout.state == NavReadout.State.STEP && target != null && !target.isMetro() && stepDist >= 1.5) {
+                mainInst = TURN_LABELS[dirIdx] + " · " + mainInst;
             }
             String line2 = NavTheme.truncate(font, mainInst, availW);
-            int instColor = readout.state == NavReadout.State.OFF_ROUTE ? NavTheme.TEXT_AMBER
-                    : (readout.state == NavReadout.State.ARRIVED ? NavTheme.TEXT_GREEN : NavTheme.TEXT_PRIMARY);
-            ctx.drawString(font, line2, textX, y0 + 24, instColor);
+            int instColor = readout.state == NavReadout.State.OFF_ROUTE ? NavTheme.textAmber()
+                    : (readout.state == NavReadout.State.ARRIVED ? NavTheme.textGreen() : NavTheme.textPrimary());
+            NavTheme.drawText(ctx, font, line2, textX, y0 + 26, instColor);
 
-            // Row 3: Next Station / Hint / Distance Sub-bar
-            String subLine;
-            int subColor = NavTheme.TEXT_SECONDARY;
-            if (readout.hint != null && !readout.hint.isEmpty()) {
-                subLine = "提示: " + readout.hint;
-                subColor = NavTheme.TEXT_AMBER;
-            } else if (readout.nextLabel != null && !readout.nextLabel.isEmpty()) {
-                subLine = readout.nextLabel + " | 全程剩 " + readout.distanceLabel;
-                subColor = NavTheme.TEXT_SECONDARY;
-            } else if (readout.state == NavReadout.State.ARRIVED) {
-                subLine = "本次导航已完成，按 N 可重新选择目的地";
-                subColor = NavTheme.TEXT_GREEN;
+            // Row 3: Concise Remaining Distance / Arrival Status
+            String subRow;
+            int subRowCol;
+            if (readout.state == NavReadout.State.ARRIVED) {
+                subRow = "本次导航已完成，按 N 重新选择目的地";
+                subRowCol = NavTheme.textGreen();
             } else {
-                subLine = "距离终点剩余 " + readout.distanceLabel;
+                subRow = "距终点剩余 " + readout.distanceLabel
+                        + (readout.state == NavReadout.State.OFF_ROUTE ? " · 自动纠偏中" : "");
+                subRowCol = readout.state == NavReadout.State.OFF_ROUTE ? NavTheme.textAmber() : NavTheme.textMuted();
             }
-            ctx.drawString(font, NavTheme.truncate(font, subLine, availW), textX, y0 + 39, subColor);
+            NavTheme.drawText(ctx, font, NavTheme.truncate(font, subRow, availW), textX, y0 + 42, subRowCol);
 
-            // 2. Middle Route Timeline & Progress Bar Strip
-            int stripY = y0 + topCardH + 3;
-            int stripH = 26;
-            NavTheme.drawRoundedCard(ctx, x0, stripY, cardW, stripH, NavTheme.BG_CARD, NavTheme.BORDER_SUBTLE);
+            // -----------------------------------------------------------------
+            // 2. Middle Colored Transfer Pill-Badge Strip + Sleek Progress Bar
+            // -----------------------------------------------------------------
+            int stripY = y0 + topCardH + 4;
+            int stripH = 31;
+            NavTheme.drawGlassPanel(ctx, x0, stripY, cardW, stripH, NavTheme.borderSubtle(), 0);
 
-            int barX = x0 + 8;
-            int barY = stripY + 5;
-            int barW = cardW - 16;
-            int accentCol = readout.lineColor != 0 ? readout.lineColor : NavTheme.ACCENT_EMERALD;
-            NavTheme.drawProgressBar(ctx, barX, barY, barW, 3, readout.progress, accentCol);
-
-            String legChain = buildLegBreadcrumb(session);
             int pct = (int) Math.round(Math.max(0.0, Math.min(1.0, readout.progress)) * 100.0);
             String pctStr = pct + "%";
             int pctW = font.width(pctStr);
-            ctx.drawString(font, NavTheme.truncate(font, legChain, barW - pctW - 8), barX, stripY + 13, NavTheme.TEXT_PRIMARY);
-            ctx.drawString(font, pctStr, x0 + cardW - 8 - pctW, stripY + 13, NavTheme.TEXT_GREEN);
+            NavTheme.drawText(ctx, font, pctStr, x0 + cardW - 8 - pctW, stripY + 7, NavTheme.textGreen());
 
-            // 3. Bottom Telemetry, ETA Clock & Speedometer Bar
-            int botY = stripY + stripH + 3;
-            int botH = 22;
-            NavTheme.drawRoundedCard(ctx, x0, botY, cardW, botH, NavTheme.BG_APP_BAR, NavTheme.BORDER_SUBTLE);
+            // Colored capsule pill badges for each leg
+            drawLegPillChain(ctx, font, session, x0 + 8, stripY + 5, cardW - 22 - pctW);
+
+            // Rounded glossy progress bar
+            int accentCol = readout.lineColor != 0 ? readout.lineColor : NavTheme.ACCENT_EMERALD;
+            NavTheme.drawProgressBar(ctx, x0 + 8, stripY + 22, cardW - 16, 4, readout.progress, accentCol);
+
+            int nextY = stripY + stripH + 4;
+
+            // -----------------------------------------------------------------
+            // 3. Dedicated "下一站 / 即将动作" Floating Sub-Pill (when relevant)
+            // -----------------------------------------------------------------
+            String cueTag = null;
+            String cueText = null;
+            int cueColor = NavTheme.ACCENT_CYAN;
+
+            if (readout.state != NavReadout.State.ARRIVED) {
+                if (readout.hint != null && !readout.hint.isEmpty()) {
+                    cueTag = "提示";
+                    cueText = readout.hint;
+                    cueColor = NavTheme.SIGN_AMBER;
+                } else if (!turnHint.isEmpty()) {
+                    cueTag = "转向";
+                    cueText = turnHint;
+                    cueColor = NavTheme.SIGN_AMBER;
+                } else if (readout.nextLabel != null && !readout.nextLabel.isEmpty()) {
+                    cueTag = readout.state == NavReadout.State.TRANSIT ? "下一站" : "下一步";
+                    cueText = readout.nextLabel;
+                    cueColor = readout.lineColor != 0 ? readout.lineColor : NavTheme.SIGN_BLUE;
+                } else {
+                    String transfer = session.upcomingTransfer();
+                    if (transfer != null && !transfer.isEmpty()) {
+                        cueTag = "换乘";
+                        cueText = transfer;
+                        cueColor = NavTheme.SIGN_BLUE;
+                    }
+                }
+            }
+
+            if (cueTag != null && cueText != null && !cueText.isEmpty()) {
+                int cueH = 19;
+                NavTheme.drawGlassPanel(ctx, x0, nextY, cardW, cueH, NavTheme.borderSubtle(), 0);
+                int tagW = NavTheme.drawPillBadge(ctx, font, cueTag, x0 + 6, nextY + 3, cueColor);
+                NavTheme.drawText(ctx, font,
+                        NavTheme.truncate(font, cueText, cardW - tagW - 18),
+                        x0 + 11 + tagW, nextY + 5, NavTheme.textPrimary());
+                nextY += cueH + 4;
+            }
+
+            // -----------------------------------------------------------------
+            // 4. Bottom Telemetry, ETA Clock, Speedometer & [N] Map Keycap Bar
+            // -----------------------------------------------------------------
+            int botH = 21;
+            NavTheme.drawGlassPanel(ctx, x0, nextY, cardW, botH, NavTheme.borderSubtle(), 0);
 
             double remSec = session.remainingSeconds(px, py, pz);
             String etaClock = NavTheme.formatEtaClock(remSec);
             String etaText = readout.state == NavReadout.State.ARRIVED
                     ? "已抵达终点"
-                    : "预计 " + etaClock + " 到达 (" + readout.etaLabel.replace("约 ", "") + ")";
-            ctx.drawString(font, etaText, x0 + 8, botY + 7, NavTheme.TEXT_GREEN);
+                    : "预计 " + etaClock + " · " + readout.etaLabel.replace("约 ", "");
+            NavTheme.drawText(ctx, font, etaText, x0 + 8, nextY + 7, NavTheme.textGreen());
+
+            // Keycap pill [N] on far right
+            String mapKey = "N地图";
+            int mkW = font.width(mapKey) + 8;
+            int mkX = x0 + cardW - 6 - mkW;
+            NavTheme.drawRoundedCard(ctx, mkX, nextY + 4, mkW, 13, NavTheme.bgCardInner(), NavTheme.borderSubtle());
+            NavTheme.drawText(ctx, font, mapKey, mkX + 4, nextY + 7, NavTheme.textAccent());
 
             String speedStr = String.format(Locale.ROOT, "%.1fm/s", smoothSpeedMps);
             String compassStr = NavTheme.cardinalHeading(yaw);
-            String rightTelemetry = speedStr + " | " + compassStr + " | 按N地图";
-            int rtW = font.width(rightTelemetry);
-            ctx.drawString(font, rightTelemetry, x0 + cardW - 7 - rtW, botY + 7, NavTheme.TEXT_SECONDARY);
+            String midTele = speedStr + " · " + compassStr;
+            int mtW = font.width(midTele);
+            int teleX = mkX - 6 - mtW;
+            if (teleX > x0 + 10 + font.width(etaText)) {
+                NavTheme.drawText(ctx, font, midTele, teleX, nextY + 7, NavTheme.textSecondary());
+            }
         } catch (Throwable ignored) {
+        }
+    }
+
+    /** Renders colored rounded capsule pill badges for every leg in the active journey. */
+    private static void drawLegPillChain(GuiGraphics ctx, Font font, NavigationSession session, int x, int y, int maxWidth) {
+        int count = session.waypointCount();
+        NavigationSession.Waypoint curWp = session.currentTarget();
+        int activeLeg = curWp != null ? curWp.legIndex : -1;
+
+        List<LegChip> chips = new ArrayList<>();
+        int lastLeg = -999;
+        for (int i = 0; i < count; i++) {
+            NavigationSession.Waypoint w = session.waypointAt(i);
+            if (w == null) continue;
+            if (w.legIndex != lastLeg) {
+                lastLeg = w.legIndex;
+                boolean metro = w.isMetro();
+                String label = metro
+                        ? (w.lineName != null && !w.lineName.isEmpty() ? w.lineName : "地铁")
+                        : "步行";
+                int col = metro ? (w.lineColor != 0 ? w.lineColor : 0x2563EB) : 0x0284C7;
+                chips.add(new LegChip(w.legIndex, label, col, metro));
+            }
+        }
+
+        if (chips.isEmpty()) {
+            int curIdx = session.currentIndex();
+            NavTheme.drawText(ctx, font,
+                    "节点 " + Math.min(curIdx + 1, Math.max(1, count)) + "/" + Math.max(1, count),
+                    x, y + 2, NavTheme.textSecondary());
+            return;
+        }
+
+        // Start from active leg - 1 if there are many legs so current & upcoming legs stay visible
+        int activePos = 0;
+        for (int i = 0; i < chips.size(); i++) {
+            if (chips.get(i).legIndex == activeLeg) {
+                activePos = i;
+                break;
+            }
+        }
+        int startIdx = (chips.size() > 4 && activePos > 1) ? (activePos - 1) : 0;
+
+        int curX = x;
+        int rightLimit = x + maxWidth;
+        for (int i = startIdx; i < chips.size(); i++) {
+            LegChip chip = chips.get(i);
+            if (i > startIdx) {
+                if (curX + 10 > rightLimit) break;
+                NavTheme.drawText(ctx, font, ">", curX + 1, y + 2, NavTheme.textMuted());
+                curX += 8;
+            }
+            String shortLbl = NavTheme.truncate(font, chip.label, 52);
+            int estW = font.width(shortLbl) + 10;
+            if (curX + estW > rightLimit) {
+                int remain = chips.size() - i;
+                String more = "+" + remain;
+                if (curX + font.width(more) + 8 <= rightLimit + 4) {
+                    NavTheme.drawPillBadge(ctx, font, more, curX, y, 0x475569, false, 210);
+                }
+                break;
+            }
+            boolean isActive = (chip.legIndex == activeLeg);
+            boolean isPassed = (activeLeg >= 0 && chip.legIndex < activeLeg);
+            int alpha = isActive ? 255 : (isPassed ? 110 : 220);
+            int drawnW = NavTheme.drawPillBadge(ctx, font, shortLbl, curX, y, chip.color, isActive, alpha);
+            curX += drawnW + 2;
         }
     }
 
@@ -257,46 +395,11 @@ public final class NavHud {
         double a2 = Math.atan2(-(wp2.x - wp1.x), wp2.z - wp1.z);
         double diff = Math.toDegrees(Math.atan2(Math.sin(a2 - a1), Math.cos(a2 - a1)));
         if (diff > 35.0) {
-            return "前方" + Math.round(d1) + "m右转";
+            return "前方 " + Math.round(d1) + "m 右转";
         } else if (diff < -35.0) {
-            return "前方" + Math.round(d1) + "m左转";
+            return "前方 " + Math.round(d1) + "m 左转";
         }
         return "";
-    }
-
-    private static String buildLegBreadcrumb(NavigationSession session) {
-        int count = session.waypointCount();
-        int curIdx = session.currentIndex();
-        NavigationSession.Waypoint curWp = session.currentTarget();
-        int activeLeg = curWp != null ? curWp.legIndex : -1;
-
-        List<String> legNames = new ArrayList<>();
-        List<Integer> legIndices = new ArrayList<>();
-        int lastLeg = -999;
-        for (int i = 0; i < count; i++) {
-            NavigationSession.Waypoint w = session.waypointAt(i);
-            if (w == null) continue;
-            if (w.legIndex != lastLeg) {
-                lastLeg = w.legIndex;
-                String label = w.isMetro() ? (w.lineName != null && !w.lineName.isEmpty() ? w.lineName : "地铁") : "步行";
-                legNames.add(label);
-                legIndices.add(w.legIndex);
-            }
-        }
-        if (legNames.isEmpty()) {
-            return "路线进度: 第 " + Math.min(curIdx + 1, Math.max(1, count)) + "/" + Math.max(1, count) + " 节点";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < legNames.size(); i++) {
-            if (i > 0) sb.append(" -> ");
-            int li = legIndices.get(i);
-            if (li == activeLeg) {
-                sb.append("[").append(legNames.get(i)).append("]");
-            } else {
-                sb.append(legNames.get(i));
-            }
-        }
-        return sb.toString();
     }
 
     private static double wrapDeg(double deg) {
@@ -314,8 +417,6 @@ public final class NavHud {
         double dz = aim.z - pz;
         double dist = Math.hypot(dx, dz);
 
-        // Smooth look-ahead: when close to an intermediate walking waypoint, aim at the next
-        // waypoint on the same walking leg instead of freezing or spinning around the corner.
         if (dist < 4.0 && !target.isMetro() && session != null) {
             int cur = session.currentIndex();
             if (cur >= 0 && cur + 1 < session.waypointCount()) {

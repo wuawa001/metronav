@@ -3,17 +3,19 @@
 <p align="center"><img src="logo.png" width="180" alt="MetroNav"></p>
 
 <p align="center">
-  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v20"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=Latest&color=00E5FF" alt="Latest release"></a>
+  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v21"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=Latest&color=00E5FF" alt="Latest release"></a>
   <a href="https://github.com/wuawa001/metronav/releases"><img src="https://img.shields.io/github/downloads/wuawa001/metronav/total?label=Downloads&color=00E5FF" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/wuawa001/metronav?color=00E5FF" alt="License"></a>
   <img src="https://img.shields.io/badge/Minecraft-1.20.1%20%7C%201.20.4-62B47A" alt="Minecraft">
   <img src="https://img.shields.io/badge/Loader-Fabric%20%7C%20Forge-ffb4b4" alt="Fabric and Forge">
 </p>
 
-A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Minecraft Transit Railway)](https://modrinth.com/mod/mtr): click any point on the map to automatically plan a combined **metro + walking** route, guided by an on-screen turn-by-turn HUD and camera-aligned 3D world lines.
+A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Minecraft Transit Railway)](https://modrinth.com/mod/mtr): search stations or click any point on the full-bleed map to automatically plan a combined **metro + walking** route, guided by a modern glassmorphic turn-by-turn HUD and camera-aligned 3D world lines.
 
+- **Modern frosted-glass UI & Dark/Light themes**: Apple Maps / Amap-inspired edge-to-edge interactive map and glassmorphic panels with one-click Dark/Light theme switching.
+- **In-map search & line filtering**: floating top-left search bar with live station/line autocomplete and smooth camera fly-to, plus a collapsible metro line legend & highlight filter panel.
+- **Upgraded turn-by-turn HUD**: bold glossy maneuver/train sign box, colored capsule transfer pill chain, dedicated floating "Next Station / Turn / Transfer" sub-card, sleek progress bar, speed, and ETA.
 - **Click-to-navigate**: click anywhere on the map to start, or use **multi-segment waypoint mode** to chain stops.
-- **Combined metro + walking routing**: automatically plans optimal "walk → metro → walk" routes with transfer & express hints.
 - **Smooth map experience**: batched GPU route rendering, inertial pan gliding, cursor-anchored smooth zoom, camera fly-to animations, and live pulsing markers.
 - **Xaero WorldMap integration**: reads Xaero's live GPU textures via XaeroLib's map shader plus Level-0 `.xwmc` / `.xwmc.outdated` / `.zip` caches, with a built-in terrain fallback.
 - **Multiplayer & multiworld ready**: pure client-side mod (no server installation needed); automatically detects active Xaero server & multiworld folders (BungeeCord / Velocity / Multiverse).
@@ -33,17 +35,17 @@ A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Mi
 | Optional | MTR 4.0.5 (metro routing), Xaero's World Map (map backdrop) |
 | Java | 17+ |
 
-### Download the right JAR ([Latest Release v1.7.9-v20](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v20))
+### Download the right JAR ([Latest Release v1.7.9-v21](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v21))
 
 | Target | File |
 | --- | --- |
-| Minecraft 1.20.4 — **Fabric** | `metronav-mc1.20.4-1.7.9-guide-v20.jar` |
-| Minecraft 1.20.4 — **Forge** | `metronav-mc1.20.4-1.7.9-forge-v20.jar` |
-| Minecraft 1.20.1 — **Fabric** | `metronav-mc1.20.1-1.7.9-fabric-v20.jar` |
-| Minecraft 1.20.1 — **Forge** | `metronav-mc1.20.1-1.7.9-forge-v20.jar` |
+| Minecraft 1.20.4 — **Fabric** | `metronav-mc1.20.4-1.7.9-guide-v21.jar` |
+| Minecraft 1.20.4 — **Forge** | `metronav-mc1.20.4-1.7.9-forge-v21.jar` |
+| Minecraft 1.20.1 — **Fabric** | `metronav-mc1.20.1-1.7.9-fabric-v21.jar` |
+| Minecraft 1.20.1 — **Forge** | `metronav-mc1.20.1-1.7.9-forge-v21.jar` |
 
 > **Client-side only** — place the jar in your client `.minecraft/mods/` folder. Servers do **not** need MetroNav installed.
-> Older releases (`v1.0.0` – `v1.7.9`) are deprecated; please use **`v1.7.9-v20`**.
+> Older releases (`v1.0.0` – `v1.7.9`) are deprecated; please use **`v1.7.9-v21`**.
 
 ## Installation
 
@@ -63,13 +65,15 @@ The map backdrop is chosen automatically:
 - Xaero's World Map available → **Xaero explored & live map** (including `.xwmc` / `.xwmc.outdated` caches and live GPU tiles on brand-new servers);
 - otherwise → **built-in terrain** (heightmap sampling).
 
-### 2. Click to navigate
-- **Left-click**: set destination and start navigating (snaps to nearby stations automatically).
+### 2. Search, filter & navigate
+- **Top-left search bar**: live station/line autocomplete — click or press Enter to fly to a station and preview the route.
+- **Line legend & filter**: toggle the **Lines** panel to highlight specific metro lines on the map while dimming all others.
+- **Right control dock**: zoom `+`/`-`, locate/follow player, fit overview, one-click **Dark/Light frosted-glass theme** toggle, and close.
+- **Left-click map**: set destination and start navigating (snaps to nearby stations automatically).
 - **Drag & flick**: smooth inertial panning; **scroll**: cursor-anchored smooth zoom; **right-click**: cancel / undo waypoint.
-- **Top bar**: Clear Destination, Station List, Refresh Data, Multi-Segment Waypoints, Fit Overview, Recenter on Player, Close.
 
 ### 3. Follow the route
-- **HUD (top-left)**: maneuver icon with look-ahead walking direction, line badge, next transfer hint, progress bar, speed, compass heading, and ETA clock.
+- **HUD (top-left)**: bold glossy maneuver/train sign tile, colored capsule transfer pill chain, floating "Next Station / Turn / Transfer" cue bar, rounded progress bar, speed, compass heading, and ETA clock.
 - **Express detection**: lines whose code contains `k` or name contains "快车" are labeled as express.
 - **3D guidance**: camera-aligned cyan ground line + beacons for walking; line-colored guide + station pillars for metro.
 - **Arrival**: entering a station's footprint automatically advances to the next leg.
@@ -88,6 +92,7 @@ The map backdrop is chosen automatically:
   "hudEnabled": true,
   "pathLineEnabled": true,
   "beaconEnabled": true,
+  "lightTheme": false,
   "arrivalRadius": 40.0,
   "walkArrivalRadius": 4.0,
   "transferPenaltySeconds": 150.0,

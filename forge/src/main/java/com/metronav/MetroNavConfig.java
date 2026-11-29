@@ -13,6 +13,8 @@ public class MetroNavConfig {
     public boolean hudEnabled = true;
     public boolean pathLineEnabled = true;
     public boolean beaconEnabled = true;
+    /** 界面主题：false = 深邃毛玻璃夜间模式（默认），true = 晴朗毛玻璃浅色模式（Apple Maps / 高德日间风格）。 */
+    public boolean lightTheme = false;
     public double arrivalRadius = 40.0;
     public double walkArrivalRadius = 4.0;
     public double transferPenaltySeconds = 150.0;

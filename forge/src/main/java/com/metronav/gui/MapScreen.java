@@ -18,21 +18,32 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.Tesselator;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
-import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import org.joml.Matrix4f;
 
+/**
+ * Full-bleed Apple Maps / Amap style interactive metro & world map screen (v21).
+ * Features: floating frosted-glass search bar with live station/line autocomplete,
+ * collapsible metro line legend & filter panel, floating right-side control dock
+ * (+/-/locate/overview/dark-light theme/close), and interactive route itinerary card.
+ */
 public class MapScreen extends Screen {
-    private static final int TOP = 26;
+    private static final int TOP = 0;
+
     private final MapCache mapCache = MapCache.get();
     private RailwayIndex index = new RailwayIndex();
     private double viewCX;
@@ -56,12 +67,47 @@ public class MapScreen extends Screen {
     private double[] destPos;
     private Long destStationId;
     private RoutePlanner.Plan previewPlan;
+    private boolean previewStarted = false;
     private String statusText = "";
     private int refreshTimer = 0;
     private int lastRouteCount = -1;
     private final List<double[]> waypoints = new ArrayList<>();
     private boolean segmentMode = false;
     private RoutePlanner.Plan segmentPlan;
+
+    // Floating Search Bar + Autocomplete Dropdown
+    private EditBox searchBox;
+    private String searchQuery = "";
+    private boolean searchOpen = false;
+    private final List<RailwayIndex.StationNode> searchMatches = new ArrayList<>();
+
+    // Collapsible Line Legend & Filter Panel
+    private boolean lineFilterOpen = false;
+    private int lineFilterScroll = 0;
+    private final Set<String> filteredLineKeys = new HashSet<>();
+    private final List<LineEntry> lineEntries = new ArrayList<>();
+    private final Map<Long, String> routeIdToLineKey = new HashMap<>();
+
+    // Cached dynamic button bounds for hit-testing (updated every frame in render)
+    private int[] rectStartBtn = null;
+    private int[] rectClearBtn = null;
+    private int[] rectFilterPanel = null;
+    private int[] rectFilterResetBtn = null;
+    private int[] rectItineraryCard = null;
+
+    private static final class LineEntry {
+        final String key;
+        final String displayName;
+        final int color;
+        final Set<Long> routeIds = new HashSet<>();
+        final Set<Long> stationIds = new HashSet<>();
+
+        LineEntry(String key, String displayName, int color) {
+            this.key = key;
+            this.displayName = displayName;
+            this.color = color;
+        }
+    }
 
     public MapScreen() {
         super(Component.literal("MetroNav 地图导航"));
@@ -75,6 +121,7 @@ public class MapScreen extends Screen {
         this.targetCZ = this.viewCZ;
         this.targetZoom = this.zoom;
         this.index = buildIndex();
+        rebuildLineEntries();
         this.mapCache.setIndex(this.index);
         XaeroMapSource xaero = this.mapCache.getXaero();
         if (xaero == null) {
@@ -85,8 +132,10 @@ public class MapScreen extends Screen {
             this.mapCache.update(client);
         }
         if (xaero != null) {
-            this.statusText = "全图已加载: Xaero(" + xaero.regionCount() + " 区域) | 车站 "
-                    + this.index.stations.size() + " / 线路 " + this.index.routes.size();
+            this.statusText = "Xaero底图 (" + xaero.regionCount() + " 区域) | 车站 "
+                    + this.index.stations.size() + " / 线路 " + this.lineEntries.size();
+        } else {
+            this.statusText = "车站 " + this.index.stations.size() + " / 线路 " + this.lineEntries.size();
         }
     }
 
@@ -97,6 +146,97 @@ public class MapScreen extends Screen {
         }
         return RailwayIndex.build(data);
     }
+
+    private void rebuildLineEntries() {
+        this.lineEntries.clear();
+        this.routeIdToLineKey.clear();
+        if (this.index == null || this.index.routes.isEmpty()) {
+            return;
+        }
+        Map<String, LineEntry> grouped = new LinkedHashMap<>();
+        for (RailwayIndex.RouteNode rn : this.index.routes.values()) {
+            String display = NavText.lineName(rn.name, rn.express);
+            if (display == null || display.isEmpty()) {
+                display = "线路#" + rn.id;
+            }
+            String key = display + "|" + (rn.color & 0xFFFFFF);
+            LineEntry entry = grouped.get(key);
+            if (entry == null) {
+                entry = new LineEntry(key, display, rn.color & 0xFFFFFF);
+                grouped.put(key, entry);
+            }
+            entry.routeIds.add(rn.id);
+            if (rn.stationIds != null) {
+                entry.stationIds.addAll(rn.stationIds);
+            }
+            this.routeIdToLineKey.put(rn.id, key);
+        }
+        this.lineEntries.addAll(grouped.values());
+        this.lineEntries.sort((a, b) -> {
+            int na = extractLeadingNumber(a.displayName);
+            int nb = extractLeadingNumber(b.displayName);
+            if (na != nb) return Integer.compare(na, nb);
+            return a.displayName.compareToIgnoreCase(b.displayName);
+        });
+        // Prune stale filtered keys
+        Set<String> validKeys = grouped.keySet();
+        this.filteredLineKeys.retainAll(validKeys);
+        this.lineFilterScroll = Math.max(0, Math.min(this.lineFilterScroll, Math.max(0, this.lineEntries.size() - 1)));
+    }
+
+    private static int extractLeadingNumber(String s) {
+        if (s == null || s.isEmpty()) return Integer.MAX_VALUE;
+        int i = 0;
+        while (i < s.length() && !Character.isDigit(s.charAt(i))) {
+            i++;
+        }
+        if (i >= s.length()) return Integer.MAX_VALUE;
+        int val = 0;
+        while (i < s.length() && Character.isDigit(s.charAt(i))) {
+            val = val * 10 + (s.charAt(i) - '0');
+            if (val > 100000) break;
+            i++;
+        }
+        return val;
+    }
+
+    private boolean isStationMatchingFilter(RailwayIndex.StationNode st) {
+        if (this.filteredLineKeys.isEmpty()) return true;
+        Set<Long> rIds = this.index.routesAtStation.get(st.id);
+        if (rIds == null || rIds.isEmpty()) return false;
+        for (Long rid : rIds) {
+            String key = this.routeIdToLineKey.get(rid);
+            if (key != null && this.filteredLineKeys.contains(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Layout Helpers
+    // -------------------------------------------------------------------------
+
+    private int searchBarX() { return 10; }
+    private int searchBarY() { return 10; }
+    private int searchBarH() { return 24; }
+    private int searchBarW() {
+        return Math.min(214, Math.max(126, this.width - 244));
+    }
+
+    private int toolbarStartX() {
+        return searchBarX() + searchBarW() + 6;
+    }
+
+    private int dockX() { return this.width - 34; }
+    private int dockW() { return 24; }
+
+    private int dockBottomY() { return this.height - 34; }
+    private int btnCloseY() { return dockBottomY() - 22; }
+    private int btnThemeY() { return btnCloseY() - 25; }
+    private int btnOverviewY() { return btnThemeY() - 25; }
+    private int btnLocateY() { return btnOverviewY() - 25; }
+    private int zoomGroupY() { return btnLocateY() - 52; } // 47px tall + 5px gap
 
     private double computeMinZoom() {
         if (this.mapCache.getXaero() != null) {
@@ -122,15 +262,24 @@ public class MapScreen extends Screen {
 
         if (this.index != null && !this.index.stations.isEmpty()) {
             for (RailwayIndex.StationNode st : this.index.stations.values()) {
-                if (st.x < minX) minX = st.x;
-                if (st.x > maxX) maxX = st.x;
-                if (st.z < minZ) minZ = st.z;
-                if (st.z > maxZ) maxZ = st.z;
+                if (!this.filteredLineKeys.isEmpty() && !isStationMatchingFilter(st)) continue;
+                minX = Math.min(minX, st.x);
+                maxX = Math.max(maxX, st.x);
+                minZ = Math.min(minZ, st.z);
+                maxZ = Math.max(maxZ, st.z);
+            }
+            if (!Double.isFinite(minX)) {
+                for (RailwayIndex.StationNode st : this.index.stations.values()) {
+                    minX = Math.min(minX, st.x);
+                    maxX = Math.max(maxX, st.x);
+                    minZ = Math.min(minZ, st.z);
+                    maxZ = Math.max(maxZ, st.z);
+                }
             }
         }
 
         XaeroMapSource xaero = this.mapCache.getXaero();
-        if (xaero != null && !xaero.getAllRegions().isEmpty()) {
+        if (this.filteredLineKeys.isEmpty() && xaero != null && !xaero.getAllRegions().isEmpty()) {
             double refX = minX <= maxX ? (minX + maxX) * 0.5 : px;
             double refZ = minZ <= maxZ ? (minZ + maxZ) * 0.5 : pz;
             for (long[] reg : xaero.getAllRegions()) {
@@ -154,138 +303,37 @@ public class MapScreen extends Screen {
             this.follow = false;
             double spanX = Math.max(800.0, (maxX - minX) * 1.15);
             double spanZ = Math.max(800.0, (maxZ - minZ) * 1.15);
-            int availW = Math.max(240, this.width - 32);
-            int availH = Math.max(160, this.height - TOP - 28);
-            double targetZ = Math.min(availW / spanX, availH / spanZ);
-            goalZoom = Math.max(computeMinZoom(), Math.min(0.45, targetZ));
+            int viewW = Math.max(200, this.width - 64);
+            int viewH = Math.max(140, this.height - 64);
+            double fitZ = Math.min(viewW / spanX, viewH / spanZ);
+            goalZoom = Math.max(computeMinZoom(), Math.min(this.filteredLineKeys.isEmpty() ? 0.55 : 1.2, fitZ));
         } else {
             goalX = px;
             goalZ = pz;
             this.follow = false;
             goalZoom = Math.max(computeMinZoom(), 0.25);
         }
-        this.velX = 0.0;
-        this.velZ = 0.0;
+
+        this.targetZoom = goalZoom;
         this.targetCX = goalX;
         this.targetCZ = goalZ;
-        this.targetZoom = goalZoom;
+        this.velX = 0.0;
+        this.velZ = 0.0;
         if (!animate) {
+            this.zoom = goalZoom;
             this.viewCX = goalX;
             this.viewCZ = goalZ;
-            this.zoom = goalZoom;
-        }
-    }
-
-    @Override
-    protected void init() {
-        MtrBridge.requestFullData();
-        if (!this.initialOverviewSet) {
-            this.initialOverviewSet = true;
-            fitOverview(false);
-        }
-        double minZoom = computeMinZoom();
-        if (this.zoom < minZoom) {
-            this.zoom = minZoom;
-        }
-        if (this.zoom > 8.0) {
-            this.zoom = 8.0;
-        }
-        this.targetZoom = Math.max(minZoom, Math.min(8.0, this.targetZoom));
-
-        int btnCount = 7;
-        int availW = this.width - 12;
-        int gap = 4;
-        int btnW = Math.max(52, Math.min(82, (availW - gap * (btnCount - 1)) / btnCount));
-        int bx = 6;
-        bx = addTopButton(bx, btnW, "清除终点", b -> clearDestination());
-        bx = addTopButton(bx, btnW, "车站列表", b -> {
-            if (MtrBridge.available()) {
-                Minecraft.getInstance().setScreen(new NavScreen());
-            } else {
-                Minecraft.getInstance().setScreen(new DownloadPromptScreen());
-            }
-        });
-        bx = addTopButton(bx, btnW, "刷新数据", b -> refreshData());
-        bx = addTopButton(bx, btnW, this.segmentMode ? "分段: 开" : "分段标点", b -> {
-            toggleSegmentMode();
-            b.setMessage(Component.literal(this.segmentMode ? "分段: 开" : "分段标点"));
-        });
-        bx = addTopButton(bx, btnW, "全图总览", b -> fitOverview());
-        bx = addTopButton(bx, btnW, "回到玩家", b -> {
-            this.follow = true;
-            snapViewToPlayer();
-        });
-        addTopButton(bx, btnW, "关闭", b -> this.onClose());
-
-        if (this.statusText.isEmpty()) {
-            this.statusText = "已载入 " + this.index.stations.size() + " 个车站 / " + this.index.routes.size() + " 条线路";
-        }
-    }
-
-    private int addTopButton(int x, int w, String label, Button.OnPress onPress) {
-        Button btn = Button.builder(Component.literal(label), onPress)
-                .bounds(x, 3, w, 20)
-                .build();
-        this.addRenderableWidget(btn);
-        return x + w + 4;
-    }
-
-    private void refreshData() {
-        this.index = buildIndex();
-        this.lastRouteCount = this.index.routes.size();
-        this.mapCache.setIndex(this.index);
-        this.statusText = "已载入 " + this.index.stations.size() + " 个车站 / " + this.index.routes.size() + " 条线路"
-                + (this.index.routes.isEmpty() ? "（正在向服务器请求线路数据...）" : "");
-    }
-
-    private void snapViewToPlayer() {
-        Minecraft client = Minecraft.getInstance();
-        if (client != null && client.player != null) {
-            this.velX = 0.0;
-            this.velZ = 0.0;
-            this.targetCX = client.player.getX();
-            this.targetCZ = client.player.getZ();
-        }
-    }
-
-    private void clearDestination() {
-        this.destPos = null;
-        this.destStationId = null;
-        this.previewPlan = null;
-        this.waypoints.clear();
-        this.segmentPlan = null;
-        NavigationSession.get().stop();
-        this.statusText = "已清除目的地";
-    }
-
-    @Override
-    public void tick() {
-        Minecraft client = Minecraft.getInstance();
-        if (this.follow && client.player != null) {
-            this.targetCX = client.player.getX();
-            this.targetCZ = client.player.getZ();
-        }
-        if (client.level != null) {
-            this.mapCache.updateRegion(client.level, (int) Math.floor(this.viewCX), (int) Math.floor(this.viewCZ));
-            this.mapCache.update(client);
         }
         clampView();
-        if (++this.refreshTimer % 40 == 0) {
-            RailwayIndex built = buildIndex();
-            if (built.routes.size() != this.lastRouteCount || built.stations.size() != this.index.stations.size()) {
-                this.index = built;
-                this.lastRouteCount = built.routes.size();
-                this.mapCache.setIndex(this.index);
-                this.statusText = "已载入 " + this.index.stations.size() + " 个车站 / " + this.index.routes.size() + " 条线路"
-                        + (this.index.routes.isEmpty() ? "（正在向服务器请求线路数据...）" : "");
-            }
-            if (this.index.routes.isEmpty()) {
-                MtrBridge.requestFullData();
-            }
-        }
     }
 
     private void clampView() {
+        double minZ = computeMinZoom();
+        if (this.zoom < minZ) this.zoom = minZ;
+        if (this.zoom > 8.0) this.zoom = 8.0;
+        if (this.targetZoom < minZ) this.targetZoom = minZ;
+        if (this.targetZoom > 8.0) this.targetZoom = 8.0;
+
         double limit = 3.0E7;
         this.viewCX = Math.max(-limit, Math.min(limit, this.viewCX));
         this.viewCZ = Math.max(-limit, Math.min(limit, this.viewCZ));
@@ -293,31 +341,259 @@ public class MapScreen extends Screen {
         this.targetCZ = Math.max(-limit, Math.min(limit, this.targetCZ));
     }
 
-    private void updateAnimations(int mouseX, int mouseY) {
-        this.lastMouseX = mouseX;
-        this.lastMouseY = mouseY;
-        long now = System.nanoTime();
-        double dt = this.lastFrameNano == 0L ? (1.0 / 60.0) : (now - this.lastFrameNano) * 1.0e-9;
-        this.lastFrameNano = now;
-        dt = Math.max(0.001, Math.min(0.05, dt));
-        this.animTime += dt;
+    @Override
+    protected void init() {
+        MtrBridge.requestFullData();
 
-        if (!this.pressed) {
-            if (Math.hypot(this.velX, this.velZ) > 0.5) {
-                this.targetCX += this.velX * dt;
-                this.targetCZ += this.velZ * dt;
-                double decay = Math.exp(-7.5 * dt);
-                this.velX *= decay;
-                this.velZ *= decay;
+        int sx = searchBarX();
+        int sy = searchBarY();
+        int sw = searchBarW();
+        this.searchBox = new EditBox(this.font, sx + 22, sy + 8, Math.max(60, sw - 40), 12, Component.literal(""));
+        this.searchBox.setBordered(false);
+        this.searchBox.setMaxLength(40);
+        this.searchBox.setHint(Component.literal("搜索车站或线路..."));
+        this.searchBox.setValue(this.searchQuery);
+        this.searchBox.setTextColor(NavTheme.textPrimary());
+        this.searchBox.setResponder(q -> {
+            this.searchQuery = q;
+            this.searchOpen = true;
+            updateSearchMatches();
+        });
+        this.addWidget(this.searchBox);
+        updateSearchMatches();
+
+        if (!this.initialOverviewSet) {
+            fitOverview(false);
+            this.initialOverviewSet = true;
+        }
+    }
+
+    private void updateSearchMatches() {
+        this.searchMatches.clear();
+        if (this.index == null || this.index.stations.isEmpty()) {
+            return;
+        }
+        String q = this.searchQuery == null ? "" : this.searchQuery.trim().toLowerCase(Locale.ROOT);
+        Minecraft client = Minecraft.getInstance();
+        double px = (client != null && client.player != null) ? client.player.getX() : this.viewCX;
+        double pz = (client != null && client.player != null) ? client.player.getZ() : this.viewCZ;
+
+        List<RailwayIndex.StationNode> candidates = new ArrayList<>();
+        for (RailwayIndex.StationNode st : this.index.stations.values()) {
+            if (q.isEmpty()) {
+                candidates.add(st);
+            } else if (st.name.toLowerCase(Locale.ROOT).contains(q) || stationMatchesRouteQuery(st, q)) {
+                candidates.add(st);
+            }
+        }
+        candidates.sort((a, b) -> {
+            if (!q.isEmpty()) {
+                int pa = matchPriority(a, q);
+                int pb = matchPriority(b, q);
+                if (pa != pb) return Integer.compare(pa, pb);
+            }
+            double da = Math.hypot(a.x - px, a.z - pz);
+            double db = Math.hypot(b.x - px, b.z - pz);
+            return Double.compare(da, db);
+        });
+        int limit = Math.min(6, candidates.size());
+        for (int i = 0; i < limit; i++) {
+            this.searchMatches.add(candidates.get(i));
+        }
+    }
+
+    private int matchPriority(RailwayIndex.StationNode st, String q) {
+        String low = st.name.toLowerCase(Locale.ROOT);
+        if (low.equals(q)) return 0;
+        if (low.startsWith(q)) return 1;
+        if (low.contains(q)) return 2;
+        return 3;
+    }
+
+    private boolean stationMatchesRouteQuery(RailwayIndex.StationNode st, String q) {
+        Set<Long> rIds = this.index.routesAtStation.get(st.id);
+        if (rIds == null) return false;
+        for (Long rid : rIds) {
+            RailwayIndex.RouteNode rn = this.index.routes.get(rid);
+            if (rn != null) {
+                String clean = NavText.lineName(rn.name, rn.express).toLowerCase(Locale.ROOT);
+                if (clean.contains(q) || (rn.name != null && rn.name.toLowerCase(Locale.ROOT).contains(q))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void selectStationFromSearch(RailwayIndex.StationNode st) {
+        if (st == null) return;
+        this.searchOpen = false;
+        if (this.searchBox != null) {
+            this.searchBox.setFocused(false);
+        }
+        this.setFocused(null);
+
+        // Smooth camera flight to selected station
+        this.follow = false;
+        this.targetCX = st.x;
+        this.targetCZ = st.z;
+        this.targetZoom = Math.max(this.targetZoom, 0.72);
+        this.velX = 0.0;
+        this.velZ = 0.0;
+        clampView();
+
+        // Compute mixed preview plan
+        Minecraft client = Minecraft.getInstance();
+        this.destStationId = st.id;
+        this.destPos = new double[]{st.x, st.y, st.z};
+        this.previewStarted = false;
+        if (client != null && client.player != null && client.level != null) {
+            double dist = Math.hypot(st.x - client.player.getX(), st.z - client.player.getZ());
+            if (dist < 4.0) {
+                this.previewPlan = null;
+                this.statusText = "已定位至 " + st.name + "（您就在该站附近）";
+                return;
+            }
+            this.previewPlan = RoutePlanner.planMixed(
+                    this.index, client.level,
+                    client.player.getX(), client.player.getY(), client.player.getZ(),
+                    st.x, st.y, st.z, MetroNavConfig.get()
+            );
+            if (this.previewPlan != null && !this.previewPlan.legs.isEmpty()) {
+                if (this.previewPlan.destinationName == null || this.previewPlan.destinationName.isEmpty()) {
+                    this.previewPlan.destinationName = st.name;
+                }
+                int mins = Math.max(1, (int) Math.ceil(this.previewPlan.estSeconds / 60.0));
+                this.statusText = "已选中 " + st.name + " | 约 " + mins + " 分钟 · " + NavText.distance(this.previewPlan.totalDistance) + "（点击「开始导航」）";
             } else {
+                this.statusText = "已定位至 " + st.name + "（暂无可达路线）";
+            }
+        } else {
+            this.statusText = "已定位至 " + st.name;
+        }
+    }
+
+    private void startPreviewNavigation() {
+        RoutePlanner.Plan p = this.segmentPlan != null ? this.segmentPlan : this.previewPlan;
+        if (p == null || p.unreachable || p.legs.isEmpty()) return;
+        NavigationSession.get().startMixed(this.index, p);
+        this.previewStarted = true;
+        int mins = Math.max(1, (int) Math.ceil(p.estSeconds / 60.0));
+        this.statusText = "已开始导航 -> " + (p.destinationName != null ? p.destinationName : "目的地")
+                + " | 约 " + mins + " 分钟 | " + Math.round(p.totalDistance) + "m";
+    }
+
+    private void clearDestination() {
+        this.destPos = null;
+        this.destStationId = null;
+        this.previewPlan = null;
+        this.previewStarted = false;
+        this.waypoints.clear();
+        this.segmentPlan = null;
+        this.segmentMode = false;
+        NavigationSession.get().stop();
+        this.statusText = "已清除导航与标记";
+    }
+
+    private void manualRefresh() {
+        Minecraft client = Minecraft.getInstance();
+        MtrBridge.requestFullData();
+        this.index = buildIndex();
+        this.lastRouteCount = this.index.routes.size();
+        rebuildLineEntries();
+        this.mapCache.setIndex(this.index);
+        if (client != null) {
+            XaeroMapSource xaero = XaeroMapSource.detect(client);
+            this.mapCache.setXaero(xaero);
+            this.mapCache.update(client);
+        }
+        updateSearchMatches();
+        this.statusText = "数据已刷新 | 车站 " + this.index.stations.size() + " / 线路 " + this.lineEntries.size();
+    }
+
+    private void toggleFollowPlayer() {
+        Minecraft client = Minecraft.getInstance();
+        if (client == null || client.player == null) return;
+        this.follow = !this.follow;
+        this.targetCX = client.player.getX();
+        this.targetCZ = client.player.getZ();
+        if (this.targetZoom < 0.45) {
+            this.targetZoom = 0.65;
+        }
+        this.velX = 0.0;
+        this.velZ = 0.0;
+        clampView();
+        this.statusText = this.follow ? "已开启视角跟随玩家" : "已定位于当前位置";
+    }
+
+    @Override
+    public void tick() {
+        Minecraft client = Minecraft.getInstance();
+        if (client != null) {
+            if (this.follow && client.player != null) {
+                this.targetCX = client.player.getX();
+                this.targetCZ = client.player.getZ();
                 this.velX = 0.0;
                 this.velZ = 0.0;
             }
+            if (client.level != null) {
+                this.mapCache.updateRegion(client.level, (int) Math.floor(this.viewCX), (int) Math.floor(this.viewCZ));
+                this.mapCache.update(client);
+            }
         }
-
-        double minZoom = computeMinZoom();
-        this.targetZoom = Math.max(minZoom, Math.min(8.0, this.targetZoom));
         clampView();
+        if (++this.refreshTimer % 40 == 0 && MtrBridge.available()) {
+            RailwayIndex built = buildIndex();
+            if (built.routes.size() != this.lastRouteCount || built.stations.size() != this.index.stations.size()) {
+                this.index = built;
+                this.lastRouteCount = built.routes.size();
+                rebuildLineEntries();
+                this.mapCache.setIndex(built);
+                updateSearchMatches();
+            }
+            if (this.index.routes.isEmpty()) {
+                MtrBridge.requestFullData();
+            }
+        }
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
+    }
+
+    private void updateAnimations(int mouseX, int mouseY) {
+        this.lastMouseX = mouseX;
+        this.lastMouseY = mouseY;
+
+        long now = System.nanoTime();
+        double dt;
+        if (this.lastFrameNano == 0L) {
+            dt = 1.0 / 60.0;
+        } else {
+            dt = Math.max(0.001, Math.min(0.05, (now - this.lastFrameNano) * 1.0e-9));
+        }
+        this.lastFrameNano = now;
+        this.animTime += dt;
+
+        Minecraft client = Minecraft.getInstance();
+        if (this.follow && client != null && client.player != null) {
+            this.targetCX = client.player.getX();
+            this.targetCZ = client.player.getZ();
+            this.velX = 0.0;
+            this.velZ = 0.0;
+        } else if (!this.pressed && (Math.abs(this.velX) > 1.0e-3 || Math.abs(this.velZ) > 1.0e-3)) {
+            this.targetCX += this.velX * dt;
+            this.targetCZ += this.velZ * dt;
+            double damping = Math.exp(-7.5 * dt);
+            this.velX *= damping;
+            this.velZ *= damping;
+            if (Math.hypot(this.velX, this.velZ) < 0.4) {
+                this.velX = 0.0;
+                this.velZ = 0.0;
+            }
+            clampView();
+        }
 
         double posAlpha = 1.0 - Math.exp((this.pressed ? -32.0 : -12.0) * dt);
         double zoomAlpha = 1.0 - Math.exp(-16.0 * dt);
@@ -355,28 +631,27 @@ public class MapScreen extends Screen {
         return (int) Math.round(mapCY() + (wz - this.viewCZ) * this.zoom);
     }
 
+    // -------------------------------------------------------------------------
+    // Main Render Pipeline
+    // -------------------------------------------------------------------------
+
     @Override
     public void render(GuiGraphics ctx, int mouseX, int mouseY, float delta) {
         updateAnimations(mouseX, mouseY);
-        // Call super.render FIRST so Minecraft's dark screen background is drawn underneath
         super.render(ctx, mouseX, mouseY, delta);
 
-        // Top bar divider line
-        ctx.fill(0, TOP - 1, this.width, TOP, NavTheme.BORDER_SUBTLE);
-
-        // Dark map viewport background (revealed cleanly under transparent unexplored pixels)
-        ctx.fill(0, TOP, this.width, this.height, 0xFF16202C);
+        // Full-bleed adaptive map backdrop
+        ctx.fill(0, TOP, this.width, this.height, NavTheme.mapBackdrop());
 
         int cx = mapCX();
         int cy = mapCY();
 
         RailwayIndex.StationNode hoveredStation = null;
+        boolean pointerOverUi = isPointOverFloatingUi(mouseX, mouseY);
+
         ctx.enableScissor(0, TOP, this.width, this.height);
         try {
             if (this.mapCache.hasRegionTiles()) {
-                // Draw every loaded 512x512 Xaero RegionTile with exact shared floating-point edges
-                // so adjacent regions align bit-for-bit with zero 1px gaps, zero +1px stretch, and
-                // exact registration with XaeroLiveBridge and station markers.
                 Matrix4f mat = ctx.pose().last().pose();
                 Tesselator tess = Tesselator.getInstance();
                 BufferBuilder buf = tess.getBuilder();
@@ -397,7 +672,6 @@ public class MapScreen extends Screen {
                 XaeroLiveBridge.drawLiveRegions(ctx, this.viewCX, this.viewCZ, this.zoom, cx, cy, this.width, this.height, TOP);
                 drawAllNetworkRoutes(ctx);
             } else if (XaeroLiveBridge.isLiveUsable()) {
-                // Brand-new multiplayer server before Xaero writes .xwmc to disk: render live GPU tiles directly
                 XaeroLiveBridge.drawLiveRegions(ctx, this.viewCX, this.viewCZ, this.zoom, cx, cy, this.width, this.height, TOP);
                 drawAllNetworkRoutes(ctx);
             } else if (this.mapCache.ready()) {
@@ -418,12 +692,13 @@ public class MapScreen extends Screen {
                 drawFloatTextureQuad(mat, buf, MapCache.BASE_LOC, ox, oz, oxEnd, ozEnd);
                 drawFloatTextureQuad(mat, buf, MapCache.OVERLAY_LOC, ox, oz, oxEnd, ozEnd);
                 RenderSystem.disableBlend();
+                drawAllNetworkRoutes(ctx);
             } else {
                 drawMapGrid(ctx);
-                ctx.drawCenteredString(this.font, "地图加载中...", cx, cy - 8, NavTheme.TEXT_PRIMARY);
+                NavTheme.drawCenteredText(ctx, this.font, "地图加载中...", cx, cy - 8, NavTheme.textPrimary());
             }
 
-            // Draw routes, waypoints, stations, destination, and player clipped to map viewport
+            // Active / Preview / Segment Routes
             if (this.previewPlan != null) {
                 drawPlan(ctx);
             } else if (this.segmentPlan == null && NavigationSession.get().isActive()) {
@@ -431,9 +706,12 @@ public class MapScreen extends Screen {
             }
             drawSegmentPlan(ctx);
             drawWaypoints(ctx);
+
             final RailwayIndex.StationNode[] hoveredRef = new RailwayIndex.StationNode[1];
+            final int hmx = pointerOverUi ? -9999 : mouseX;
+            final int hmy = pointerOverUi ? -9999 : mouseY;
             ctx.drawManaged(() -> {
-                hoveredRef[0] = drawStationsAndFindHover(ctx, mouseX, mouseY);
+                hoveredRef[0] = drawStationsAndFindHover(ctx, hmx, hmy);
                 drawDestination(ctx);
                 drawPlayer(ctx);
             });
@@ -442,111 +720,525 @@ public class MapScreen extends Screen {
             ctx.disableScissor();
         }
 
-        // Left Floating Route Itinerary / Active Guidance Card
-        drawRouteItineraryCard(ctx);
+        // Floating HUD Overlays (Apple Maps / Amap glass layers)
+        drawRouteItineraryCard(ctx, mouseX, mouseY);
+        drawTopFloatingControls(ctx, mouseX, mouseY, delta);
 
-        // Top-Right Compass Rose Widget
+        // Top-Right Compass Rose
         Minecraft client = Minecraft.getInstance();
         float yaw = (client != null && client.player != null) ? client.player.getYRot() : 0.0f;
-        int compCX = this.width - 24;
-        int compCY = TOP + 24;
-        NavTheme.drawCompassWidget(ctx, this.font, compCX, compCY, 16, yaw);
+        NavTheme.drawCompassWidget(ctx, this.font, this.width - 22, 22, 14, yaw);
 
-        // Floating Zoom [全] / [+] / [-] buttons drawn on top of map
-        drawZoomButtons(ctx, mouseX, mouseY);
+        // Collapsible Floating Line Legend & Filter Card
+        if (this.lineFilterOpen) {
+            drawLineFilterPanel(ctx, mouseX, mouseY);
+        } else {
+            this.rectFilterPanel = null;
+            this.rectFilterResetBtn = null;
+        }
+
+        // Right-Side Floating Glass Control Dock (+/-/Locate/Overview/Theme/Close)
+        drawRightControlDock(ctx, mouseX, mouseY);
 
         // Bottom-Right Dynamic Scale Bar
-        NavTheme.drawScaleBar(ctx, this.font, this.width - 8, this.height - 6, this.zoom);
+        NavTheme.drawScaleBar(ctx, this.font, this.width - 10, this.height - 6, this.zoom);
 
-        // Bottom-Left Status & Cursor World Coordinate Pill
+        // Bottom-Left Status & Cursor Coords Pill
         drawBottomStatusPill(ctx, mouseX, mouseY);
 
-        // Hovered Station Detail Tooltip Card
-        if (hoveredStation != null && mouseY > TOP + 2) {
+        // Search Autocomplete Dropdown drawn LAST on top of itinerary card
+        if (shouldShowSearchDropdown()) {
+            drawSearchDropdown(ctx, mouseX, mouseY);
+        }
+
+        // Hovered Station Detail Tooltip Card (only when cursor is on open map)
+        if (hoveredStation != null && !pointerOverUi && !shouldShowSearchDropdown()) {
             drawHoveredStationCard(ctx, hoveredStation, mouseX, mouseY);
         }
     }
+
+    private boolean shouldShowSearchDropdown() {
+        return this.searchOpen && !this.searchMatches.isEmpty()
+                && ((this.searchBox != null && this.searchBox.isFocused()) || (this.searchQuery != null && !this.searchQuery.isEmpty()));
+    }
+
+    private boolean isPointOverFloatingUi(int mx, int my) {
+        // Top search bar + toolbar strip
+        int sx = searchBarX();
+        int sy = searchBarY();
+        if (my >= sy - 2 && my <= sy + searchBarH() + 2 && mx >= sx - 2 && mx <= toolbarEndX() + 4) {
+            return true;
+        }
+        // Search dropdown
+        if (shouldShowSearchDropdown()) {
+            int dy = sy + searchBarH() + 4;
+            int dh = this.searchMatches.size() * 24 + 8;
+            if (mx >= sx && mx <= sx + searchBarW() && my >= dy && my <= dy + dh) {
+                return true;
+            }
+        }
+        // Line filter panel
+        if (this.rectFilterPanel != null && hitRect(this.rectFilterPanel, mx, my)) {
+            return true;
+        }
+        // Left itinerary card
+        if (this.rectItineraryCard != null && hitRect(this.rectItineraryCard, mx, my)) {
+            return true;
+        }
+        // Right dock & compass
+        if (mx >= dockX() - 4 && mx <= this.width - 4 && my >= 6 && my <= this.height - 4) {
+            return true;
+        }
+        // Bottom-left status pill
+        if (my >= this.height - 28 && mx <= this.width - 120) {
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean hitRect(int[] r, double mx, double my) {
+        return r != null && mx >= r[0] && mx < r[0] + r[2] && my >= r[1] && my < r[1] + r[3];
+    }
+
+    // -------------------------------------------------------------------------
+    // Floating Top Bar: Glass Search Bar + Utility Pills
+    // -------------------------------------------------------------------------
+
+    private int[] toolbarPillBounds(int index) {
+        int x = toolbarStartX();
+        int y = searchBarY();
+        int h = searchBarH();
+        int w0 = 48; // 车站
+        int filterCount = this.filteredLineKeys.size();
+        int w1 = filterCount > 0 ? 60 : 48; // 线路
+        int w2 = 48; // 分段
+        int w3 = 24; // 刷新
+        if (index == 0) return new int[]{x, y, w0, h};
+        if (index == 1) return new int[]{x + w0 + 4, y, w1, h};
+        if (index == 2) return new int[]{x + w0 + 4 + w1 + 4, y, w2, h};
+        return new int[]{x + w0 + 4 + w1 + 4 + w2 + 4, y, w3, h};
+    }
+
+    private int toolbarEndX() {
+        int[] r = toolbarPillBounds(3);
+        return r[0] + r[2];
+    }
+
+    private void drawTopFloatingControls(GuiGraphics ctx, int mouseX, int mouseY, float delta) {
+        // 1. Floating Glass Search Capsule
+        int sx = searchBarX();
+        int sy = searchBarY();
+        int sw = searchBarW();
+        int sh = searchBarH();
+        boolean focused = this.searchBox != null && this.searchBox.isFocused();
+        NavTheme.drawGlassPanel(ctx, sx, sy, sw, sh,
+                focused ? NavTheme.borderBright() : NavTheme.borderSubtle(), 0);
+
+        NavTheme.drawIconMagnifier(ctx, sx + 11, sy + 12,
+                focused ? NavTheme.textAccent() : NavTheme.textMuted());
+
+        if (this.searchBox != null) {
+            this.searchBox.setTextColor(NavTheme.textPrimary());
+            this.searchBox.render(ctx, mouseX, mouseY, delta);
+        }
+
+        // Clear X button inside search bar when non-empty
+        if (this.searchQuery != null && !this.searchQuery.isEmpty()) {
+            int cx = sx + sw - 16;
+            int cy = sy + 5;
+            boolean hovClear = mouseX >= cx - 2 && mouseX < cx + 14 && mouseY >= cy - 2 && mouseY < cy + 16;
+            if (hovClear) {
+                NavTheme.fillRoundedRect(ctx, cx - 1, cy, 14, 14, NavTheme.bgCardHover());
+            }
+            NavTheme.drawIconClose(ctx, cx + 5, cy + 7, hovClear ? NavTheme.textPrimary() : NavTheme.textMuted());
+        }
+
+        // 2. Utility Glass Pills (hide overflow gracefully if window extremely narrow)
+        int maxPillRight = this.width - 42;
+
+        // Pill 0: Station Directory (车站)
+        int[] r0 = toolbarPillBounds(0);
+        if (r0[0] + r0[2] <= maxPillRight) {
+            boolean hov = hitRect(r0, mouseX, mouseY);
+            NavTheme.drawGlassButton(ctx, this.font, r0[0], r0[1], r0[2], r0[3], "", hov, false, 0);
+            int ic = hov ? NavTheme.textAccent() : NavTheme.textPrimary();
+            NavTheme.drawIconList(ctx, r0[0] + 10, r0[1] + 12, ic);
+            NavTheme.drawText(ctx, this.font, "车站", r0[0] + 19, r0[1] + 8, hov ? NavTheme.textPrimary() : NavTheme.textSecondary());
+        }
+
+        // Pill 1: Line Legend & Filter (线路)
+        int[] r1 = toolbarPillBounds(1);
+        if (r1[0] + r1[2] <= maxPillRight) {
+            boolean hov = hitRect(r1, mouseX, mouseY);
+            int fc = this.filteredLineKeys.size();
+            boolean active = this.lineFilterOpen || fc > 0;
+            String lbl = fc > 0 ? "线路(" + fc + ")" : "线路";
+            NavTheme.drawGlassButton(ctx, this.font, r1[0], r1[1], r1[2], r1[3], "", hov, active, NavTheme.SIGN_BLUE);
+            int ic = active ? 0xFFFFFFFF : (hov ? NavTheme.textAccent() : NavTheme.textPrimary());
+            NavTheme.drawIconLayers(ctx, r1[0] + 10, r1[1] + 12, ic);
+            if (active) {
+                NavTheme.drawTextOnColor(ctx, this.font, lbl, r1[0] + 18, r1[1] + 8, NavTheme.SIGN_BLUE);
+            } else {
+                NavTheme.drawText(ctx, this.font, lbl, r1[0] + 18, r1[1] + 8, hov ? NavTheme.textPrimary() : NavTheme.textSecondary());
+            }
+        }
+
+        // Pill 2: Segment Mode (分段)
+        int[] r2 = toolbarPillBounds(2);
+        if (r2[0] + r2[2] <= maxPillRight) {
+            boolean hov = hitRect(r2, mouseX, mouseY);
+            NavTheme.drawGlassButton(ctx, this.font, r2[0], r2[1], r2[2], r2[3], "", hov, this.segmentMode, NavTheme.SIGN_AMBER);
+            int ic = this.segmentMode ? NavTheme.idealTextColor(NavTheme.SIGN_AMBER) : (hov ? NavTheme.textAmber() : NavTheme.textPrimary());
+            NavTheme.drawIconPin(ctx, r2[0] + 10, r2[1] + 12, ic);
+            if (this.segmentMode) {
+                NavTheme.drawTextOnColor(ctx, this.font, "分段", r2[0] + 18, r2[1] + 8, NavTheme.SIGN_AMBER);
+            } else {
+                NavTheme.drawText(ctx, this.font, "分段", r2[0] + 18, r2[1] + 8, hov ? NavTheme.textPrimary() : NavTheme.textSecondary());
+            }
+        }
+
+        // Pill 3: Refresh Icon Button
+        int[] r3 = toolbarPillBounds(3);
+        if (r3[0] + r3[2] <= maxPillRight) {
+            boolean hov = hitRect(r3, mouseX, mouseY);
+            NavTheme.drawGlassButton(ctx, this.font, r3[0], r3[1], r3[2], r3[3], "", hov, false, 0);
+            NavTheme.drawIconRefresh(ctx, r3[0] + 12, r3[1] + 12, hov ? NavTheme.textAccent() : NavTheme.textPrimary());
+        }
+    }
+
+    private void drawSearchDropdown(GuiGraphics ctx, int mouseX, int mouseY) {
+        int sx = searchBarX();
+        int sy = searchBarY() + searchBarH() + 4;
+        int sw = Math.max(searchBarW(), 204);
+        int rowH = 24;
+        int maxRows = Math.min(this.searchMatches.size(), Math.max(2, (this.height - sy - 36) / rowH));
+        int dh = maxRows * rowH + 8;
+
+        NavTheme.drawGlassPanel(ctx, sx, sy, sw, dh, NavTheme.borderBright(), 0);
+
+        Minecraft client = Minecraft.getInstance();
+        double px = (client != null && client.player != null) ? client.player.getX() : this.viewCX;
+        double pz = (client != null && client.player != null) ? client.player.getZ() : this.viewCZ;
+
+        for (int i = 0; i < maxRows; i++) {
+            RailwayIndex.StationNode st = this.searchMatches.get(i);
+            int ry = sy + 4 + i * rowH;
+            boolean hov = mouseX >= sx + 3 && mouseX < sx + sw - 3 && mouseY >= ry && mouseY < ry + rowH;
+            if (hov) {
+                NavTheme.fillRoundedRect(ctx, sx + 4, ry + 1, sw - 8, rowH - 2, NavTheme.bgCardHover());
+            }
+            if (i > 0) {
+                ctx.fill(sx + 10, ry, sx + sw - 10, ry + 1, NavTheme.divider());
+            }
+
+            // Station colored ring dot
+            int stCol = NavTheme.opaque(st.color);
+            ctx.fill(sx + 10, ry + 8, sx + 17, ry + 15, NavTheme.isLight() ? 0xFFFFFFFF : 0xFF0F172A);
+            ctx.fill(sx + 11, ry + 9, sx + 16, ry + 14, stCol);
+
+            double dist = Math.hypot(st.x - px, st.z - pz);
+            String distStr = NavText.distance(dist);
+            int dw = this.font.width(distStr);
+
+            // Station name (top line) & mini line color bars
+            String name = NavTheme.truncate(this.font, st.name, sw - dw - 34);
+            NavTheme.drawText(ctx, this.font, name, sx + 22, ry + 4,
+                    hov ? NavTheme.textAccent() : NavTheme.textPrimary());
+            NavTheme.drawText(ctx, this.font, distStr, sx + sw - 8 - dw, ry + 4, NavTheme.textGreen());
+
+            // Line subtitle pills / color dots on bottom half of row
+            List<LineEntry> stLines = getStationLineEntries(st.id);
+            if (!stLines.isEmpty()) {
+                int lx = sx + 22;
+                int ly = ry + 14;
+                int shown = 0;
+                for (LineEntry le : stLines) {
+                    if (shown >= 3) break;
+                    ctx.fill(lx, ly + 1, lx + 4, ly + 5, NavTheme.opaque(le.color));
+                    String shortLn = NavTheme.truncate(this.font, le.displayName, 44);
+                    NavTheme.drawText(ctx, this.font, shortLn, lx + 6, ly - 1, NavTheme.textMuted());
+                    lx += 10 + this.font.width(shortLn);
+                    if (lx > sx + sw - 26) break;
+                    shown++;
+                }
+            } else {
+                NavTheme.drawText(ctx, this.font, "点击定位并规划路线", sx + 22, ry + 14, NavTheme.textMuted());
+            }
+        }
+    }
+
+    private List<LineEntry> getStationLineEntries(long stationId) {
+        List<LineEntry> result = new ArrayList<>();
+        Set<Long> rIds = this.index.routesAtStation.get(stationId);
+        if (rIds == null || rIds.isEmpty()) return result;
+        Set<String> seen = new HashSet<>();
+        for (Long rid : rIds) {
+            String key = this.routeIdToLineKey.get(rid);
+            if (key != null && seen.add(key)) {
+                for (LineEntry le : this.lineEntries) {
+                    if (le.key.equals(key)) {
+                        result.add(le);
+                        break;
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collapsible Line Legend & Filter Panel
+    // -------------------------------------------------------------------------
+
+    private void drawLineFilterPanel(GuiGraphics ctx, int mouseX, int mouseY) {
+        int panelW = Math.min(186, Math.max(146, this.width / 3));
+        int panelX = dockX() - panelW - 8;
+        int panelY = 40;
+        int rowH = 20;
+        int maxVisible = Math.max(3, Math.min(10, (this.height - panelY - 46 - 30) / rowH));
+        int itemCount = this.lineEntries.size();
+        int visibleRows = Math.min(Math.max(1, itemCount), maxVisible);
+        int panelH = 30 + visibleRows * rowH + (itemCount > maxVisible ? 12 : 4);
+
+        this.rectFilterPanel = new int[]{panelX, panelY, panelW, panelH};
+        NavTheme.drawGlassPanel(ctx, panelX, panelY, panelW, panelH, NavTheme.borderBright(), NavTheme.SIGN_BLUE);
+
+        String title = "线路筛选 (" + itemCount + ")";
+        NavTheme.drawText(ctx, this.font, title, panelX + 8, panelY + 9, NavTheme.textPrimary());
+
+        // Reset "全部" pill button when filtering
+        if (!this.filteredLineKeys.isEmpty()) {
+            int rw = 36;
+            int rx = panelX + panelW - rw - 6;
+            int ry = panelY + 6;
+            this.rectFilterResetBtn = new int[]{rx, ry, rw, 15};
+            boolean hov = hitRect(this.rectFilterResetBtn, mouseX, mouseY);
+            NavTheme.drawGlassButton(ctx, this.font, rx, ry, rw, 15, "全部", hov, true, NavTheme.SIGN_BLUE);
+        } else {
+            this.rectFilterResetBtn = null;
+        }
+
+        ctx.fill(panelX + 8, panelY + 24, panelX + panelW - 8, panelY + 25, NavTheme.divider());
+
+        if (itemCount == 0) {
+            NavTheme.drawText(ctx, this.font, "暂无 MTR 线路数据", panelX + 10, panelY + 32, NavTheme.textMuted());
+            return;
+        }
+
+        int maxScroll = Math.max(0, itemCount - maxVisible);
+        if (this.lineFilterScroll > maxScroll) this.lineFilterScroll = maxScroll;
+        if (this.lineFilterScroll < 0) this.lineFilterScroll = 0;
+
+        int listY = panelY + 28;
+        for (int i = 0; i < visibleRows; i++) {
+            int idx = this.lineFilterScroll + i;
+            if (idx >= itemCount) break;
+            LineEntry le = this.lineEntries.get(idx);
+            int ry = listY + i * rowH;
+            boolean selected = this.filteredLineKeys.contains(le.key);
+            boolean hov = mouseX >= panelX + 4 && mouseX < panelX + panelW - 4 && mouseY >= ry && mouseY < ry + rowH;
+
+            if (selected) {
+                NavTheme.fillRoundedRect(ctx, panelX + 5, ry + 1, panelW - 10, rowH - 2,
+                        NavTheme.withAlpha(le.color, NavTheme.isLight() ? 42 : 60));
+            } else if (hov) {
+                NavTheme.fillRoundedRect(ctx, panelX + 5, ry + 1, panelW - 10, rowH - 2, NavTheme.bgCardHover());
+            }
+
+            // Left active indicator bar
+            int indCol = selected ? NavTheme.opaque(le.color) : (this.filteredLineKeys.isEmpty() ? NavTheme.opaque(le.color) : NavTheme.divider());
+            ctx.fill(panelX + 8, ry + 4, panelX + 11, ry + rowH - 4, indCol);
+
+            // Colored Line Pill Badge
+            String pillLabel = NavTheme.truncate(this.font, le.displayName, panelW - 64);
+            int pillAlpha = (this.filteredLineKeys.isEmpty() || selected) ? 255 : 120;
+            NavTheme.drawPillBadge(ctx, this.font, pillLabel, panelX + 15, ry + 4, le.color, selected, pillAlpha);
+
+            // Right station count
+            String cntStr = le.stationIds.size() + "站";
+            int cw = this.font.width(cntStr);
+            NavTheme.drawText(ctx, this.font, cntStr, panelX + panelW - 8 - cw, ry + 6,
+                    selected ? NavTheme.textPrimary() : NavTheme.textMuted());
+        }
+
+        if (itemCount > maxVisible) {
+            String scrollHint = "滚轮翻页 " + (this.lineFilterScroll + 1) + "-" + Math.min(itemCount, this.lineFilterScroll + visibleRows) + "/" + itemCount;
+            NavTheme.drawCenteredText(ctx, this.font, scrollHint, panelX + panelW / 2, panelY + panelH - 11, NavTheme.textMuted());
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Right-Side Floating Glass Control Dock
+    // -------------------------------------------------------------------------
+
+    private void drawRightControlDock(GuiGraphics ctx, int mouseX, int mouseY) {
+        int bx = dockX();
+        int bw = dockW();
+        String tooltip = null;
+        int tipY = 0;
+
+        // 1. Unified Zoom [+ / -] Glass Capsule
+        int zy = zoomGroupY();
+        NavTheme.drawGlassPanel(ctx, bx, zy, bw, 47, NavTheme.borderSubtle(), 0);
+        boolean hovPlus = mouseX >= bx && mouseX < bx + bw && mouseY >= zy && mouseY < zy + 23;
+        boolean hovMinus = mouseX >= bx && mouseX < bx + bw && mouseY >= zy + 24 && mouseY < zy + 47;
+        if (hovPlus) {
+            NavTheme.fillRoundedRect(ctx, bx + 2, zy + 2, bw - 4, 20, NavTheme.bgButtonHover());
+            tooltip = "放大地图";
+            tipY = zy + 4;
+        }
+        if (hovMinus) {
+            NavTheme.fillRoundedRect(ctx, bx + 2, zy + 25, bw - 4, 20, NavTheme.bgButtonHover());
+            tooltip = "缩小地图";
+            tipY = zy + 27;
+        }
+        ctx.fill(bx + 4, zy + 23, bx + bw - 4, zy + 24, NavTheme.divider());
+        NavTheme.drawIconPlus(ctx, bx + bw / 2, zy + 11, hovPlus ? NavTheme.textAccent() : NavTheme.textPrimary());
+        NavTheme.drawIconMinus(ctx, bx + bw / 2, zy + 35, hovMinus ? NavTheme.textAccent() : NavTheme.textPrimary());
+
+        // 2. Locate Player Button
+        int ly = btnLocateY();
+        boolean hovLoc = mouseX >= bx && mouseX < bx + bw && mouseY >= ly && mouseY < ly + 22;
+        NavTheme.drawGlassButton(ctx, this.font, bx, ly, bw, 22, "", hovLoc, this.follow, NavTheme.SIGN_BLUE);
+        NavTheme.drawIconLocate(ctx, bx + bw / 2, ly + 11,
+                this.follow ? 0xFFFFFFFF : (hovLoc ? NavTheme.textAccent() : NavTheme.textPrimary()));
+        if (hovLoc) { tooltip = this.follow ? "跟随中（点击取消）" : "定位到玩家"; tipY = ly + 3; }
+
+        // 3. Fit Overview Button
+        int oy = btnOverviewY();
+        boolean hovOv = mouseX >= bx && mouseX < bx + bw && mouseY >= oy && mouseY < oy + 22;
+        NavTheme.drawGlassButton(ctx, this.font, bx, oy, bw, 22, "", hovOv, false, 0);
+        NavTheme.drawIconOverview(ctx, bx + bw / 2, oy + 11, hovOv ? NavTheme.textAccent() : NavTheme.textPrimary());
+        if (hovOv) { tooltip = "全图概览"; tipY = oy + 3; }
+
+        // 4. Dark / Light Theme Toggle Button
+        int ty = btnThemeY();
+        boolean hovTheme = mouseX >= bx && mouseX < bx + bw && mouseY >= ty && mouseY < ty + 22;
+        boolean light = NavTheme.isLight();
+        NavTheme.drawGlassButton(ctx, this.font, bx, ty, bw, 22, "", hovTheme, false, 0);
+        NavTheme.drawIconTheme(ctx, bx + bw / 2, ty + 11, light,
+                hovTheme ? NavTheme.textAmber() : (light ? 0xFF334155 : 0xFFFBBF24));
+        if (hovTheme) { tooltip = light ? "切换深色毛玻璃" : "切换浅色毛玻璃"; tipY = ty + 3; }
+
+        // 5. Close Map Button
+        int cy = btnCloseY();
+        boolean hovClose = mouseX >= bx && mouseX < bx + bw && mouseY >= cy && mouseY < cy + 22;
+        NavTheme.drawGlassButton(ctx, this.font, bx, cy, bw, 22, "", hovClose, hovClose, NavTheme.SIGN_RED);
+        NavTheme.drawIconClose(ctx, bx + bw / 2, cy + 11, hovClose ? 0xFFFFFFFF : NavTheme.textSecondary());
+        if (hovClose) { tooltip = "关闭地图 (ESC)"; tipY = cy + 3; }
+
+        // Floating tooltip to the left of hovered dock button
+        if (tooltip != null) {
+            int tw = this.font.width(tooltip) + 12;
+            int tx = bx - tw - 6;
+            NavTheme.drawGlassPanel(ctx, tx, tipY, tw, 16, NavTheme.borderSubtle(), 0);
+            NavTheme.drawText(ctx, this.font, tooltip, tx + 6, tipY + 4, NavTheme.textPrimary());
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Metro Network & Route Rendering (with Line Filter Support)
+    // -------------------------------------------------------------------------
 
     private void drawAllNetworkRoutes(GuiGraphics ctx) {
         if (this.index == null || this.index.routes.isEmpty()) {
             return;
         }
+        boolean hasFilter = !this.filteredLineKeys.isEmpty();
+        if (!hasFilter) {
+            drawRoutePass(ctx, false, false, 0xBB, 2.2f);
+        } else {
+            // Pass 1: Dimmed non-selected lines
+            drawRoutePass(ctx, true, false, 0x2A, 1.5f);
+            // Pass 2: Crisp halo behind highlighted lines
+            drawRouteHaloPass(ctx, 5.0f);
+            // Pass 3: Bold vibrant selected lines
+            drawRoutePass(ctx, true, true, 0xFF, 3.2f);
+        }
+    }
+
+    private void drawRouteHaloPass(GuiGraphics ctx, float width) {
+        Matrix4f mat = ctx.pose().last().pose();
+        BufferBuilder buf = Tesselator.getInstance().getBuilder();
+        boolean started = false;
+        Set<Long> drawnSegments = new HashSet<>();
+        int haloCol = NavTheme.isLight() ? 0xCCFFFFFF : 0xCC09101C;
+        for (RailwayIndex.RouteNode route : this.index.routes.values()) {
+            String key = this.routeIdToLineKey.get(route.id);
+            if (key == null || !this.filteredLineKeys.contains(key)) continue;
+            started = emitRouteSegments(mat, buf, started, drawnSegments, route, haloCol, width);
+        }
+        flushColorBuffer(buf, started);
+    }
+
+    private void drawRoutePass(GuiGraphics ctx, boolean useFilter, boolean wantSelected, int alpha, float width) {
         Matrix4f mat = ctx.pose().last().pose();
         BufferBuilder buf = Tesselator.getInstance().getBuilder();
         boolean started = false;
         Set<Long> drawnSegments = new HashSet<>();
         for (RailwayIndex.RouteNode route : this.index.routes.values()) {
-            List<Long> sids = route.stationIds;
-            if (sids == null || sids.size() < 2) {
-                continue;
+            if (useFilter) {
+                String key = this.routeIdToLineKey.get(route.id);
+                boolean sel = key != null && this.filteredLineKeys.contains(key);
+                if (sel != wantSelected) continue;
             }
-            int col = 0xAA000000 | (route.color & 0xFFFFFF);
-            for (int i = 0; i + 1 < sids.size(); i++) {
-                long idA = sids.get(i);
-                long idB = sids.get(i + 1);
-                long segKey = (Math.min(idA, idB) * 31L) ^ Math.max(idA, idB) ^ ((long) (route.color & 0xFFFFFF) << 32);
-                if (!drawnSegments.add(segKey)) {
-                    continue;
-                }
+            int col = ((alpha & 0xFF) << 24) | (route.color & 0xFFFFFF);
+            started = emitRouteSegments(mat, buf, started, drawnSegments, route, col, width);
+        }
+        flushColorBuffer(buf, started);
+    }
+
+    private boolean emitRouteSegments(
+            Matrix4f mat, BufferBuilder buf, boolean started, Set<Long> drawnSegments,
+            RailwayIndex.RouteNode route, int col, float width
+    ) {
+        List<Long> sids = route.stationIds;
+        if (sids == null || sids.size() < 2) return started;
+        for (int i = 0; i + 1 < sids.size(); i++) {
+            long idA = sids.get(i);
+            long idB = sids.get(i + 1);
+            long segKey = (Math.min(idA, idB) * 31L) ^ Math.max(idA, idB) ^ ((long) (route.color & 0xFFFFFF) << 32);
+            if (!drawnSegments.add(segKey)) continue;
+            RailwayIndex.StationNode a = this.index.stations.get(idA);
+            RailwayIndex.StationNode b = this.index.stations.get(idB);
+            if (a != null && b != null) {
+                started = appendWorldLineQuad(mat, buf, started, a.x, a.z, b.x, b.z, col, width);
+            }
+        }
+        if (route.circular && sids.size() >= 2) {
+            long idA = sids.get(sids.size() - 1);
+            long idB = sids.get(0);
+            long segKey = (Math.min(idA, idB) * 31L) ^ Math.max(idA, idB) ^ ((long) (route.color & 0xFFFFFF) << 32);
+            if (drawnSegments.add(segKey)) {
                 RailwayIndex.StationNode a = this.index.stations.get(idA);
                 RailwayIndex.StationNode b = this.index.stations.get(idB);
                 if (a != null && b != null) {
-                    started = appendWorldLineQuad(mat, buf, started, a.x, a.z, b.x, b.z, col, 2.0f);
-                }
-            }
-            if (route.circular && sids.size() >= 2) {
-                long idA = sids.get(sids.size() - 1);
-                long idB = sids.get(0);
-                long segKey = (Math.min(idA, idB) * 31L) ^ Math.max(idA, idB) ^ ((long) (route.color & 0xFFFFFF) << 32);
-                if (drawnSegments.add(segKey)) {
-                    RailwayIndex.StationNode a = this.index.stations.get(idA);
-                    RailwayIndex.StationNode b = this.index.stations.get(idB);
-                    if (a != null && b != null) {
-                        started = appendWorldLineQuad(mat, buf, started, a.x, a.z, b.x, b.z, col, 2.0f);
-                    }
+                    started = appendWorldLineQuad(mat, buf, started, a.x, a.z, b.x, b.z, col, width);
                 }
             }
         }
-        if (started) {
-            RenderSystem.enableBlend();
-            RenderSystem.defaultBlendFunc();
-            RenderSystem.setShader(GameRenderer::getPositionColorShader);
-            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-            BufferUploader.drawWithShader(buf.end());
-            RenderSystem.disableBlend();
-        }
+        return started;
     }
 
-    private void drawZoomButtons(GuiGraphics ctx, int mouseX, int mouseY) {
-        int bx = this.width - 28;
-        int byFit = this.height - 98;
-        int byPlus = this.height - 76;
-        int byMinus = this.height - 54;
-        boolean hoverFit = mouseX >= bx && mouseX < bx + 20 && mouseY >= byFit && mouseY < byFit + 20;
-        boolean hoverPlus = mouseX >= bx && mouseX < bx + 20 && mouseY >= byPlus && mouseY < byPlus + 20;
-        boolean hoverMinus = mouseX >= bx && mouseX < bx + 20 && mouseY >= byMinus && mouseY < byMinus + 20;
-
-        NavTheme.drawRoundedCard(ctx, bx, byFit, 20, 20,
-                hoverFit ? NavTheme.SIGN_BLUE : NavTheme.BG_CARD, NavTheme.BORDER_SUBTLE);
-        ctx.drawCenteredString(this.font, "全", bx + 10, byFit + 6, NavTheme.TEXT_PRIMARY);
-
-        NavTheme.drawRoundedCard(ctx, bx, byPlus, 20, 20,
-                hoverPlus ? NavTheme.SIGN_BLUE : NavTheme.BG_CARD, NavTheme.BORDER_SUBTLE);
-        ctx.drawCenteredString(this.font, "+", bx + 10, byPlus + 6, NavTheme.TEXT_PRIMARY);
-
-        NavTheme.drawRoundedCard(ctx, bx, byMinus, 20, 20,
-                hoverMinus ? NavTheme.SIGN_BLUE : NavTheme.BG_CARD, NavTheme.BORDER_SUBTLE);
-        ctx.drawCenteredString(this.font, "-", bx + 10, byMinus + 6, NavTheme.TEXT_PRIMARY);
+    private static void flushColorBuffer(BufferBuilder buf, boolean started) {
+        if (!started) return;
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.setShader(GameRenderer::getPositionColorShader);
+        RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+        BufferUploader.drawWithShader(buf.end());
+        RenderSystem.disableBlend();
     }
 
     private void drawMapGrid(GuiGraphics ctx) {
         int stepWorld = this.zoom < 0.15 ? 1000 : (this.zoom < 0.35 ? 500 : (this.zoom < 0.7 ? 250 : 100));
+        int gc = NavTheme.gridColor();
         int startX = ((int) Math.floor((this.viewCX - this.width / this.zoom) / stepWorld)) * stepWorld;
         int endX = ((int) Math.ceil((this.viewCX + this.width / this.zoom) / stepWorld)) * stepWorld;
         for (int wx = startX; wx <= endX; wx += stepWorld) {
             int x = sx(wx);
             if (x >= 0 && x < this.width) {
-                ctx.fill(x, TOP, x + 1, this.height, 0x2293C5FD);
+                ctx.fill(x, TOP, x + 1, this.height, gc);
             }
         }
         int startZ = ((int) Math.floor((this.viewCZ - this.height / this.zoom) / stepWorld)) * stepWorld;
@@ -554,7 +1246,7 @@ public class MapScreen extends Screen {
         for (int wz = startZ; wz <= endZ; wz += stepWorld) {
             int y = sy(wz);
             if (y >= TOP && y < this.height) {
-                ctx.fill(0, y, this.width, y + 1, 0x2293C5FD);
+                ctx.fill(0, y, this.width, y + 1, gc);
             }
         }
     }
@@ -566,12 +1258,13 @@ public class MapScreen extends Screen {
 
     private void drawPlanObject(GuiGraphics ctx, RoutePlanner.Plan plan) {
         if (plan == null || plan.legs == null) return;
+        int halo = NavTheme.isLight() ? 0xDDFFFFFF : 0xCC0F172A;
         for (RoutePlanner.Leg leg : plan.legs) {
-            int width = leg.isMetro() ? 5 : 4;
+            int width = leg.isMetro() ? 6 : 4;
             for (int i = 0; i + 1 < leg.points.size(); i++) {
                 double[] a = leg.points.get(i);
                 double[] b = leg.points.get(i + 1);
-                drawWorldLine(ctx, a[0], a[2], b[0], b[2], 0xCC0F172A, width);
+                drawWorldLine(ctx, a[0], a[2], b[0], b[2], halo, width);
             }
         }
         for (RoutePlanner.Leg leg : plan.legs) {
@@ -601,13 +1294,14 @@ public class MapScreen extends Screen {
         int cur = session.currentIndex();
         if (count <= 0) return;
 
+        int halo = NavTheme.isLight() ? 0xDDFFFFFF : 0xCC0F172A;
         Minecraft client = Minecraft.getInstance();
         NavigationSession.Waypoint target = session.currentTarget();
         if (client != null && client.player != null && target != null) {
             double px = client.player.getX();
             double pz = client.player.getZ();
             int c = target.isMetro() ? NavTheme.opaque(target.lineColor) : NavTheme.ACCENT_CYAN;
-            drawWorldLine(ctx, px, pz, target.x, target.z, 0xCC0F172A, 4);
+            drawWorldLine(ctx, px, pz, target.x, target.z, halo, 4);
             drawWorldLine(ctx, px, pz, target.x, target.z, c, 2);
         }
 
@@ -619,7 +1313,7 @@ public class MapScreen extends Screen {
             int baseCol = a.isMetro() ? NavTheme.opaque(a.lineColor) : NavTheme.ACCENT_CYAN;
             int col = passed ? NavTheme.withAlpha(baseCol, 100) : baseCol;
             if (!passed) {
-                drawWorldLine(ctx, a.x, a.z, b.x, b.z, 0xCC0F172A, a.isMetro() ? 5 : 4);
+                drawWorldLine(ctx, a.x, a.z, b.x, b.z, halo, a.isMetro() ? 6 : 4);
             }
             drawWorldLine(ctx, a.x, a.z, b.x, b.z, col, a.isMetro() ? 3 : 2);
         }
@@ -634,9 +1328,11 @@ public class MapScreen extends Screen {
 
     private RailwayIndex.StationNode drawStationsAndFindHover(GuiGraphics ctx, int mouseX, int mouseY) {
         int labeledCount = 0;
-        boolean showLabels = this.zoom >= 1.25;
+        boolean hasFilter = !this.filteredLineKeys.isEmpty();
+        boolean showAllLabels = this.zoom >= 1.2;
+        boolean showFilteredLabels = hasFilter && this.zoom >= 0.65;
         RailwayIndex.StationNode hovered = null;
-        double bestHoverDist = 10.0;
+        double bestHoverDist = 11.0;
 
         for (RailwayIndex.StationNode st : this.index.stations.values()) {
             int x = sx(st.x);
@@ -644,6 +1340,7 @@ public class MapScreen extends Screen {
             if (x < -8 || y < TOP - 4 || x > this.width + 8 || y > this.height + 8) {
                 continue;
             }
+            boolean matchFilter = isStationMatchingFilter(st);
             double md = Math.hypot(mouseX - x, mouseY - y);
             boolean isHover = md < bestHoverDist && mouseY >= TOP;
             if (isHover) {
@@ -651,37 +1348,39 @@ public class MapScreen extends Screen {
                 hovered = st;
             }
 
-            int stColor = 0xFF000000 | st.color;
+            int alpha = (!hasFilter || matchFilter || isHover) ? 255 : 85;
+            int stColor = NavTheme.withAlpha(st.color, alpha);
+            int ringOuter = NavTheme.withAlpha(0x0F172A, Math.min(235, alpha));
+            int ringInner = NavTheme.withAlpha(0xFFFFFF, alpha);
+
             Set<Long> routeIds = this.index.routesAtStation.get(st.id);
             boolean isTransferHub = routeIds != null && routeIds.size() >= 2;
 
             if (isHover) {
-                ctx.fill(x - 5, y - 5, x + 6, y + 6, NavTheme.ACCENT_CYAN);
+                ctx.fill(x - 6, y - 6, x + 7, y + 7, NavTheme.withAlpha(NavTheme.ACCENT_CYAN, 170));
             }
-            if (isTransferHub) {
-                ctx.fill(x - 4, y - 4, x + 5, y + 5, 0xEE0F172A);
-                ctx.fill(x - 3, y - 3, x + 4, y + 4, 0xFFFFFFFF);
+            if (isTransferHub || (hasFilter && matchFilter)) {
+                ctx.fill(x - 4, y - 4, x + 5, y + 5, ringOuter);
+                ctx.fill(x - 3, y - 3, x + 4, y + 4, ringInner);
                 ctx.fill(x - 2, y - 2, x + 3, y + 3, stColor);
             } else {
-                ctx.fill(x - 3, y - 3, x + 4, y + 4, 0xEE0F172A);
+                ctx.fill(x - 3, y - 3, x + 4, y + 4, ringOuter);
                 ctx.fill(x - 2, y - 2, x + 3, y + 3, stColor);
             }
 
-            if (showLabels && labeledCount < 85) {
+            boolean shouldLabel = (showAllLabels && (!hasFilter || matchFilter)) || (showFilteredLabels && matchFilter);
+            if (shouldLabel && labeledCount < 85) {
                 int lw = this.font.width(st.name);
                 int lx = x + 6;
                 int ly = y - 5;
-                ctx.fill(lx - 2, ly - 1, lx + lw + 2, ly + 9, 0x991E344E);
-                ctx.drawString(this.font, st.name, lx, ly, isHover ? NavTheme.ACCENT_CYAN : NavTheme.TEXT_PRIMARY);
+                int tagBg = NavTheme.isLight() ? 0xD8FFFFFF : 0xB80F172A;
+                NavTheme.fillRoundedRect(ctx, lx - 3, ly - 1, lw + 6, 11, tagBg);
+                NavTheme.drawText(ctx, this.font, st.name, lx, ly,
+                        isHover ? NavTheme.textAccent() : NavTheme.textPrimary());
                 labeledCount++;
             }
         }
         return hovered;
-    }
-
-    @SuppressWarnings("unused")
-    private void drawStations(GuiGraphics ctx) {
-        drawStationsAndFindHover(ctx, -999, -999);
     }
 
     private void drawDestination(GuiGraphics ctx) {
@@ -714,8 +1413,8 @@ public class MapScreen extends Screen {
             return;
         }
         double destPulse = (this.animTime * 1.2) % 1.0;
-        int dpr = 6 + (int) Math.round(destPulse * 7.0);
-        int dpa = (int) Math.round((1.0 - destPulse) * 120.0);
+        int dpr = 6 + (int) Math.round(destPulse * 8.0);
+        int dpa = (int) Math.round((1.0 - destPulse) * 130.0);
         if (dpa > 8) {
             ctx.fill(x - dpr, y - dpr, x + dpr + 1, y + dpr + 1, (dpa << 24) | 0xEF4444);
         }
@@ -725,12 +1424,12 @@ public class MapScreen extends Screen {
         ctx.fill(x - 4, y - 4, x + 5, y + 5, 0xFFFFFFFF);
         ctx.fill(x - 2, y - 2, x + 3, y + 3, 0xFFDC2626);
 
-        String tag = "[终点] " + label;
+        String tag = "终点 · " + label;
         int tw = this.font.width(tag);
-        int px = x + 8;
-        int py = y - 14;
-        NavTheme.drawRoundedCard(ctx, px, py, tw + 10, 14, 0xEEB91C1C, 0xFFFCA5A5);
-        ctx.drawString(this.font, tag, px + 5, py + 3, 0xFFFFFFFF);
+        int px = x + 9;
+        int py = y - 15;
+        NavTheme.fillGlossyRoundedRect(ctx, px, py, tw + 12, 15, 0xDC2626);
+        ctx.drawString(this.font, tag, px + 6, py + 4, 0xFFFFFFFF, true);
     }
 
     private void drawPlayer(GuiGraphics ctx) {
@@ -752,8 +1451,8 @@ public class MapScreen extends Screen {
             ctx.fill(px - 1, py - 1, px + 2, py + 2, NavTheme.ACCENT_CYAN);
         }
         double playerPulse = (this.animTime * 1.4) % 1.0;
-        int ppr = 7 + (int) Math.round(playerPulse * 7.0);
-        int ppa = (int) Math.round((1.0 - playerPulse) * 110.0);
+        int ppr = 7 + (int) Math.round(playerPulse * 8.0);
+        int ppa = (int) Math.round((1.0 - playerPulse) * 120.0);
         if (ppa > 8) {
             ctx.fill(x - ppr, y - ppr, x + ppr + 1, y + ppr + 1, (ppa << 24) | 0x38BDF8);
         }
@@ -763,18 +1462,25 @@ public class MapScreen extends Screen {
         ctx.fill(x - 1, y - 1, x + 2, y + 2, NavTheme.ACCENT_CYAN);
     }
 
-    private void drawRouteItineraryCard(GuiGraphics ctx) {
+    // -------------------------------------------------------------------------
+    // Floating Left Route Itinerary Card (with Inline Start/Stop/Clear Controls)
+    // -------------------------------------------------------------------------
+
+    private void drawRouteItineraryCard(GuiGraphics ctx, int mouseX, int mouseY) {
         RoutePlanner.Plan activePlan = this.segmentPlan != null ? this.segmentPlan : this.previewPlan;
         NavigationSession session = NavigationSession.get();
         boolean sessionActive = session.isActive();
 
         if (activePlan == null && !sessionActive) {
+            this.rectItineraryCard = null;
+            this.rectStartBtn = null;
+            this.rectClearBtn = null;
             return;
         }
 
         int cardX = 10;
-        int cardY = TOP + 8;
-        int cardW = Math.min(208, Math.max(165, this.width / 3));
+        int cardY = 40;
+        int cardW = Math.min(222, Math.max(174, this.width / 3));
 
         Minecraft client = Minecraft.getInstance();
         double px = (client != null && client.player != null) ? client.player.getX() : 0.0;
@@ -782,34 +1488,35 @@ public class MapScreen extends Screen {
         double pz = (client != null && client.player != null) ? client.player.getZ() : 0.0;
 
         if (activePlan != null && !activePlan.legs.isEmpty()) {
-            int maxLegs = Math.min(activePlan.legs.size(), Math.max(2, (this.height - TOP - 130) / 22));
-            int extraFooter = sessionActive ? 30 : 0;
-            int cardH = 66 + maxLegs * 22 + (activePlan.legs.size() > maxLegs ? 14 : 0) + extraFooter;
-            cardH = Math.min(cardH, this.height - cardY - 28);
+            int actionRowH = 26;
+            int maxLegs = Math.min(activePlan.legs.size(), Math.max(2, (this.height - cardY - 124 - actionRowH) / 22));
+            int extraLive = (sessionActive && this.previewStarted) ? 26 : 0;
+            int cardH = 62 + maxLegs * 22 + (activePlan.legs.size() > maxLegs ? 13 : 0) + extraLive + actionRowH;
+            cardH = Math.min(cardH, this.height - cardY - 32);
 
-            NavTheme.drawRoundedCard(ctx, cardX, cardY, cardW, cardH, NavTheme.BG_CARD, NavTheme.BORDER_BRIGHT);
-            ctx.fill(cardX + 2, cardY + 1, cardX + cardW - 2, cardY + 4,
-                    sessionActive ? NavTheme.SIGN_GREEN : NavTheme.SIGN_BLUE);
+            this.rectItineraryCard = new int[]{cardX, cardY, cardW, cardH};
+            boolean isLive = sessionActive && (this.previewStarted || this.previewPlan == null);
+            int accentCol = isLive ? NavTheme.SIGN_GREEN : (this.segmentMode ? NavTheme.SIGN_AMBER : NavTheme.SIGN_BLUE);
+            NavTheme.drawGlassPanel(ctx, cardX, cardY, cardW, cardH, NavTheme.borderBright(), accentCol);
 
-            String statusBadge = sessionActive ? "导航中" : (this.segmentMode ? "多段规划" : "推荐路线");
-            int badgeCol = sessionActive ? NavTheme.SIGN_GREEN : NavTheme.SIGN_BLUE;
-            int bw = NavTheme.drawPillBadge(ctx, this.font, statusBadge, cardX + 8, cardY + 7, badgeCol);
+            String statusBadge = isLive ? "实时导航" : (this.segmentMode ? "多段规划" : "路线预览");
+            int bw = NavTheme.drawPillBadge(ctx, this.font, statusBadge, cardX + 8, cardY + 8, accentCol);
 
             String destTitle = activePlan.destinationName != null && !activePlan.destinationName.isEmpty()
                     ? activePlan.destinationName : (sessionActive ? session.destinationName() : "目标点");
-            ctx.drawString(this.font,
+            NavTheme.drawText(ctx, this.font,
                     NavTheme.truncate(this.font, destTitle, cardW - bw - 20),
-                    cardX + 12 + bw, cardY + 9, NavTheme.TEXT_PRIMARY);
+                    cardX + 12 + bw, cardY + 10, NavTheme.textPrimary());
 
-            double remSec = sessionActive ? session.remainingSeconds(px, py, pz) : activePlan.estSeconds;
-            double remDist = sessionActive ? session.remainingDistance(px, pz) : activePlan.totalDistance;
+            double remSec = isLive ? session.remainingSeconds(px, py, pz) : activePlan.estSeconds;
+            double remDist = isLive ? session.remainingDistance(px, pz) : activePlan.totalDistance;
             int transfers = Math.max(0, countMetroLegs(activePlan) - 1);
-            String kpiLine1 = NavText.duration(remSec) + " | 预计 " + NavTheme.formatEtaClock(remSec) + " 到达";
-            String kpiLine2 = "全程 " + NavText.distance(remDist) + " | " + (transfers == 0 ? "直达免换乘" : "换乘 " + transfers + " 次");
-            ctx.drawString(this.font, kpiLine1, cardX + 8, cardY + 24, NavTheme.TEXT_GREEN);
-            ctx.drawString(this.font, kpiLine2, cardX + 8, cardY + 36, NavTheme.TEXT_SECONDARY);
+            String kpiLine1 = NavText.duration(remSec) + " · 预计 " + NavTheme.formatEtaClock(remSec) + " 到达";
+            String kpiLine2 = "全程 " + NavText.distance(remDist) + " · " + (transfers == 0 ? "直达免换乘" : "换乘 " + transfers + " 次");
+            NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, kpiLine1, cardW - 16), cardX + 8, cardY + 25, NavTheme.textGreen());
+            NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, kpiLine2, cardW - 16), cardX + 8, cardY + 37, NavTheme.textSecondary());
 
-            ctx.fill(cardX + 8, cardY + 49, cardX + cardW - 8, cardY + 50, NavTheme.DIVIDER);
+            ctx.fill(cardX + 8, cardY + 49, cardX + cardW - 8, cardY + 50, NavTheme.divider());
 
             int ly = cardY + 54;
             for (int i = 0; i < maxLegs; i++) {
@@ -825,62 +1532,93 @@ public class MapScreen extends Screen {
                     String s0 = leg.stationNames.isEmpty() ? "起点" : leg.stationNames.get(0);
                     String s1 = leg.stationNames.size() < 2 ? "终点" : leg.stationNames.get(leg.stationNames.size() - 1);
                     String desc = s0 + " -> " + s1;
-                    ctx.drawString(this.font,
+                    NavTheme.drawText(ctx, this.font,
                             NavTheme.truncate(this.font, desc, cardW - pw - 28),
-                            cardX + 23 + pw, ly + 2, NavTheme.TEXT_PRIMARY);
-                    ctx.drawString(this.font,
-                            "乘 " + stops + " 站 | " + Math.round(leg.distance) + "m",
-                            cardX + 20, ly + 12, NavTheme.TEXT_MUTED);
+                            cardX + 23 + pw, ly + 2, NavTheme.textPrimary());
+                    NavTheme.drawText(ctx, this.font,
+                            "乘 " + stops + " 站 · " + Math.round(leg.distance) + "m",
+                            cardX + 20, ly + 12, NavTheme.textMuted());
                 } else {
                     int pw = NavTheme.drawPillBadge(ctx, this.font, "步行", cardX + 19, ly, 0x0284C7);
-                    String wDesc = (leg.name != null && !leg.name.isEmpty() ? leg.name : "步行前往")
-                            + " | " + Math.round(leg.distance) + "m";
-                    ctx.drawString(this.font,
+                    String wDesc = (leg.name != null && !leg.name.isEmpty() ? leg.name : "步行接驳")
+                            + " · " + Math.round(leg.distance) + "m";
+                    NavTheme.drawText(ctx, this.font,
                             NavTheme.truncate(this.font, wDesc, cardW - pw - 28),
-                            cardX + 23 + pw, ly + 2, NavTheme.TEXT_SECONDARY);
+                            cardX + 23 + pw, ly + 2, NavTheme.textSecondary());
                 }
                 ly += 22;
             }
             if (activePlan.legs.size() > maxLegs) {
-                ctx.drawString(this.font,
+                NavTheme.drawText(ctx, this.font,
                         "... 其余 " + (activePlan.legs.size() - maxLegs) + " 段行程",
-                        cardX + 18, ly, NavTheme.TEXT_MUTED);
-                ly += 14;
+                        cardX + 18, ly, NavTheme.textMuted());
+                ly += 13;
             }
 
-            if (sessionActive) {
+            if (isLive) {
                 NavReadout ro = NavReadout.of(session, px, py, pz);
-                if (ro != null && ly + 20 <= cardY + cardH) {
-                    ctx.fill(cardX + 8, ly + 1, cardX + cardW - 8, ly + 2, NavTheme.DIVIDER);
-                    ctx.drawString(this.font,
+                if (ro != null && ly + 22 <= cardY + cardH - actionRowH) {
+                    ctx.fill(cardX + 8, ly + 1, cardX + cardW - 8, ly + 2, NavTheme.divider());
+                    NavTheme.drawText(ctx, this.font,
                             NavTheme.truncate(this.font, "当前: " + ro.instruction, cardW - 16),
-                            cardX + 8, ly + 5, NavTheme.TEXT_AMBER);
-                    NavTheme.drawProgressBar(ctx, cardX + 8, ly + 17, cardW - 16, 3, ro.progress, ro.lineColor);
+                            cardX + 8, ly + 5, NavTheme.textAmber());
+                    NavTheme.drawProgressBar(ctx, cardX + 8, ly + 17, cardW - 16, 4, ro.progress, ro.lineColor);
                 }
             }
+
+            // Bottom Action Buttons inside card
+            int btnY = cardY + cardH - 22;
+            int clearW = 48;
+            int mainW = cardW - 22 - clearW;
+            this.rectStartBtn = new int[]{cardX + 8, btnY, mainW, 17};
+            this.rectClearBtn = new int[]{cardX + 14 + mainW, btnY, clearW, 17};
+
+            boolean hovMain = hitRect(this.rectStartBtn, mouseX, mouseY);
+            boolean hovClear = hitRect(this.rectClearBtn, mouseX, mouseY);
+            if (!isLive) {
+                NavTheme.drawGlassButton(ctx, this.font, this.rectStartBtn[0], btnY, mainW, 17,
+                        "开始导航", hovMain, true, NavTheme.SIGN_GREEN);
+            } else {
+                NavTheme.drawGlassButton(ctx, this.font, this.rectStartBtn[0], btnY, mainW, 17,
+                        "停止导航", hovMain, true, NavTheme.SIGN_RED);
+            }
+            NavTheme.drawGlassButton(ctx, this.font, this.rectClearBtn[0], btnY, clearW, 17,
+                    "清除", hovClear, false, 0);
         } else if (sessionActive) {
             NavReadout ro = NavReadout.of(session, px, py, pz);
-            if (ro == null) return;
-            int cardH = 82;
-            NavTheme.drawRoundedCard(ctx, cardX, cardY, cardW, cardH, NavTheme.BG_CARD, NavTheme.BORDER_BRIGHT);
-            ctx.fill(cardX + 2, cardY + 1, cardX + cardW - 2, cardY + 4, NavTheme.SIGN_GREEN);
+            if (ro == null) {
+                this.rectItineraryCard = null;
+                this.rectStartBtn = null;
+                this.rectClearBtn = null;
+                return;
+            }
+            int cardH = 104;
+            this.rectItineraryCard = new int[]{cardX, cardY, cardW, cardH};
+            NavTheme.drawGlassPanel(ctx, cardX, cardY, cardW, cardH, NavTheme.borderBright(), NavTheme.SIGN_GREEN);
 
-            int bw = NavTheme.drawPillBadge(ctx, this.font, "实时导航", cardX + 8, cardY + 7, NavTheme.SIGN_GREEN);
-            ctx.drawString(this.font,
+            int bw = NavTheme.drawPillBadge(ctx, this.font, "实时导航", cardX + 8, cardY + 8, NavTheme.SIGN_GREEN);
+            NavTheme.drawText(ctx, this.font,
                     NavTheme.truncate(this.font, session.destinationName(), cardW - bw - 20),
-                    cardX + 12 + bw, cardY + 9, NavTheme.TEXT_PRIMARY);
+                    cardX + 12 + bw, cardY + 10, NavTheme.textPrimary());
 
             double remSec = session.remainingSeconds(px, py, pz);
-            String etaLine = NavText.duration(remSec) + " | " + NavTheme.formatEtaClock(remSec) + " 到达 | 剩 " + ro.distanceLabel;
-            ctx.drawString(this.font, NavTheme.truncate(this.font, etaLine, cardW - 16),
-                    cardX + 8, cardY + 25, NavTheme.TEXT_GREEN);
-            ctx.drawString(this.font, NavTheme.truncate(this.font, ro.instruction, cardW - 16),
-                    cardX + 8, cardY + 40, NavTheme.TEXT_PRIMARY);
+            String etaLine = NavText.duration(remSec) + " · " + NavTheme.formatEtaClock(remSec) + " 到达 · 剩 " + ro.distanceLabel;
+            NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, etaLine, cardW - 16),
+                    cardX + 8, cardY + 26, NavTheme.textGreen());
+            NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, ro.instruction, cardW - 16),
+                    cardX + 8, cardY + 40, NavTheme.textPrimary());
             if (ro.nextLabel != null && !ro.nextLabel.isEmpty()) {
-                ctx.drawString(this.font, NavTheme.truncate(this.font, ro.nextLabel, cardW - 16),
-                        cardX + 8, cardY + 53, NavTheme.TEXT_SECONDARY);
+                NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, ro.nextLabel, cardW - 16),
+                        cardX + 8, cardY + 53, NavTheme.textSecondary());
             }
-            NavTheme.drawProgressBar(ctx, cardX + 8, cardY + 69, cardW - 16, 4, ro.progress, ro.lineColor);
+            NavTheme.drawProgressBar(ctx, cardX + 8, cardY + 68, cardW - 16, 4, ro.progress, ro.lineColor);
+
+            int btnY = cardY + cardH - 22;
+            this.rectStartBtn = new int[]{cardX + 8, btnY, cardW - 16, 17};
+            this.rectClearBtn = null;
+            boolean hovStop = hitRect(this.rectStartBtn, mouseX, mouseY);
+            NavTheme.drawGlassButton(ctx, this.font, cardX + 8, btnY, cardW - 16, 17,
+                    "停止导航", hovStop, true, NavTheme.SIGN_RED);
         }
     }
 
@@ -895,19 +1633,20 @@ public class MapScreen extends Screen {
     private void drawBottomStatusPill(GuiGraphics ctx, int mouseX, int mouseY) {
         double worldMouseX = this.viewCX + (mouseX - mapCX()) / this.zoom;
         double worldMouseZ = this.viewCZ + (mouseY - mapCY()) / this.zoom;
-        String coordStr = String.format(Locale.ROOT, "坐标 (%d, %d)", Math.round(worldMouseX), Math.round(worldMouseZ));
+        String coordStr = String.format(Locale.ROOT, "(%d, %d)", Math.round(worldMouseX), Math.round(worldMouseZ));
+        String filterTag = this.filteredLineKeys.isEmpty() ? "" : ("已筛选 " + this.filteredLineKeys.size() + " 条线路 | ");
         String msg = (this.statusText == null || this.statusText.isEmpty())
-                ? "左键点选终点自动规划 | 拖拽平移 | 滚轮缩放"
+                ? "左键点选终点自动导航 · 拖拽平移 · 滚轮缩放"
                 : this.statusText;
-        String full = msg + " | " + coordStr;
-        String trimmed = NavTheme.truncate(this.font, full, Math.max(120, this.width - 170));
+        String full = filterTag + msg + " | " + coordStr;
+        String trimmed = NavTheme.truncate(this.font, full, Math.max(120, this.width - 155));
         int tw = this.font.width(trimmed);
-        int pillW = tw + 14;
-        int pillH = 18;
+        int pillW = tw + 16;
+        int pillH = 20;
         int x0 = 10;
         int y0 = this.height - pillH - 6;
-        NavTheme.drawRoundedCard(ctx, x0, y0, pillW, pillH, NavTheme.BG_GLASS_PILL, NavTheme.BORDER_SUBTLE);
-        ctx.drawString(this.font, trimmed, x0 + 7, y0 + 5, NavTheme.TEXT_PRIMARY);
+        NavTheme.drawGlassPanel(ctx, x0, y0, pillW, pillH, NavTheme.borderSubtle(), 0);
+        NavTheme.drawText(ctx, this.font, trimmed, x0 + 8, y0 + 6, NavTheme.textPrimary());
     }
 
     private void drawHoveredStationCard(GuiGraphics ctx, RailwayIndex.StationNode st, int mouseX, int mouseY) {
@@ -916,64 +1655,46 @@ public class MapScreen extends Screen {
         if (client != null && client.player != null) {
             dist = Math.hypot(st.x - client.player.getX(), st.z - client.player.getZ());
         }
-        Set<Long> rIds = this.index.routesAtStation.get(st.id);
-        List<RailwayIndex.RouteNode> stationRoutes = new ArrayList<>();
-        if (rIds != null) {
-            for (Long rid : rIds) {
-                RailwayIndex.RouteNode rn = this.index.routes.get(rid);
-                if (rn != null) {
-                    boolean dup = false;
-                    String clean = NavText.lineName(rn.name, rn.express);
-                    for (RailwayIndex.RouteNode existing : stationRoutes) {
-                        if (NavText.lineName(existing.name, existing.express).equals(clean)) {
-                            dup = true;
-                            break;
-                        }
-                    }
-                    if (!dup) stationRoutes.add(rn);
-                }
-            }
-        }
+        List<LineEntry> stationLines = getStationLineEntries(st.id);
 
-        int cardW = 164;
-        int cardH = stationRoutes.isEmpty() ? 42 : 58;
-        int cx = mouseX + 12;
-        int cy = mouseY - 10;
-        if (cx + cardW > this.width - 6) cx = mouseX - cardW - 8;
-        if (cy + cardH > this.height - 6) cy = this.height - cardH - 6;
-        if (cy < TOP + 4) cy = TOP + 4;
+        int cardW = 172;
+        int cardH = stationLines.isEmpty() ? 44 : 60;
+        int cx = mouseX + 14;
+        int cy = mouseY - 12;
+        if (cx + cardW > this.width - 40) cx = mouseX - cardW - 10;
+        if (cy + cardH > this.height - 28) cy = this.height - cardH - 28;
+        if (cy < 40) cy = 40;
 
-        NavTheme.drawRoundedCard(ctx, cx, cy, cardW, cardH, NavTheme.BG_CARD_HOVER, NavTheme.BORDER_BRIGHT);
-        ctx.fill(cx + 2, cy + 1, cx + cardW - 2, cy + 4, NavTheme.opaque(st.color));
+        NavTheme.drawGlassPanel(ctx, cx, cy, cardW, cardH, NavTheme.borderBright(), st.color);
 
-        ctx.drawString(this.font, "[车站] " + NavTheme.truncate(this.font, st.name, cardW - 44),
-                cx + 7, cy + 7, NavTheme.TEXT_PRIMARY);
-        ctx.drawString(this.font,
-                "距您 " + NavText.distance(dist) + " | 左键设为终点",
-                cx + 7, cy + 19, NavTheme.TEXT_GREEN);
+        NavTheme.drawText(ctx, this.font,
+                NavTheme.truncate(this.font, st.name, cardW - 16),
+                cx + 8, cy + 8, NavTheme.textPrimary());
+        NavTheme.drawText(ctx, this.font,
+                "距您 " + NavText.distance(dist) + " · 左键直接导航",
+                cx + 8, cy + 20, NavTheme.textGreen());
 
-        if (!stationRoutes.isEmpty()) {
-            int px = cx + 7;
-            int py = cy + 32;
-            int maxShow = Math.min(3, stationRoutes.size());
+        if (!stationLines.isEmpty()) {
+            int px = cx + 8;
+            int py = cy + 35;
+            int maxShow = Math.min(3, stationLines.size());
             for (int i = 0; i < maxShow; i++) {
-                RailwayIndex.RouteNode rn = stationRoutes.get(i);
-                String ln = NavTheme.truncate(this.font, NavText.lineName(rn.name, rn.express), 44);
-                int w = NavTheme.drawPillBadge(ctx, this.font, ln, px, py, rn.color);
+                LineEntry le = stationLines.get(i);
+                String ln = NavTheme.truncate(this.font, le.displayName, 46);
+                int w = NavTheme.drawPillBadge(ctx, this.font, ln, px, py, le.color);
                 px += w + 4;
-                if (px > cx + cardW - 24) break;
+                if (px > cx + cardW - 22) break;
             }
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Geometry & Quad Rendering Helpers (v20 zero-seam + Liang-Barsky clipped)
+    // -------------------------------------------------------------------------
+
     private void drawFloatTextureQuad(
-            Matrix4f mat,
-            BufferBuilder buf,
-            ResourceLocation loc,
-            double ox,
-            double oz,
-            double oxEnd,
-            double ozEnd
+            Matrix4f mat, BufferBuilder buf, ResourceLocation loc,
+            double ox, double oz, double oxEnd, double ozEnd
     ) {
         if (oxEnd <= 0.0 || ox >= this.width || ozEnd <= TOP || oz >= this.height) {
             return;
@@ -982,14 +1703,11 @@ public class MapScreen extends Screen {
         double x1 = Math.min(this.width, oxEnd);
         double y0 = Math.max(TOP, oz);
         double y1 = Math.min(this.height, ozEnd);
-        if (x1 <= x0 || y1 <= y0) {
-            return;
-        }
+        if (x1 <= x0 || y1 <= y0) return;
         double w = oxEnd - ox;
         double h = ozEnd - oz;
-        if (w <= 0.0 || h <= 0.0) {
-            return;
-        }
+        if (w <= 0.0 || h <= 0.0) return;
+
         float u0 = (float) ((x0 - ox) / w);
         float u1 = (float) ((x1 - ox) / w);
         float v0 = (float) ((y0 - oz) / h);
@@ -1025,17 +1743,9 @@ public class MapScreen extends Screen {
     }
 
     private static void emitQuad(
-            Matrix4f mat,
-            BufferBuilder buf,
-            float x0,
-            float y0,
-            float x1,
-            float y1,
-            float halfW,
-            int r,
-            int g,
-            int b,
-            int a
+            Matrix4f mat, BufferBuilder buf,
+            float x0, float y0, float x1, float y1, float halfW,
+            int r, int g, int b, int a
     ) {
         float dx = x1 - x0;
         float dy = y1 - y0;
@@ -1056,15 +1766,8 @@ public class MapScreen extends Screen {
     }
 
     private boolean appendWorldLineQuad(
-            Matrix4f mat,
-            BufferBuilder buf,
-            boolean started,
-            double x0,
-            double z0,
-            double x1,
-            double z1,
-            int color,
-            float size
+            Matrix4f mat, BufferBuilder buf, boolean started,
+            double x0, double z0, double x1, double z1, int color, float size
     ) {
         double sx0 = mapCX() + (x0 - this.viewCX) * this.zoom;
         double sy0 = mapCY() + (z0 - this.viewCZ) * this.zoom;
@@ -1097,40 +1800,213 @@ public class MapScreen extends Screen {
         Matrix4f mat = ctx.pose().last().pose();
         BufferBuilder buf = Tesselator.getInstance().getBuilder();
         if (appendWorldLineQuad(mat, buf, false, x0, z0, x1, z1, color, (float) size)) {
-            RenderSystem.enableBlend();
-            RenderSystem.defaultBlendFunc();
-            RenderSystem.setShader(GameRenderer::getPositionColorShader);
-            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-            BufferUploader.drawWithShader(buf.end());
-            RenderSystem.disableBlend();
+            flushColorBuffer(buf, true);
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Input Handling (Search, Dropdown, Filter Panel, Dock, Itinerary, Map)
+    // -------------------------------------------------------------------------
+
+    @Override
+    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (this.searchBox != null && this.searchBox.isFocused()) {
+            // ESC unfocuses search bar first instead of closing map
+            if (keyCode == 256) {
+                this.searchOpen = false;
+                this.searchBox.setFocused(false);
+                this.setFocused(null);
+                return true;
+            }
+            // ENTER picks top search result immediately
+            if ((keyCode == 257 || keyCode == 335) && !this.searchMatches.isEmpty()) {
+                selectStationFromSearch(this.searchMatches.get(0));
+                return true;
+            }
+            if (this.searchBox.keyPressed(keyCode, scanCode, modifiers)) {
+                return true;
+            }
+            // Consume letter keys while typing so 'E'/'N' won't accidentally close the screen
+            return true;
+        }
+        if (keyCode == 256 && this.lineFilterOpen) {
+            this.lineFilterOpen = false;
+            return true;
+        }
+        return super.keyPressed(keyCode, scanCode, modifiers);
+    }
+
+    @Override
+    public boolean charTyped(char codePoint, int modifiers) {
+        if (this.searchBox != null && this.searchBox.isFocused()) {
+            return this.searchBox.charTyped(codePoint, modifiers);
+        }
+        return super.charTyped(codePoint, modifiers);
     }
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (super.mouseClicked(mouseX, mouseY, button)) {
-            return true;
-        }
-        if (mouseY < TOP) {
-            return false;
-        }
         if (button == 0) {
-            int bx = this.width - 28;
-            int byFit = this.height - 98;
-            int byPlus = this.height - 76;
-            int byMinus = this.height - 54;
-            if (mouseX >= bx && mouseX < bx + 20 && mouseY >= byFit && mouseY < byFit + 20) {
-                fitOverview();
+            // 1. Search Dropdown click (highest priority)
+            if (shouldShowSearchDropdown()) {
+                int sx = searchBarX();
+                int sy = searchBarY() + searchBarH() + 4;
+                int sw = Math.max(searchBarW(), 204);
+                int rowH = 24;
+                int maxRows = Math.min(this.searchMatches.size(), Math.max(2, (this.height - sy - 36) / rowH));
+                int dh = maxRows * rowH + 8;
+                if (mouseX >= sx && mouseX < sx + sw && mouseY >= sy && mouseY < sy + dh) {
+                    int row = (int) ((mouseY - (sy + 4)) / rowH);
+                    if (row >= 0 && row < maxRows) {
+                        selectStationFromSearch(this.searchMatches.get(row));
+                        return true;
+                    }
+                }
+            }
+
+            // 2. Search Bar capsule & clear button
+            int sx = searchBarX();
+            int sy = searchBarY();
+            int sw = searchBarW();
+            int sh = searchBarH();
+            if (mouseX >= sx && mouseX < sx + sw && mouseY >= sy && mouseY < sy + sh) {
+                if (this.searchQuery != null && !this.searchQuery.isEmpty() && mouseX >= sx + sw - 19) {
+                    this.searchQuery = "";
+                    if (this.searchBox != null) {
+                        this.searchBox.setValue("");
+                    }
+                    this.searchOpen = false;
+                    updateSearchMatches();
+                    return true;
+                }
+                if (this.searchBox != null) {
+                    this.setFocused(this.searchBox);
+                    this.searchBox.setFocused(true);
+                    this.searchOpen = true;
+                    this.searchBox.mouseClicked(mouseX, mouseY, button);
+                }
+                return true;
+            } else {
+                // Clicked outside search bar: close search dropdown & blur input
+                this.searchOpen = false;
+                if (this.searchBox != null) {
+                    this.searchBox.setFocused(false);
+                }
+                this.setFocused(null);
+            }
+
+            // 3. Top Utility Pills
+            int maxPillRight = this.width - 42;
+            int[] r0 = toolbarPillBounds(0);
+            if (r0[0] + r0[2] <= maxPillRight && hitRect(r0, mouseX, mouseY)) {
+                if (MtrBridge.available()) {
+                    Minecraft.getInstance().setScreen(new NavScreen());
+                } else {
+                    Minecraft.getInstance().setScreen(new DownloadPromptScreen());
+                }
                 return true;
             }
-            if (mouseX >= bx && mouseX < bx + 20 && mouseY >= byPlus && mouseY < byPlus + 20) {
+            int[] r1 = toolbarPillBounds(1);
+            if (r1[0] + r1[2] <= maxPillRight && hitRect(r1, mouseX, mouseY)) {
+                this.lineFilterOpen = !this.lineFilterOpen;
+                return true;
+            }
+            int[] r2 = toolbarPillBounds(2);
+            if (r2[0] + r2[2] <= maxPillRight && hitRect(r2, mouseX, mouseY)) {
+                toggleSegmentMode();
+                return true;
+            }
+            int[] r3 = toolbarPillBounds(3);
+            if (r3[0] + r3[2] <= maxPillRight && hitRect(r3, mouseX, mouseY)) {
+                manualRefresh();
+                return true;
+            }
+
+            // 4. Collapsible Line Filter Panel
+            if (this.lineFilterOpen && this.rectFilterPanel != null && hitRect(this.rectFilterPanel, mouseX, mouseY)) {
+                if (this.rectFilterResetBtn != null && hitRect(this.rectFilterResetBtn, mouseX, mouseY)) {
+                    this.filteredLineKeys.clear();
+                    this.statusText = "已恢复显示全部线路";
+                    return true;
+                }
+                int listY = this.rectFilterPanel[1] + 28;
+                int rowH = 20;
+                int row = (int) ((mouseY - listY) / rowH);
+                int maxVisible = Math.max(3, Math.min(10, (this.height - this.rectFilterPanel[1] - 46 - 30) / rowH));
+                if (row >= 0 && row < maxVisible) {
+                    int idx = this.lineFilterScroll + row;
+                    if (idx >= 0 && idx < this.lineEntries.size()) {
+                        LineEntry le = this.lineEntries.get(idx);
+                        if (this.filteredLineKeys.contains(le.key)) {
+                            this.filteredLineKeys.remove(le.key);
+                        } else {
+                            this.filteredLineKeys.add(le.key);
+                        }
+                        this.statusText = this.filteredLineKeys.isEmpty()
+                                ? "已显示全部线路"
+                                : "线路筛选: 已高亮 " + this.filteredLineKeys.size() + " 条线路";
+                        return true;
+                    }
+                }
+                return true;
+            }
+
+            // 5. Right Floating Control Dock
+            int bx = dockX();
+            int bw = dockW();
+            int zy = zoomGroupY();
+            if (mouseX >= bx && mouseX < bx + bw && mouseY >= zy && mouseY < zy + 23) {
                 applyZoomAround(1.0, mapCX(), mapCY());
                 return true;
             }
-            if (mouseX >= bx && mouseX < bx + 20 && mouseY >= byMinus && mouseY < byMinus + 20) {
+            if (mouseX >= bx && mouseX < bx + bw && mouseY >= zy + 24 && mouseY < zy + 47) {
                 applyZoomAround(-1.0, mapCX(), mapCY());
                 return true;
             }
+            int ly = btnLocateY();
+            if (mouseX >= bx && mouseX < bx + bw && mouseY >= ly && mouseY < ly + 22) {
+                toggleFollowPlayer();
+                return true;
+            }
+            int oy = btnOverviewY();
+            if (mouseX >= bx && mouseX < bx + bw && mouseY >= oy && mouseY < oy + 22) {
+                fitOverview();
+                return true;
+            }
+            int ty = btnThemeY();
+            if (mouseX >= bx && mouseX < bx + bw && mouseY >= ty && mouseY < ty + 22) {
+                NavTheme.toggleTheme();
+                this.statusText = NavTheme.isLight() ? "已切换为晴朗浅色毛玻璃主题" : "已切换为深邃夜间毛玻璃主题";
+                return true;
+            }
+            int cy = btnCloseY();
+            if (mouseX >= bx && mouseX < bx + bw && mouseY >= cy && mouseY < cy + 22) {
+                this.onClose();
+                return true;
+            }
+
+            // 6. Itinerary Card Action Buttons
+            if (this.rectStartBtn != null && hitRect(this.rectStartBtn, mouseX, mouseY)) {
+                RoutePlanner.Plan activePlan = this.segmentPlan != null ? this.segmentPlan : this.previewPlan;
+                boolean isLive = NavigationSession.get().isActive() && (this.previewStarted || activePlan == null);
+                if (!isLive && activePlan != null) {
+                    startPreviewNavigation();
+                } else {
+                    NavigationSession.get().stop();
+                    this.previewStarted = false;
+                    this.statusText = "已停止当前导航";
+                }
+                return true;
+            }
+            if (this.rectClearBtn != null && hitRect(this.rectClearBtn, mouseX, mouseY)) {
+                clearDestination();
+                return true;
+            }
+            if (this.rectItineraryCard != null && hitRect(this.rectItineraryCard, mouseX, mouseY)) {
+                return true;
+            }
+
+            // 7. Map Pan / Click
             this.pressed = true;
             this.pressX = mouseX;
             this.pressY = mouseY;
@@ -1141,6 +2017,7 @@ public class MapScreen extends Screen {
             this.lastDragNano = System.nanoTime();
             return true;
         }
+
         if (button == 1) {
             if (this.segmentMode && !this.waypoints.isEmpty()) {
                 undoWaypoint();
@@ -1149,7 +2026,7 @@ public class MapScreen extends Screen {
             }
             return true;
         }
-        return false;
+        return super.mouseClicked(mouseX, mouseY, button);
     }
 
     @Override
@@ -1197,6 +2074,12 @@ public class MapScreen extends Screen {
     }
 
     protected void applyScroll(double verticalAmount) {
+        // If hovering over open line filter panel, scroll line list instead of zooming map
+        if (this.lineFilterOpen && this.rectFilterPanel != null && hitRect(this.rectFilterPanel, this.lastMouseX, this.lastMouseY)) {
+            int delta = verticalAmount > 0.0 ? -1 : 1;
+            this.lineFilterScroll = Math.max(0, Math.min(Math.max(0, this.lineEntries.size() - 1), this.lineFilterScroll + delta));
+            return;
+        }
         if (this.lastMouseY >= TOP && this.lastMouseX >= 0.0 && this.lastMouseX <= this.width) {
             applyZoomAround(verticalAmount, this.lastMouseX, this.lastMouseY);
         } else {
@@ -1269,25 +2152,23 @@ public class MapScreen extends Screen {
         }
         this.destPos = new double[]{tx, ty, tz};
         this.previewPlan = RoutePlanner.planMixed(
-                this.index,
-                client.level,
-                client.player.getX(),
-                client.player.getY(),
-                client.player.getZ(),
-                tx, ty, tz,
-                MetroNavConfig.get()
+                this.index, client.level,
+                client.player.getX(), client.player.getY(), client.player.getZ(),
+                tx, ty, tz, MetroNavConfig.get()
         );
         if (this.previewPlan != null && !this.previewPlan.legs.isEmpty()) {
             if (name != null && (this.previewPlan.destinationName == null || this.previewPlan.destinationName.isEmpty())) {
                 this.previewPlan.destinationName = name;
             }
             NavigationSession.get().startMixed(this.index, this.previewPlan);
+            this.previewStarted = true;
             int mins = Math.max(1, (int) Math.ceil(this.previewPlan.estSeconds / 60.0));
             this.statusText = "已开始导航 -> " + (name != null ? name : "目标点")
                     + " | 约 " + mins + " 分钟 | " + Math.round(this.previewPlan.totalDistance) + "m"
                     + (this.previewPlan.decisionNote.isEmpty() ? "" : " | " + this.previewPlan.decisionNote)
                     + planChain(this.previewPlan);
         } else {
+            this.previewStarted = false;
             this.statusText = "无法规划路线";
         }
     }
@@ -1295,7 +2176,7 @@ public class MapScreen extends Screen {
     private void toggleSegmentMode() {
         this.segmentMode = !this.segmentMode;
         if (this.segmentMode) {
-            this.statusText = "分段标点：左键依次添加途经点，右键撤销上一点";
+            this.statusText = "分段标点已开启：左键依次添加途经点，右键撤销上一点";
         } else if (this.waypoints.isEmpty()) {
             this.statusText = "分段标点已关闭";
         } else {
@@ -1348,6 +2229,7 @@ public class MapScreen extends Screen {
         }
         if (this.waypoints.isEmpty()) {
             this.segmentPlan = null;
+            this.previewStarted = false;
             this.statusText = "已清空所有途经点";
             return;
         }
@@ -1383,6 +2265,7 @@ public class MapScreen extends Screen {
             int n = this.waypoints.size();
             this.segmentPlan.destinationName = "第 " + n + " 段终点";
             NavigationSession.get().startMixed(this.index, this.segmentPlan);
+            this.previewStarted = true;
         }
     }
 
@@ -1410,7 +2293,7 @@ public class MapScreen extends Screen {
                 ctx.fill(sx - 4, sy - 4, sx + 5, sy + 5, 0xFFFFC107);
                 String num = String.valueOf(i + 1);
                 ctx.drawString(this.font, num,
-                        sx - this.font.width(num) / 2, sy - 3, 0xFF0F172A);
+                        sx - this.font.width(num) / 2, sy - 3, 0xFF0F172A, false);
             }
         }
     }
@@ -1428,9 +2311,8 @@ public class MapScreen extends Screen {
             return;
         }
         double totalLen = Math.hypot(dx, dy);
-        if (totalLen < 1.0) {
-            return;
-        }
+        if (totalLen < 1.0) return;
+
         double startDist = t[0] * totalLen;
         double endDist = t[1] * totalLen;
         double ux = dx / totalLen;
@@ -1458,17 +2340,10 @@ public class MapScreen extends Screen {
                 emitQuad(mat, buf,
                         (float) (sx0 + ux * s0), (float) (sy0 + uy * s0),
                         (float) (sx0 + ux * s1), (float) (sy0 + uy * s1),
-                        1.0f, r, g, b, a);
+                        1.15f, r, g, b, a);
             }
             d += period;
         }
-        if (started) {
-            RenderSystem.enableBlend();
-            RenderSystem.defaultBlendFunc();
-            RenderSystem.setShader(GameRenderer::getPositionColorShader);
-            RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-            BufferUploader.drawWithShader(buf.end());
-            RenderSystem.disableBlend();
-        }
+        flushColorBuffer(buf, started);
     }
 }
