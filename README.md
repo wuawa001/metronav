@@ -54,7 +54,7 @@ A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Mi
 3. *(Optional)* Install **Xaero's World Map** for the explored map backdrop.
 4. Put the matching MetroNav jar into `.minecraft/mods/` and launch the game.
 
-> 💡 **Tip**: Enable **version isolation** in your launcher (HMCL / PCL2 / BakaXL, etc.) so mods, configs, and Xaero map data stay cleanly separated per Minecraft version.
+> **Tip**: Enable **version isolation** in your launcher (HMCL / PCL2 / BakaXL, etc.) so mods, configs, and Xaero map data stay cleanly separated per Minecraft version.
 
 ## Usage
 
