@@ -5,7 +5,7 @@ license="GPL-3.0"
 modId="metronav"
 version="${version}"
 displayName="MetroNav"
-description="MTR 线网导航：站点/线路检索、混合规划、HUD 指引、Xaero 地图与步行路网。"
+description="MTR 线网导航：玻璃拟态全屏地图、深浅双主题、站点/线路搜索与筛选、混合规划、升级 HUD 指引与 Xaero 实时底图。"
 [[dependencies.metronav]]
     modId="forge"
     mandatory=true

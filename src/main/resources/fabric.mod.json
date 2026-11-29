@@ -3,7 +3,7 @@
   "id": "metronav",
   "version": "${version}",
   "name": "MetroNav 地铁导航",
-  "description": "适配 MTR（Minecraft Transit Railway）的地图导航模组：世界地图点选导航（缩放/平移）、地铁+步行混合路线规划、HUD 与 3D 指引。按 N 键打开地图。",
+  "description": "适配 MTR（Minecraft Transit Railway）的玻璃拟态地图导航模组：支持深/浅双主题、地图搜站与线路筛选、地铁+步行混合路线规划、升级 HUD 与 3D 指引。按 N 键打开地图。",
   "authors": ["MetroNav"],
   "license": "GPL-3.0",
   "icon": "assets/metronav/icon.png",

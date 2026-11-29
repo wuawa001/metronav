@@ -45,7 +45,7 @@ A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Mi
 | Minecraft 1.20.1 — **Forge** | `metronav-mc1.20.1-1.7.9-forge-v21.jar` |
 
 > **Client-side only** — place the jar in your client `.minecraft/mods/` folder. Servers do **not** need MetroNav installed.
-> Older releases (`v1.0.0` – `v1.7.9-v20`) are deprecated; please use **`v1.7.9-v21`**.
+> Recommended download: **`v1.7.9-v21`**.
 
 ## Installation
 
