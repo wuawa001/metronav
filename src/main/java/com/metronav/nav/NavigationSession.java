@@ -10,16 +10,9 @@ public class NavigationSession {
     private static final NavigationSession INSTANCE = new NavigationSession();
     private int debugTick = 0;
 
-    /** 同时写文件 + 聊天栏：用户找不到文件时，游戏里也能直接看到。 */
-    static void toast(String msg) {
+    /** 仅写入日志文件 logs/metronav-debug.log，不再向玩家聊天框刷屏输出诊断数据。 */
+    public static void toast(String msg) {
         debugLog(msg);
-        try {
-            Minecraft mc = Minecraft.getInstance();
-            if (mc != null && mc.player != null) {
-                mc.player.displayClientMessage(net.minecraft.network.chat.Component.literal("[导航] " + msg), false);
-            }
-        } catch (Throwable ignored) {
-        }
     }
 
     /** 把诊断信息写到游戏目录 logs/metronav-debug.log */
@@ -86,6 +79,10 @@ public class NavigationSession {
 
         public boolean isMetro() {
             return kind == RoutePlanner.METRO;
+        }
+
+        public boolean isDrive() {
+            return kind == RoutePlanner.DRIVE;
         }
 
     }
@@ -183,6 +180,13 @@ public class NavigationSession {
     private int replans = 0;
     private int lastReplanTick = -100000;
     private double lastReplanX, lastReplanZ;
+    /** 步行实时避障续算状态：不刷屏、不重置整条路线，只原地刷新当前步行段。 */
+    private int lastWalkReplanTick = -100000;
+    private double lastWalkReplanX = Double.NaN, lastWalkReplanZ = Double.NaN;
+    private int blockedTicks = 0;
+    private int elevMismatchTicks = 0;
+    private int lastWalkLegChecked = -1;
+    private static final int WALK_REPLAN_COOLDOWN_TICKS = 60;
     public double totalDistance;
     public double estSeconds;
 
@@ -265,6 +269,11 @@ public class NavigationSession {
                     } else {
                         action = "经过 " + station;
                     }
+                } else if (leg.isDrive()) {
+                    title = destNamed ? destinationName : "车道导航";
+                    lineName = "车道";
+                    lineColor = RoutePlanner.DRIVE_COLOR;
+                    action = destNamed ? "驾车前往 " + destinationName : "沿推荐车道行驶";
                 } else {
                     title = leg.name;
                     lineName = "步行";
@@ -295,7 +304,9 @@ public class NavigationSession {
 
                 double radius = radiusOverride > 0 ? radiusOverride : (leg.isMetro()
                         ? MetroNavConfig.get().arrivalRadius
-                        : MetroNavConfig.get().walkArrivalRadius);
+                        : (leg.isDrive()
+                            ? MetroNavConfig.get().driveArrivalRadius
+                            : MetroNavConfig.get().walkArrivalRadius));
                 waypoints.add(new Waypoint(p[0], p[1], p[2], leg.kind, li, radius, leg.speed,
                         lineColor, lineName, title, action, area, transfer, aminX, aminZ, amaxX, amaxZ));
                 waypointStation.add(leg.isMetro() && i < leg.stationIds.size() ? leg.stationIds.get(i) : 0L);
@@ -305,7 +316,9 @@ public class NavigationSession {
         }
         StringBuilder dump = new StringBuilder("startMixed dest=(")
                 .append(Math.round(destX)).append(",").append(Math.round(destZ))
-                .append(") name=").append(destinationName).append(" wps=").append(waypoints.size());
+                .append(") name=").append(destinationName).append(" wps=").append(waypoints.size())
+                .append(" autoRoad=").append(MetroNavConfig.get().autoRoad)
+                .append(" viaRoads=").append(plan.viaRoads);
         for (int i = 0; i < waypoints.size() && i < 40; i++) {
             Waypoint w = waypoints.get(i);
             if (!w.isMetro()) {
@@ -330,15 +343,13 @@ public class NavigationSession {
         generation++;
         offRoute = false;
         offRouteTicks = 0;
-        chain = 0;
-        cum = new double[waypoints.size()];
-        for (int i = 0; i + 1 < waypoints.size(); i++) {
-            chain += waypoints.get(i).distanceTo(waypoints.get(i + 1));
-            cum[i + 1] = chain;
-        }
-        if (waypoints.size() == 1) {
-            cum[0] = 0;
-        }
+        blockedTicks = 0;
+        elevMismatchTicks = 0;
+        lastWalkLegChecked = -1;
+        lastWalkReplanTick = -100000;
+        lastWalkReplanX = Double.NaN;
+        lastWalkReplanZ = Double.NaN;
+        recomputeChain();
         totalDistance = plan.totalDistance;
         estSeconds = plan.estSeconds;
     }
@@ -436,6 +447,24 @@ public class NavigationSession {
         chain = 0;
         offRoute = false;
         offRouteTicks = 0;
+        blockedTicks = 0;
+        elevMismatchTicks = 0;
+        lastWalkLegChecked = -1;
+        lastWalkReplanTick = -100000;
+        lastWalkReplanX = Double.NaN;
+        lastWalkReplanZ = Double.NaN;
+    }
+
+    private void recomputeChain() {
+        chain = 0;
+        cum = new double[waypoints.size()];
+        for (int i = 0; i + 1 < waypoints.size(); i++) {
+            chain += waypoints.get(i).distanceTo(waypoints.get(i + 1));
+            cum[i + 1] = chain;
+        }
+        if (waypoints.size() == 1) {
+            cum[0] = 0;
+        }
     }
 
     public boolean isActive() {
@@ -690,7 +719,7 @@ public class NavigationSession {
         tickCounter++;
         while (nextIndex < waypoints.size()) {
             Waypoint w = waypoints.get(nextIndex);
-            if (isReached(w, px, py, pz) || isPassed(w, nextIndex, px, pz)) {
+            if (isReached(w, px, py, pz) || isPassed(w, nextIndex, px, py, pz)) {
                 nextIndex++;
                 resetStuck();
             } else {
@@ -704,6 +733,7 @@ public class NavigationSession {
         }
         skipIfWalkingAway(px, pz);
         updateOffRoute(px, pz);
+        maybeRefreshWalkAvoidance(client, px, py, pz);
         maybeReplan(client, px, pz);
     }
 
@@ -885,6 +915,185 @@ public class NavigationSession {
     }
 
     /**
+     * 步行段实时避障与区块加载续算：
+     * 1) 刚下地铁进入末段步行时，起点规划阶段该区域尚未加载区块，此处原地重算避障路网；
+     * 2) 远距离步行靠近未加载前沿长直线时，随着新区块加载无缝延伸避障路径；
+     * 3) 玩家与当前步行航点之间突然出现墙体/围栏/水域时，1 秒内自动绕行重算。
+     */
+    private void maybeRefreshWalkAvoidance(Minecraft client, double px, double py, double pz) {
+        if (arrived || client.player == null || client.level == null || nextIndex >= waypoints.size()) {
+            return;
+        }
+        if (!MetroNavConfig.get().autoRoad) {
+            blockedTicks = 0;
+            return;
+        }
+        Waypoint cur = waypoints.get(nextIndex);
+        if (cur.isMetro()) {
+            blockedTicks = 0;
+            lastWalkLegChecked = -1;
+            return;
+        }
+        int legIdx = cur.legIndex;
+        int legEnd = nextIndex;
+        while (legEnd + 1 < waypoints.size()) {
+            Waypoint w = waypoints.get(legEnd + 1);
+            if (w.isMetro() || w.legIndex != legIdx) {
+                break;
+            }
+            legEnd++;
+        }
+        Waypoint endWp = waypoints.get(legEnd);
+        if (endWp.distanceTo(px, pz) <= Math.max(4.0, endWp.radius)) {
+            blockedTicks = 0;
+            return;
+        }
+
+        boolean trigger = false;
+        boolean cooledDown = (tickCounter - lastWalkReplanTick) >= WALK_REPLAN_COOLDOWN_TICKS;
+
+        // 1) 刚进入一个新的步行段（例如刚下地铁），如果该段存在未避障长跳段或前方被挡，立即避障重算
+        if (legIdx != lastWalkLegChecked) {
+            lastWalkLegChecked = legIdx;
+            if (hasLongJumpInLeg(nextIndex, legEnd, 14.0)
+                    || RoadGraph.isPathBlocked(client.level, px, py, pz, cur.x, cur.y, cur.z)) {
+                trigger = true;
+            }
+        }
+
+        // 2) 远距离接近未加载前沿（长直线跳段）：仅在距前沿 <=75 格且移动 >=40 格时续算，避免每 2 秒反复重算导致晕头转向
+        if (!trigger && cooledDown && tickCounter % 20 == 0) {
+            double frontierDist = distToLongJump(nextIndex, legEnd, 22.0, px, pz);
+            if (frontierDist <= 75.0) {
+                double movedSince = Double.isNaN(lastWalkReplanX)
+                        ? Double.MAX_VALUE
+                        : Math.hypot(px - lastWalkReplanX, pz - lastWalkReplanZ);
+                if (movedSince >= 40.0) {
+                    trigger = true;
+                }
+            }
+        }
+
+        // 3) 高架/立交高程层切换检测：玩家开上高架桥（或驶离高架下到地面）与当前航点高差 >=3.5 格时，自动贴合玩家所在层重算
+        if (!trigger && tickCounter % 10 == 0) {
+            if (Math.abs(py - cur.y) >= 3.5) {
+                elevMismatchTicks++;
+            } else {
+                elevMismatchTicks = 0;
+            }
+            if (elevMismatchTicks >= 2 && cooledDown) {
+                trigger = true;
+            }
+        }
+
+        // 4) 实时撞墙检测：每 10 tick 检查玩家到当前航点是否被墙/围栏/水挡住
+        if (!trigger && tickCounter % 10 == 0) {
+            double distToCur = cur.distanceTo(px, pz);
+            if (distToCur > 3.0 && RoadGraph.isPathBlocked(client.level, px, py, pz, cur.x, cur.y, cur.z)) {
+                blockedTicks++;
+            } else {
+                blockedTicks = 0;
+            }
+            if (blockedTicks >= 2 && cooledDown) {
+                double movedSince = Double.isNaN(lastWalkReplanX)
+                        ? Double.MAX_VALUE
+                        : Math.hypot(px - lastWalkReplanX, pz - lastWalkReplanZ);
+                if (movedSince >= 5.0 || (tickCounter - lastWalkReplanTick) >= 120) {
+                    trigger = true;
+                }
+            }
+        }
+
+        if (trigger) {
+            double yawRad = Math.toRadians(client.player.getYRot());
+            double hx = -Math.sin(yawRad);
+            double hz = Math.cos(yawRad);
+            replanCurrentWalkLeg(client.level, px, py, pz, legEnd, hx, hz);
+        }
+    }
+
+    private double distToLongJump(int fromIdx, int legEnd, double threshold, double px, double pz) {
+        double accum = waypoints.get(fromIdx).distanceTo(px, pz);
+        for (int i = fromIdx; i < legEnd; i++) {
+            double seg = waypoints.get(i).distanceTo(waypoints.get(i + 1));
+            if (seg > threshold) {
+                return accum;
+            }
+            accum += seg;
+        }
+        return Double.POSITIVE_INFINITY;
+    }
+
+    private boolean hasLongJumpInLeg(int fromIdx, int legEnd, double threshold) {
+        for (int i = fromIdx; i < legEnd; i++) {
+            if (waypoints.get(i).distanceTo(waypoints.get(i + 1)) > threshold) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void replanCurrentWalkLeg(net.minecraft.client.multiplayer.ClientLevel level,
+                                      double px, double py, double pz, int legEnd,
+                                      double headingX, double headingZ) {
+        lastWalkReplanTick = tickCounter;
+        lastWalkReplanX = px;
+        lastWalkReplanZ = pz;
+        blockedTicks = 0;
+        elevMismatchTicks = 0;
+
+        Waypoint cur = waypoints.get(nextIndex);
+        Waypoint endWp = waypoints.get(legEnd);
+        boolean driving = cur.isDrive();
+        List<double[]> pts = driving
+                ? WalkPlanner.drivePath(level, px, py, pz, endWp.x, endWp.y, endWp.z, headingX, headingZ)
+                : WalkPlanner.path(level, px, py, pz, endWp.x, endWp.y, endWp.z);
+        RoadGraph.Result road = WalkPlanner.lastRoad();
+        if (road == null || pts == null || pts.size() < 2) {
+            return;
+        }
+
+        List<Waypoint> replacement = new ArrayList<>(pts.size());
+        List<Long> repStations = new ArrayList<>(pts.size());
+        long endStationId = legEnd < waypointStation.size() ? waypointStation.get(legEnd) : 0L;
+        int repKind = driving ? RoutePlanner.DRIVE : RoutePlanner.WALK;
+        // 跳过首点（玩家当前脚下位置），避免生成零距离停滞点
+        for (int i = 1; i < pts.size(); i++) {
+            double[] p = pts.get(i);
+            boolean isLast = (i == pts.size() - 1);
+            Waypoint tmpl = isLast ? endWp : cur;
+            replacement.add(new Waypoint(
+                    p[0], p[1], p[2],
+                    repKind, cur.legIndex,
+                    tmpl.radius, tmpl.speed,
+                    tmpl.lineColor, tmpl.lineName, tmpl.title, tmpl.action,
+                    tmpl.area, tmpl.transfer,
+                    tmpl.areaMinX, tmpl.areaMinZ, tmpl.areaMaxX, tmpl.areaMaxZ
+            ));
+            repStations.add(isLast ? endStationId : 0L);
+        }
+        if (replacement.isEmpty()) {
+            return;
+        }
+
+        // 原地替换 [nextIndex .. legEnd]
+        for (int i = legEnd; i >= nextIndex; i--) {
+            waypoints.remove(i);
+            if (i < waypointStation.size()) {
+                waypointStation.remove(i);
+            }
+        }
+        waypoints.addAll(nextIndex, replacement);
+        waypointStation.addAll(nextIndex, repStations);
+        recomputeChain();
+        resetStuck();
+        offRoute = false;
+        offRouteTicks = 0;
+        debugLog("walkAvoidance replanned leg=" + cur.legIndex + " pts=" + replacement.size()
+                + " partial=" + road.partial + " visited=" + road.visited);
+    }
+
+    /**
      * 偏离路线后从玩家当前位置重新规划（和 HowToGo 的「已偏离路线，正在重新规划」一个意思）。
      *
      * <p>为什么必须有：步行段是「从出发点到终点的一条直线」，现实里中间有墙、水、山，玩家只能绕着走。绕出走廊后旧路线再也修正不回来，只能靠重规划把人重新接回一条新直线。
@@ -931,10 +1140,11 @@ public class NavigationSession {
         double h2 = dx * dx + dz * dz;
         double r = w.radius;
         double dy = Math.abs(w.y - py);
-        // 水平很近就当作到达（避免站在目标正上方时永远不推进）
-        // 否则要求高度也接近，防止飞行掠过被误判
-        boolean reached = h2 <= (r * 0.6) * (r * 0.6)
-                || (h2 <= r * r && dy <= Math.max(12.0, r * 2.0));
+        // 驾车/步行中间航点限制高度差（防止开在高架桥上时误消耗桥下地面航点）；终点允许水平近距到达
+        boolean isFinal = (nextIndex == waypoints.size() - 1);
+        double maxDy = (w.isMetro() || isFinal) ? Math.max(12.0, r * 2.0) : (w.isDrive() ? 4.0 : 5.0);
+        boolean reached = (h2 <= (r * 0.6) * (r * 0.6) && (isFinal || dy <= maxDy + 1.5))
+                || (h2 <= r * r && dy <= maxDy);
         if (w.area) {
             // 进站即算完成这一段（不必走到站台/轨道的精确坐标）。
             // 注意必须和上面的半径判定「或」起来：走向车站的步行段，第一个航点就是玩家
@@ -953,9 +1163,12 @@ public class NavigationSession {
      * 走上旁边的坡）就会永久卡在同一个航点：HUD 的距离会停在几百米不再下降，
      * 箭头一直指回身后的航点，走到目的地也判不出到达。
      */
-    private boolean isPassed(Waypoint w, int i, double px, double pz) {
+    private boolean isPassed(Waypoint w, int i, double px, double py, double pz) {
         if (i + 1 >= waypoints.size()) {
             return false; // 最后一个点必须真正到达
+        }
+        if (!w.isMetro() && Math.abs(w.y - py) > 4.5) {
+            return false; // 处于高架桥不同高程层时，不误跳过桥下/桥上航点
         }
         Waypoint n = waypoints.get(i + 1);
         double vx = n.x - w.x;
@@ -1037,6 +1250,79 @@ public class NavigationSession {
             }
         }
         return sec;
+    }
+
+    /** 驾车模式下计算实时车道信息（结合前方 65m 内的弯道/终点自动推荐车道）。 */
+    public RoadGraph.LaneInfo currentLaneInfo(net.minecraft.client.multiplayer.ClientLevel level,
+                                              double px, double py, double pz) {
+        if (!active || arrived || level == null || nextIndex >= waypoints.size()) {
+            return null;
+        }
+        Waypoint cur = waypoints.get(nextIndex);
+        if (!cur.isDrive()) {
+            return null;
+        }
+        // 使用前方道路切线方向扫描车道（而非抖动的 player->cur 向量），复杂路口不乱跳车道数
+        double hx = cur.x - px;
+        double hz = cur.z - pz;
+        if (nextIndex + 1 < waypoints.size()) {
+            Waypoint nxt = waypoints.get(nextIndex + 1);
+            if (nxt.legIndex == cur.legIndex) {
+                double sx = nxt.x - cur.x;
+                double sz = nxt.z - cur.z;
+                if (Math.hypot(sx, sz) >= 4.0) {
+                    hx = sx;
+                    hz = sz;
+                }
+            }
+        }
+
+        int turn = RoadGraph.LaneInfo.TURN_STRAIGHT;
+        double turnDist = remainingDistance(px, pz);
+        if (turnDist <= 35.0) {
+            turn = RoadGraph.LaneInfo.TURN_ARRIVE;
+        } else {
+            double accum = cur.distanceTo(px, pz);
+            double prevX = px;
+            double prevZ = pz;
+            double aX = cur.x;
+            double aZ = cur.z;
+            for (int i = nextIndex; i + 1 < waypoints.size() && accum <= 65.0; i++) {
+                Waypoint wpA = waypoints.get(i);
+                Waypoint wpB = waypoints.get(i + 1);
+                if (wpB.legIndex != cur.legIndex) {
+                    break;
+                }
+                double v1x = aX - prevX;
+                double v1z = aZ - prevZ;
+                double v2x = wpB.x - wpA.x;
+                double v2z = wpB.z - wpA.z;
+                if (Math.hypot(v1x, v1z) > 1.5 && Math.hypot(v2x, v2z) > 1.5) {
+                    double a1 = Math.atan2(-v1x, v1z);
+                    double a2 = Math.atan2(-v2x, v2z);
+                    double deg = Math.toDegrees(Math.atan2(Math.sin(a2 - a1), Math.cos(a2 - a1)));
+                    if (Math.abs(deg) > 135.0) {
+                        turn = RoadGraph.LaneInfo.TURN_UTURN;
+                        turnDist = accum;
+                        break;
+                    } else if (deg > 30.0) {
+                        turn = RoadGraph.LaneInfo.TURN_RIGHT;
+                        turnDist = accum;
+                        break;
+                    } else if (deg < -30.0) {
+                        turn = RoadGraph.LaneInfo.TURN_LEFT;
+                        turnDist = accum;
+                        break;
+                    }
+                }
+                prevX = wpA.x;
+                prevZ = wpA.z;
+                aX = wpB.x;
+                aZ = wpB.z;
+                accum += wpA.distanceTo(wpB);
+            }
+        }
+        return RoadGraph.analyzeLanes(level, px, py, pz, hx, hz, turn, turnDist);
     }
 
     private double speedOf(Waypoint w) {

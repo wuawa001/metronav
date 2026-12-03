@@ -127,6 +127,7 @@ public class MapCache {
             }
             this.cache.clear();
             this.pending.clear();
+            Map3DBuildings.clear();
         }
     }
 
@@ -139,6 +140,7 @@ public class MapCache {
             return;
         }
         this.lastBgTickMs = now;
+        Map3DBuildings.backgroundTick(client);
         checkWorldChange(client);
         if (this.xaero == null && now - this.lastDetectTryMs >= 2000L) {
             this.lastDetectTryMs = now;

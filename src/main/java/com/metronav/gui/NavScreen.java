@@ -205,6 +205,7 @@ public class NavScreen extends Screen {
     // Button geometry helpers
     private int[] rectMapBtn() { return new int[]{rightColX() + rightColW() - 68, 9, 68, 22}; }
     private int[] rectThemeBtn() { return new int[]{rightColX() + rightColW() - 122, 9, 50, 22}; }
+    private int[] rectModeBtn() { return new int[]{rightColX() + rightColW() - 186, 9, 60, 22}; }
     private int[] rectPrevBtn() { return new int[]{leftColX() + 8, contentBottom() - 23, 46, 17}; }
     private int[] rectNextBtn() { return new int[]{leftColX() + leftColW() - 54, contentBottom() - 23, 46, 17}; }
     private int[] rectStartBtn() {
@@ -224,9 +225,10 @@ public class NavScreen extends Screen {
     }
     private int[] rectToggleBtn(int idx) {
         int botY = this.height - 26;
-        int tw = 74;
+        int tw = Math.min(62, Math.max(48, (totalW() - 112) / 4));
+        int gap = 4;
         int rightEdge = rightColX() + rightColW();
-        int x0 = rightEdge - tw * 3 - 8 + idx * (tw + 4);
+        int x0 = rightEdge - (tw * 4 + gap * 3) + idx * (tw + gap);
         return new int[]{x0, botY, tw, 18};
     }
 
@@ -249,16 +251,23 @@ public class NavScreen extends Screen {
         int panelH = bot - top;
 
         // 1. Top Floating App Header Bar
-        int headerW = (rightColX() + rightColW() - 128) - lx;
-        NavTheme.drawGlassPanel(ctx, lx, 9, Math.max(160, headerW), 22, NavTheme.borderSubtle(), 0);
+        int headerW = (rightColX() + rightColW() - 192) - lx;
+        NavTheme.drawGlassPanel(ctx, lx, 9, Math.max(120, headerW), 22, NavTheme.borderSubtle(), 0);
         NavTheme.drawPillBadge(ctx, this.font, "MetroNav", lx + 5, 14, NavTheme.SIGN_BLUE);
-        NavTheme.drawText(ctx, this.font, "地铁与步行出行规划", lx + 62, 16, NavTheme.textPrimary());
+        NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font,
+                MetroNavConfig.get().driveMode ? "车道级驾车导航" : "地铁与步行出行规划", Math.max(40, headerW - 66)),
+                lx + 62, 16, NavTheme.textPrimary());
         int stW = this.font.width(this.statusText);
-        if (lx + 162 + stW < lx + headerW - 6) {
+        if (lx + 158 + stW < lx + headerW - 6) {
             NavTheme.drawText(ctx, this.font, this.statusText, lx + headerW - 8 - stW, 16, NavTheme.textSecondary());
         }
 
-        // Theme toggle button & Return to Map button
+        // Drive/Transit mode button, Theme toggle button & Return to Map button
+        int[] rMode = rectModeBtn();
+        boolean driveMode = MetroNavConfig.get().driveMode;
+        NavTheme.drawGlassButton(ctx, this.font, rMode[0], rMode[1], rMode[2], rMode[3],
+                driveMode ? "车道模式" : "地铁步行", hit(rMode, mouseX, mouseY), driveMode, NavTheme.SIGN_GREEN);
+
         int[] rTheme = rectThemeBtn();
         boolean hovTheme = hit(rTheme, mouseX, mouseY);
         NavTheme.drawGlassButton(ctx, this.font, rTheme[0], rTheme[1], rTheme[2], rTheme[3],
@@ -396,12 +405,15 @@ public class NavScreen extends Screen {
         int[] rt0 = rectToggleBtn(0);
         int[] rt1 = rectToggleBtn(1);
         int[] rt2 = rectToggleBtn(2);
+        int[] rt3 = rectToggleBtn(3);
         NavTheme.drawGlassButton(ctx, this.font, rt0[0], rt0[1], rt0[2], rt0[3],
-                "HUD: " + onOff(cfg.hudEnabled), hit(rt0, mouseX, mouseY), cfg.hudEnabled, NavTheme.SIGN_BLUE);
+                "避障: " + onOff(cfg.autoRoad), hit(rt0, mouseX, mouseY), cfg.autoRoad, NavTheme.SIGN_GREEN);
         NavTheme.drawGlassButton(ctx, this.font, rt1[0], rt1[1], rt1[2], rt1[3],
-                "路径线: " + onOff(cfg.pathLineEnabled), hit(rt1, mouseX, mouseY), cfg.pathLineEnabled, NavTheme.SIGN_BLUE);
+                "HUD: " + onOff(cfg.hudEnabled), hit(rt1, mouseX, mouseY), cfg.hudEnabled, NavTheme.SIGN_BLUE);
         NavTheme.drawGlassButton(ctx, this.font, rt2[0], rt2[1], rt2[2], rt2[3],
-                "光柱: " + onOff(cfg.beaconEnabled), hit(rt2, mouseX, mouseY), cfg.beaconEnabled, NavTheme.SIGN_BLUE);
+                "路径线: " + onOff(cfg.pathLineEnabled), hit(rt2, mouseX, mouseY), cfg.pathLineEnabled, NavTheme.SIGN_BLUE);
+        NavTheme.drawGlassButton(ctx, this.font, rt3[0], rt3[1], rt3[2], rt3[3],
+                "光柱: " + onOff(cfg.beaconEnabled), hit(rt3, mouseX, mouseY), cfg.beaconEnabled, NavTheme.SIGN_BLUE);
     }
 
     private void renderPlan(GuiGraphics ctx, int x, int y) {
@@ -441,6 +453,12 @@ public class NavScreen extends Screen {
                 String routeStr = s0 + " -> " + s1 + " · " + stops + "站 · " + Math.round(leg.distance) + "m";
                 NavTheme.drawText(ctx, this.font,
                         NavTheme.truncate(this.font, routeStr, rw - pw - 16),
+                        x + 16 + pw, curY + 2, NavTheme.textPrimary());
+            } else if (leg.isDrive()) {
+                int pw = NavTheme.drawPillBadge(ctx, this.font, "车道", x + 12, curY, 0x10B981);
+                String driveStr = leg.name + " · " + Math.round(leg.distance) + "m";
+                NavTheme.drawText(ctx, this.font,
+                        NavTheme.truncate(this.font, driveStr, rw - pw - 16),
                         x + 16 + pw, curY + 2, NavTheme.textPrimary());
             } else {
                 int pw = NavTheme.drawPillBadge(ctx, this.font, "步行", x + 12, curY, 0x0284C7);
@@ -577,6 +595,15 @@ public class NavScreen extends Screen {
             NavTheme.toggleTheme();
             return true;
         }
+        if (hit(rectModeBtn(), mouseX, mouseY)) {
+            MetroNavConfig cfg = MetroNavConfig.get();
+            cfg.driveMode = !cfg.driveMode;
+            MetroNavConfig.save();
+            if (this.selected != null) {
+                selectStation(this.selected);
+            }
+            return true;
+        }
 
         // Station rows
         int ly = listStartY();
@@ -623,16 +650,24 @@ public class NavScreen extends Screen {
         // Bottom toggles
         MetroNavConfig cfg = MetroNavConfig.get();
         if (hit(rectToggleBtn(0), mouseX, mouseY)) {
+            cfg.autoRoad = !cfg.autoRoad;
+            MetroNavConfig.save();
+            if (this.selected != null) {
+                selectStation(this.selected);
+            }
+            return true;
+        }
+        if (hit(rectToggleBtn(1), mouseX, mouseY)) {
             cfg.hudEnabled = !cfg.hudEnabled;
             MetroNavConfig.save();
             return true;
         }
-        if (hit(rectToggleBtn(1), mouseX, mouseY)) {
+        if (hit(rectToggleBtn(2), mouseX, mouseY)) {
             cfg.pathLineEnabled = !cfg.pathLineEnabled;
             MetroNavConfig.save();
             return true;
         }
-        if (hit(rectToggleBtn(2), mouseX, mouseY)) {
+        if (hit(rectToggleBtn(3), mouseX, mouseY)) {
             cfg.beaconEnabled = !cfg.beaconEnabled;
             MetroNavConfig.save();
             return true;

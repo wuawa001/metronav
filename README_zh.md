@@ -3,7 +3,7 @@
 <p align="center"><img src="logo.png" width="180" alt="MetroNav"></p>
 
 <p align="center">
-  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v21"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=最新版&color=00E5FF" alt="Latest release"></a>
+  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v25"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=最新版&color=00E5FF" alt="Latest release"></a>
   <a href="https://github.com/wuawa001/metronav/releases"><img src="https://img.shields.io/github/downloads/wuawa001/metronav/total?label=下载量&color=00E5FF" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/wuawa001/metronav?color=00E5FF" alt="License"></a>
   <img src="https://img.shields.io/badge/Minecraft-1.20.1%20%7C%201.20.4-62B47A" alt="Minecraft">
@@ -14,6 +14,7 @@
 在地图上搜索站点或点一个点，自动规划 **地铁 + 步行** 混合路线，并在屏幕 HUD 与 3D 世界内给出精准指引。
 
 - **现代玻璃拟态 UI 与双主题**：高德 / Apple Maps 风格全屏交互地图与半透明毛玻璃卡片，支持**深邃夜间 / 晴朗浅色**一键实时切换；
+- **步行智能避障与车道级驾车导航**：基于真实方块碰撞箱的步行避障寻路（自动绕墙、围栏、水域与危险方块），并支持「车道 / 步行」模式切换、高架桥/立交高程层锁定与 HUD 车道变道指引；
 - **地图内直接搜站 & 线路筛选**：左上角悬浮搜索框支持站名/线路名实时联想与飞镜定位；可折叠线路图例面板支持点击高亮单条或多条地铁线路；
 - **升级导航 HUD**：大尺寸光泽转向/列车方牌、彩色胶囊换乘链徽章、独立「下一站 / 转向 / 换乘」悬浮提示条、进度条与预计到达时间；
 - **点选即导航**：像真实导航 App 一样点一下即刻出发，并支持「分段标点」连续规划多段行程；
@@ -22,6 +23,8 @@
 - **联机与多世界支持**：纯客户端模组（服务器无需安装），自动识别 Xaero 当前服务器与多世界子目录（BungeeCord / Velocity / Multiverse），首次进新服也能秒出实时底图；
 - **MTR 可选依赖**：没装 MTR 也能正常使用地图与纯步行导航。
 
+> 注意：**3D 地图功能暂时无法使用**，请暂时保持 2D 地图模式使用。
+>
 > English: [README.md](README.md)
 
 ---
@@ -36,17 +39,17 @@
 | 可选模组 | MTR 4.0.5（地铁导航）、Xaero's World Map（地图底图） |
 | Java | 17 及以上 |
 
-### 按版本与加载器选择 JAR（[前往最新推荐版 v1.7.9-v21](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v21)）
+### 按版本与加载器选择 JAR（[前往最新推荐版 v1.7.9-v25](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v25)）
 
 | 游戏版本与加载器 | 对应文件 |
 | --- | --- |
-| Minecraft 1.20.4 — **Fabric** | `metronav-mc1.20.4-1.7.9-guide-v21.jar` |
-| Minecraft 1.20.4 — **Forge** | `metronav-mc1.20.4-1.7.9-forge-v21.jar` |
-| Minecraft 1.20.1 — **Fabric** | `metronav-mc1.20.1-1.7.9-fabric-v21.jar` |
-| Minecraft 1.20.1 — **Forge** | `metronav-mc1.20.1-1.7.9-forge-v21.jar` |
+| Minecraft 1.20.4 — **Fabric** | `metronav-mc1.20.4-1.7.9-guide-v25.jar` |
+| Minecraft 1.20.4 — **Forge** | `metronav-mc1.20.4-1.7.9-forge-v25.jar` |
+| Minecraft 1.20.1 — **Fabric** | `metronav-mc1.20.1-1.7.9-fabric-v25.jar` |
+| Minecraft 1.20.1 — **Forge** | `metronav-mc1.20.1-1.7.9-forge-v25.jar` |
 
 > 本模组为**纯客户端模组**，放入你自己的 `mods` 文件夹即可，**服务器无需安装**。
-> 建议直接下载最新版本 **`v1.7.9-v21`**。
+> 建议直接下载最新版本 **`v1.7.9-v25`**（注：3D 地图暂时无法使用）。
 
 ## 二、安装
 

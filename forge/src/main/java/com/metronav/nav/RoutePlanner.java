@@ -17,7 +17,9 @@ public final class RoutePlanner {
 
     public static final int WALK = 0;
     public static final int METRO = 1;
+    public static final int DRIVE = 2;
     public static final int WALK_COLOR = 0x00E5FF;
+    public static final int DRIVE_COLOR = 0x10B981;
 
     public static final class Leg {
         public int kind;
@@ -35,6 +37,10 @@ public final class RoutePlanner {
 
         public boolean isMetro() {
             return kind == METRO;
+        }
+
+        public boolean isDrive() {
+            return kind == DRIVE;
         }
 
     }
@@ -364,6 +370,31 @@ public final class RoutePlanner {
         if (destStation != null) {
             plan.destinationName = destStation.name;
             plan.destStationId = destStation.id;
+        }
+
+        // 车道级驾车导航模式：全程沿可行驶道路规划，不切地铁换乘
+        if (cfg.driveMode) {
+            List<double[]> drivePts = WalkPlanner.drivePath(level, px, py, pz, dx, dy, dz);
+            RoadGraph.Result driveRoad = WalkPlanner.lastRoad();
+            plan.viaRoads = driveRoad != null;
+            double driveDist = WalkPlanner.pathLength(drivePts);
+            plan.roadExtraMeters = walkDist0(driveDist, px, pz, dx, dz, driveRoad);
+            double driveSpeed = Math.max(4.0, cfg.driveSpeedMps);
+            double driveSec = driveDist / driveSpeed;
+            Leg dl = new Leg();
+            dl.kind = DRIVE;
+            dl.name = "车道导航";
+            dl.color = DRIVE_COLOR;
+            dl.speed = driveSpeed;
+            dl.points.addAll(drivePts);
+            dl.distance = driveDist;
+            plan.legs.add(dl);
+            plan.estSeconds = driveSec;
+            plan.totalDistance = driveDist;
+            plan.decisionNote = plan.viaRoads
+                    ? (driveRoad.vehicle ? "车道级宽路规划 " : "道路避障规划 ") + NavText.distance(driveDist)
+                    : "目标超出已加载道路，接近后自动续算车道";
+            return plan;
         }
 
         List<double[]> walkPts = WalkPlanner.path(level, px, py, pz, dx, dy, dz);

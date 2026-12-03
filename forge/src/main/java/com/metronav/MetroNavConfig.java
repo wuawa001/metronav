@@ -29,11 +29,21 @@ public class MetroNavConfig {
     /** 连续多少 tick 都偏出走廊才提示，避免正常绕路时闪警告。 */
     public int offRouteWarnTicks = 40;
 
-    /** 自动识别步行路网：读世界方块撒点建图 + A*，不再走「两点一线」。
+    /** 自动识别步行路网与实时避障：读世界方块碰撞箱 + A*，自动绕开建筑墙体、围栏和水域。
      *  关掉就退回旧的直线步行（用来对照/救急）。 */
-    public boolean autoRoad = false;
-    /** 撒点格距（格）。越小越贴墙、越慢：3 适合城镇，2 适合室内/窄巷。 */
-    public int roadSpacing = 3;
+    public boolean autoRoad = true;
+    /** 撒点格距（格）。近距离自动使用 1 格精确避障，远距离使用 2 格并校验全部中间格。 */
+    public int roadSpacing = 2;
+    /** 车道级驾车导航模式：false = 地铁+步行（默认），true = 驾车车道导航。 */
+    public boolean driveMode = false;
+    /** 驾车平均估算车速（m/s，约 43 km/h）。 */
+    public double driveSpeedMps = 12.0;
+    /** 驾车模式航点到达半径（格）。 */
+    public double driveArrivalRadius = 6.0;
+    /** 交互地图 3D 建筑立体渲染开关（默认开启）。 */
+    public boolean map3dBuildings = true;
+    /** 配置迁移版本号：字段保持默认 0，确保 Gson 反序列化旧版 metronav.json 时能识别并自动迁移。 */
+    public int configVersion = 0;
     /** 两个站区相距这么近（水平格）就当可以步行换乘。
      *  很多服的换乘站是两块相邻但不相连的 station area（上下行分站、地上海下分站），
      *  数据里它们没有边，规划器就会当成「到不了」，退化成全程步行。 */
@@ -51,6 +61,10 @@ public class MetroNavConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static MetroNavConfig INSTANCE = new MetroNavConfig();
 
+    static {
+        INSTANCE.configVersion = 2;
+    }
+
     private MetroNavConfig() {}
 
     public static MetroNavConfig get() {
@@ -63,7 +77,19 @@ public class MetroNavConfig {
             if (Files.exists(path)) {
                 MetroNavConfig loaded = GSON.fromJson(Files.readString(path, StandardCharsets.UTF_8), MetroNavConfig.class);
                 if (loaded != null) {
+                    boolean migrated = false;
+                    if (loaded.configVersion < 2) {
+                        loaded.autoRoad = true;
+                        if (loaded.roadSpacing > 2 || loaded.roadSpacing < 1) {
+                            loaded.roadSpacing = 2;
+                        }
+                        loaded.configVersion = 2;
+                        migrated = true;
+                    }
                     INSTANCE = loaded;
+                    if (migrated) {
+                        save();
+                    }
                 }
             }
         } catch (Exception ignored) {

@@ -2,6 +2,7 @@ package com.metronav.gui;
 
 import com.metronav.MetroNavConfig;
 import com.metronav.MtrBridge;
+import com.metronav.map.Map3DBuildings;
 import com.metronav.map.MapCache;
 import com.metronav.map.XaeroLiveBridge;
 import com.metronav.map.XaeroMapSource;
@@ -52,6 +53,8 @@ public class MapScreen extends Screen {
     private double targetCX;
     private double targetCZ;
     private double targetZoom = 0.25;
+    /** 3D 地图倾斜过渡系数：0.0=纯平面 2D，1.0=52° 倾斜真 3D 城市视图。 */
+    private double mapTilt = MetroNavConfig.get().map3dBuildings ? 1.0 : 0.0;
     private double velX = 0.0;
     private double velZ = 0.0;
     private long lastFrameNano = 0L;
@@ -237,6 +240,7 @@ public class MapScreen extends Screen {
     private int btnOverviewY() { return btnThemeY() - 25; }
     private int btnLocateY() { return btnOverviewY() - 25; }
     private int zoomGroupY() { return btnLocateY() - 52; } // 47px tall + 5px gap
+    private int btn3dY() { return zoomGroupY() - 27; }
 
     private double computeMinZoom() {
         if (this.mapCache.getXaero() != null) {
@@ -613,6 +617,21 @@ public class MapScreen extends Screen {
         } else {
             this.zoom += (this.targetZoom - this.zoom) * zoomAlpha;
         }
+        double targetTilt = MetroNavConfig.get().map3dBuildings ? 1.0 : 0.0;
+        if (Math.abs(targetTilt - this.mapTilt) < 1.0e-4) {
+            this.mapTilt = targetTilt;
+        } else {
+            this.mapTilt += (targetTilt - this.mapTilt) * (1.0 - Math.exp(-10.0 * dt));
+        }
+    }
+
+    private double tiltScaleY() {
+        // 保持 1:1 真实地图比例，不纵向压扁底图；立体感由真 3D 视差建筑拉伸呈现
+        return 1.0;
+    }
+
+    private double zoomZ() {
+        return this.zoom * tiltScaleY();
     }
 
     private int mapCX() {
@@ -628,7 +647,7 @@ public class MapScreen extends Screen {
     }
 
     private int sy(double wz) {
-        return (int) Math.round(mapCY() + (wz - this.viewCZ) * this.zoom);
+        return (int) Math.round(mapCY() + (wz - this.viewCZ) * zoomZ());
     }
 
     // -------------------------------------------------------------------------
@@ -651,6 +670,7 @@ public class MapScreen extends Screen {
 
         ctx.enableScissor(0, TOP, this.width, this.height);
         try {
+            double zZ = zoomZ();
             if (this.mapCache.hasRegionTiles()) {
                 Matrix4f mat = ctx.pose().last().pose();
                 Tesselator tess = Tesselator.getInstance();
@@ -663,25 +683,27 @@ public class MapScreen extends Screen {
                     int rx0 = tile.rx * 512;
                     int rz0 = tile.rz * 512;
                     double ox = cx + (rx0 - this.viewCX) * this.zoom;
-                    double oz = cy + (rz0 - this.viewCZ) * this.zoom;
+                    double oz = cy + (rz0 - this.viewCZ) * zZ;
                     double oxEnd = cx + (rx0 + 512.0 - this.viewCX) * this.zoom;
-                    double ozEnd = cy + (rz0 + 512.0 - this.viewCZ) * this.zoom;
+                    double ozEnd = cy + (rz0 + 512.0 - this.viewCZ) * zZ;
                     drawFloatTextureQuad(mat, buf, tile.loc, ox, oz, oxEnd, ozEnd);
                 }
                 RenderSystem.disableBlend();
-                XaeroLiveBridge.drawLiveRegions(ctx, this.viewCX, this.viewCZ, this.zoom, cx, cy, this.width, this.height, TOP);
+                XaeroLiveBridge.drawLiveRegions(ctx, this.viewCX, this.viewCZ, this.zoom, zZ, cx, cy, this.width, this.height, TOP);
+                Map3DBuildings.render(ctx, this.viewCX, this.viewCZ, this.zoom, zZ, this.mapTilt, cx, cy, this.width, this.height, TOP);
                 drawAllNetworkRoutes(ctx);
             } else if (XaeroLiveBridge.isLiveUsable()) {
-                XaeroLiveBridge.drawLiveRegions(ctx, this.viewCX, this.viewCZ, this.zoom, cx, cy, this.width, this.height, TOP);
+                XaeroLiveBridge.drawLiveRegions(ctx, this.viewCX, this.viewCZ, this.zoom, zZ, cx, cy, this.width, this.height, TOP);
+                Map3DBuildings.render(ctx, this.viewCX, this.viewCZ, this.zoom, zZ, this.mapTilt, cx, cy, this.width, this.height, TOP);
                 drawAllNetworkRoutes(ctx);
             } else if (this.mapCache.ready()) {
                 int rx0 = this.mapCache.regionX0();
                 int rz0 = this.mapCache.regionZ0();
                 int ts = this.mapCache.texSize();
                 double ox = cx + (rx0 - this.viewCX) * this.zoom;
-                double oz = cy + (rz0 - this.viewCZ) * this.zoom;
+                double oz = cy + (rz0 - this.viewCZ) * zZ;
                 double oxEnd = cx + (rx0 + (double) ts - this.viewCX) * this.zoom;
-                double ozEnd = cy + (rz0 + (double) ts - this.viewCZ) * this.zoom;
+                double ozEnd = cy + (rz0 + (double) ts - this.viewCZ) * zZ;
                 Matrix4f mat = ctx.pose().last().pose();
                 Tesselator tess = Tesselator.getInstance();
                 BufferBuilder buf = tess.getBuilder();
@@ -692,6 +714,7 @@ public class MapScreen extends Screen {
                 drawFloatTextureQuad(mat, buf, MapCache.BASE_LOC, ox, oz, oxEnd, ozEnd);
                 drawFloatTextureQuad(mat, buf, MapCache.OVERLAY_LOC, ox, oz, oxEnd, ozEnd);
                 RenderSystem.disableBlend();
+                Map3DBuildings.render(ctx, this.viewCX, this.viewCZ, this.zoom, zZ, this.mapTilt, cx, cy, this.width, this.height, TOP);
                 drawAllNetworkRoutes(ctx);
             } else {
                 drawMapGrid(ctx);
@@ -808,19 +831,21 @@ public class MapScreen extends Screen {
         int x = toolbarStartX();
         int y = searchBarY();
         int h = searchBarH();
-        int w0 = 48; // 车站
+        int w0 = 44; // 车站
         int filterCount = this.filteredLineKeys.size();
-        int w1 = filterCount > 0 ? 60 : 48; // 线路
-        int w2 = 48; // 分段
-        int w3 = 24; // 刷新
+        int w1 = filterCount > 0 ? 58 : 44; // 线路
+        int w2 = 44; // 分段
+        int w3 = 48; // 车道/步行
+        int w4 = 24; // 刷新
         if (index == 0) return new int[]{x, y, w0, h};
         if (index == 1) return new int[]{x + w0 + 4, y, w1, h};
         if (index == 2) return new int[]{x + w0 + 4 + w1 + 4, y, w2, h};
-        return new int[]{x + w0 + 4 + w1 + 4 + w2 + 4, y, w3, h};
+        if (index == 3) return new int[]{x + w0 + 4 + w1 + 4 + w2 + 4, y, w3, h};
+        return new int[]{x + w0 + 4 + w1 + 4 + w2 + 4 + w3 + 4, y, w4, h};
     }
 
     private int toolbarEndX() {
-        int[] r = toolbarPillBounds(3);
+        int[] r = toolbarPillBounds(4);
         return r[0] + r[2];
     }
 
@@ -897,12 +922,21 @@ public class MapScreen extends Screen {
             }
         }
 
-        // Pill 3: Refresh Icon Button
+        // Pill 3: Drive Lane Mode Toggle (车道 / 步行)
         int[] r3 = toolbarPillBounds(3);
         if (r3[0] + r3[2] <= maxPillRight) {
             boolean hov = hitRect(r3, mouseX, mouseY);
-            NavTheme.drawGlassButton(ctx, this.font, r3[0], r3[1], r3[2], r3[3], "", hov, false, 0);
-            NavTheme.drawIconRefresh(ctx, r3[0] + 12, r3[1] + 12, hov ? NavTheme.textAccent() : NavTheme.textPrimary());
+            boolean drive = MetroNavConfig.get().driveMode;
+            NavTheme.drawGlassButton(ctx, this.font, r3[0], r3[1], r3[2], r3[3],
+                    drive ? "车道" : "步行", hov, drive, NavTheme.SIGN_GREEN);
+        }
+
+        // Pill 4: Refresh Icon Button
+        int[] r4 = toolbarPillBounds(4);
+        if (r4[0] + r4[2] <= maxPillRight) {
+            boolean hov = hitRect(r4, mouseX, mouseY);
+            NavTheme.drawGlassButton(ctx, this.font, r4[0], r4[1], r4[2], r4[3], "", hov, false, 0);
+            NavTheme.drawIconRefresh(ctx, r4[0] + 12, r4[1] + 12, hov ? NavTheme.textAccent() : NavTheme.textPrimary());
         }
     }
 
@@ -1077,6 +1111,16 @@ public class MapScreen extends Screen {
         String tooltip = null;
         int tipY = 0;
 
+        // 0. 3D Buildings Toggle Button (above Zoom capsule)
+        int b3y = btn3dY();
+        boolean hov3d = mouseX >= bx && mouseX < bx + bw && mouseY >= b3y && mouseY < b3y + 22;
+        boolean on3d = MetroNavConfig.get().map3dBuildings;
+        NavTheme.drawGlassButton(ctx, this.font, bx, b3y, bw, 22, "3D", hov3d, on3d, NavTheme.SIGN_BLUE);
+        if (hov3d) {
+            tooltip = on3d ? "3D 建筑: 开（放大可见）" : "3D 建筑: 关（点击开启）";
+            tipY = b3y + 3;
+        }
+
         // 1. Unified Zoom [+ / -] Glass Capsule
         int zy = zoomGroupY();
         NavTheme.drawGlassPanel(ctx, bx, zy, bw, 47, NavTheme.borderSubtle(), 0);
@@ -1241,8 +1285,8 @@ public class MapScreen extends Screen {
                 ctx.fill(x, TOP, x + 1, this.height, gc);
             }
         }
-        int startZ = ((int) Math.floor((this.viewCZ - this.height / this.zoom) / stepWorld)) * stepWorld;
-        int endZ = ((int) Math.ceil((this.viewCZ + this.height / this.zoom) / stepWorld)) * stepWorld;
+        int startZ = ((int) Math.floor((this.viewCZ - this.height / zoomZ()) / stepWorld)) * stepWorld;
+        int endZ = ((int) Math.ceil((this.viewCZ + this.height / zoomZ()) / stepWorld)) * stepWorld;
         for (int wz = startZ; wz <= endZ; wz += stepWorld) {
             int y = sy(wz);
             if (y >= TOP && y < this.height) {
@@ -1260,7 +1304,7 @@ public class MapScreen extends Screen {
         if (plan == null || plan.legs == null) return;
         int halo = NavTheme.isLight() ? 0xDDFFFFFF : 0xCC0F172A;
         for (RoutePlanner.Leg leg : plan.legs) {
-            int width = leg.isMetro() ? 6 : 4;
+            int width = (leg.isMetro() || leg.isDrive()) ? 6 : 4;
             for (int i = 0; i + 1 < leg.points.size(); i++) {
                 double[] a = leg.points.get(i);
                 double[] b = leg.points.get(i + 1);
@@ -1268,12 +1312,12 @@ public class MapScreen extends Screen {
             }
         }
         for (RoutePlanner.Leg leg : plan.legs) {
-            int color = leg.isMetro() ? (0xFF000000 | leg.color) : NavTheme.ACCENT_CYAN;
-            int width = leg.isMetro() ? 3 : 2;
+            int color = leg.isMetro() ? (0xFF000000 | leg.color) : (leg.isDrive() ? 0xFF10B981 : NavTheme.ACCENT_CYAN);
+            int width = (leg.isMetro() || leg.isDrive()) ? 3 : 2;
             for (int i = 0; i + 1 < leg.points.size(); i++) {
                 double[] a = leg.points.get(i);
                 double[] b = leg.points.get(i + 1);
-                if (leg.isMetro()) {
+                if (leg.isMetro() || leg.isDrive()) {
                     drawWorldLine(ctx, a[0], a[2], b[0], b[2], color, width);
                 } else {
                     drawDashedLine(ctx, a[0], a[2], b[0], b[2], color);
@@ -1300,9 +1344,9 @@ public class MapScreen extends Screen {
         if (client != null && client.player != null && target != null) {
             double px = client.player.getX();
             double pz = client.player.getZ();
-            int c = target.isMetro() ? NavTheme.opaque(target.lineColor) : NavTheme.ACCENT_CYAN;
-            drawWorldLine(ctx, px, pz, target.x, target.z, halo, 4);
-            drawWorldLine(ctx, px, pz, target.x, target.z, c, 2);
+            int c = target.isMetro() ? NavTheme.opaque(target.lineColor) : (target.isDrive() ? 0xFF10B981 : NavTheme.ACCENT_CYAN);
+            drawWorldLine(ctx, px, pz, target.x, target.z, halo, target.isDrive() ? 6 : 4);
+            drawWorldLine(ctx, px, pz, target.x, target.z, c, target.isDrive() ? 3 : 2);
         }
 
         for (int i = 0; i + 1 < count; i++) {
@@ -1310,12 +1354,12 @@ public class MapScreen extends Screen {
             NavigationSession.Waypoint b = session.waypointAt(i + 1);
             if (a == null || b == null || a.legIndex != b.legIndex) continue;
             boolean passed = (i + 1) < cur;
-            int baseCol = a.isMetro() ? NavTheme.opaque(a.lineColor) : NavTheme.ACCENT_CYAN;
+            int baseCol = a.isMetro() ? NavTheme.opaque(a.lineColor) : (a.isDrive() ? 0xFF10B981 : NavTheme.ACCENT_CYAN);
             int col = passed ? NavTheme.withAlpha(baseCol, 100) : baseCol;
             if (!passed) {
-                drawWorldLine(ctx, a.x, a.z, b.x, b.z, halo, a.isMetro() ? 6 : 4);
+                drawWorldLine(ctx, a.x, a.z, b.x, b.z, halo, (a.isMetro() || a.isDrive()) ? 6 : 4);
             }
-            drawWorldLine(ctx, a.x, a.z, b.x, b.z, col, a.isMetro() ? 3 : 2);
+            drawWorldLine(ctx, a.x, a.z, b.x, b.z, col, (a.isMetro() || a.isDrive()) ? 3 : 2);
         }
     }
 
@@ -1521,7 +1565,7 @@ public class MapScreen extends Screen {
             int ly = cardY + 54;
             for (int i = 0; i < maxLegs; i++) {
                 RoutePlanner.Leg leg = activePlan.legs.get(i);
-                int legCol = leg.isMetro() ? NavTheme.opaque(leg.color) : NavTheme.ACCENT_CYAN;
+                int legCol = leg.isMetro() ? NavTheme.opaque(leg.color) : (leg.isDrive() ? 0xFF10B981 : NavTheme.ACCENT_CYAN);
                 ctx.fill(cardX + 11, ly + 1, cardX + 14, ly + 19, legCol);
                 ctx.fill(cardX + 10, ly + 2, cardX + 15, ly + 7, 0xFFFFFFFF);
 
@@ -1538,6 +1582,12 @@ public class MapScreen extends Screen {
                     NavTheme.drawText(ctx, this.font,
                             "乘 " + stops + " 站 · " + Math.round(leg.distance) + "m",
                             cardX + 20, ly + 12, NavTheme.textMuted());
+                } else if (leg.isDrive()) {
+                    int pw = NavTheme.drawPillBadge(ctx, this.font, "车道", cardX + 19, ly, 0x10B981);
+                    String dDesc = "驾车车道引导 · " + Math.round(leg.distance) + "m";
+                    NavTheme.drawText(ctx, this.font,
+                            NavTheme.truncate(this.font, dDesc, cardW - pw - 28),
+                            cardX + 23 + pw, ly + 2, NavTheme.textPrimary());
                 } else {
                     int pw = NavTheme.drawPillBadge(ctx, this.font, "步行", cardX + 19, ly, 0x0284C7);
                     String wDesc = (leg.name != null && !leg.name.isEmpty() ? leg.name : "步行接驳")
@@ -1632,7 +1682,7 @@ public class MapScreen extends Screen {
 
     private void drawBottomStatusPill(GuiGraphics ctx, int mouseX, int mouseY) {
         double worldMouseX = this.viewCX + (mouseX - mapCX()) / this.zoom;
-        double worldMouseZ = this.viewCZ + (mouseY - mapCY()) / this.zoom;
+        double worldMouseZ = this.viewCZ + (mouseY - mapCY()) / zoomZ();
         String coordStr = String.format(Locale.ROOT, "(%d, %d)", Math.round(worldMouseX), Math.round(worldMouseZ));
         String filterTag = this.filteredLineKeys.isEmpty() ? "" : ("已筛选 " + this.filteredLineKeys.size() + " 条线路 | ");
         String msg = (this.statusText == null || this.statusText.isEmpty())
@@ -1770,9 +1820,9 @@ public class MapScreen extends Screen {
             double x0, double z0, double x1, double z1, int color, float size
     ) {
         double sx0 = mapCX() + (x0 - this.viewCX) * this.zoom;
-        double sy0 = mapCY() + (z0 - this.viewCZ) * this.zoom;
+        double sy0 = mapCY() + (z0 - this.viewCZ) * zoomZ();
         double sx1 = mapCX() + (x1 - this.viewCX) * this.zoom;
-        double sy1 = mapCY() + (z1 - this.viewCZ) * this.zoom;
+        double sy1 = mapCY() + (z1 - this.viewCZ) * zoomZ();
         double dx = sx1 - sx0;
         double dy = sy1 - sy0;
         double[] t = new double[]{0.0, 1.0};
@@ -1918,6 +1968,27 @@ public class MapScreen extends Screen {
             }
             int[] r3 = toolbarPillBounds(3);
             if (r3[0] + r3[2] <= maxPillRight && hitRect(r3, mouseX, mouseY)) {
+                MetroNavConfig cfg = MetroNavConfig.get();
+                cfg.driveMode = !cfg.driveMode;
+                MetroNavConfig.save();
+                this.statusText = cfg.driveMode ? "已切换为车道级驾车导航模式" : "已切换为地铁与步行导航模式";
+                if (this.destPos != null) {
+                    Minecraft client = Minecraft.getInstance();
+                    if (client.player != null && client.level != null) {
+                        this.previewPlan = RoutePlanner.planMixed(
+                                this.index, client.level,
+                                client.player.getX(), client.player.getY(), client.player.getZ(),
+                                this.destPos[0], this.destPos[1], this.destPos[2], cfg
+                        );
+                        if (this.previewStarted && this.previewPlan != null && !this.previewPlan.legs.isEmpty()) {
+                            NavigationSession.get().startMixed(this.index, this.previewPlan);
+                        }
+                    }
+                }
+                return true;
+            }
+            int[] r4 = toolbarPillBounds(4);
+            if (r4[0] + r4[2] <= maxPillRight && hitRect(r4, mouseX, mouseY)) {
                 manualRefresh();
                 return true;
             }
@@ -1954,6 +2025,14 @@ public class MapScreen extends Screen {
             // 5. Right Floating Control Dock
             int bx = dockX();
             int bw = dockW();
+            int b3y = btn3dY();
+            if (mouseX >= bx && mouseX < bx + bw && mouseY >= b3y && mouseY < b3y + 22) {
+                MetroNavConfig cfg = MetroNavConfig.get();
+                cfg.map3dBuildings = !cfg.map3dBuildings;
+                MetroNavConfig.save();
+                this.statusText = cfg.map3dBuildings ? "已开启 3D 地图建筑效果（放大地图可见立体体块）" : "已关闭 3D 地图建筑效果";
+                return true;
+            }
             int zy = zoomGroupY();
             if (mouseX >= bx && mouseX < bx + bw && mouseY >= zy && mouseY < zy + 23) {
                 applyZoomAround(1.0, mapCX(), mapCY());
@@ -2055,7 +2134,7 @@ public class MapScreen extends Screen {
     public boolean mouseDragged(double mouseX, double mouseY, int button, double deltaX, double deltaY) {
         if (button == 0 && this.pressed) {
             double dwx = -deltaX / this.zoom;
-            double dwz = -deltaY / this.zoom;
+            double dwz = -deltaY / zoomZ();
             this.targetCX += dwx;
             this.targetCZ += dwz;
             this.follow = false;
@@ -2095,11 +2174,12 @@ public class MapScreen extends Screen {
         if (Math.abs(newTargetZoom - oldTargetZoom) > 1.0e-6) {
             double dxScreen = pivotX - mapCX();
             double dyScreen = pivotY - mapCY();
+            double tsY = tiltScaleY();
             double worldUnderX = this.targetCX + dxScreen / oldTargetZoom;
-            double worldUnderZ = this.targetCZ + dyScreen / oldTargetZoom;
+            double worldUnderZ = this.targetCZ + dyScreen / (oldTargetZoom * tsY);
             this.targetZoom = newTargetZoom;
             this.targetCX = worldUnderX - dxScreen / newTargetZoom;
-            this.targetCZ = worldUnderZ - dyScreen / newTargetZoom;
+            this.targetCZ = worldUnderZ - dyScreen / (newTargetZoom * tsY);
             clampView();
         }
     }
@@ -2125,7 +2205,7 @@ public class MapScreen extends Screen {
             return;
         }
         double wx = this.viewCX + (mx - mapCX()) / this.zoom;
-        double wz = this.viewCZ + (my - mapCY()) / this.zoom;
+        double wz = this.viewCZ + (my - mapCY()) / zoomZ();
         RailwayIndex.StationNode nearest = this.index.nearest(wx, client.player.getY(), wz, Math.max(24.0, 12.0 / this.zoom));
         double tx;
         double ty;
@@ -2190,7 +2270,7 @@ public class MapScreen extends Screen {
             return;
         }
         double wx = this.viewCX + (mx - mapCX()) / this.zoom;
-        double wz = this.viewCZ + (my - mapCY()) / this.zoom;
+        double wz = this.viewCZ + (my - mapCY()) / zoomZ();
         RailwayIndex.StationNode nearest = this.index.nearest(wx, client.player.getY(), wz, Math.max(24.0, 12.0 / this.zoom));
         double tx;
         double ty;
@@ -2300,9 +2380,9 @@ public class MapScreen extends Screen {
 
     private void drawDashedLine(GuiGraphics ctx, double x0, double z0, double x1, double z1, int color) {
         double sx0 = mapCX() + (x0 - this.viewCX) * this.zoom;
-        double sy0 = mapCY() + (z0 - this.viewCZ) * this.zoom;
+        double sy0 = mapCY() + (z0 - this.viewCZ) * zoomZ();
         double sx1 = mapCX() + (x1 - this.viewCX) * this.zoom;
-        double sy1 = mapCY() + (z1 - this.viewCZ) * this.zoom;
+        double sy1 = mapCY() + (z1 - this.viewCZ) * zoomZ();
         double dx = sx1 - sx0;
         double dy = sy1 - sy0;
         double[] t = new double[]{0.0, 1.0};

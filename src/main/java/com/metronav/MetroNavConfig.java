@@ -24,8 +24,16 @@ public class MetroNavConfig {
     public double metroSpeedMps = 15.0;
     public double offRouteWarnBlocks = 24.0;
     public int offRouteWarnTicks = 40;
-    public boolean autoRoad = false;
-    public int roadSpacing = 3;
+    public boolean autoRoad = true;
+    public int roadSpacing = 2;
+    /** 车道级驾车导航模式：false = 地铁+步行（默认），true = 驾车车道导航。 */
+    public boolean driveMode = false;
+    public double driveSpeedMps = 12.0;
+    public double driveArrivalRadius = 6.0;
+    /** 交互地图 3D 建筑立体渲染开关（默认开启）。 */
+    public boolean map3dBuildings = true;
+    /** 保持字段默认 0，确保 Gson 读取无此字段的旧版 metronav.json 时能识别并迁移。 */
+    public int configVersion = 0;
     public double transferMaxBlocks = 0.0;
     public boolean transferWalkAtTerminalOnly = true;
     public boolean stationPointFromPlatform = false;
@@ -33,6 +41,10 @@ public class MetroNavConfig {
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static MetroNavConfig INSTANCE = new MetroNavConfig();
+
+    static {
+        INSTANCE.configVersion = 2;
+    }
 
     private MetroNavConfig() {}
 
@@ -46,7 +58,19 @@ public class MetroNavConfig {
             if (Files.exists(path)) {
                 MetroNavConfig loaded = GSON.fromJson(Files.readString(path, StandardCharsets.UTF_8), MetroNavConfig.class);
                 if (loaded != null) {
+                    boolean migrated = false;
+                    if (loaded.configVersion < 2) {
+                        loaded.autoRoad = true;
+                        if (loaded.roadSpacing > 2 || loaded.roadSpacing < 1) {
+                            loaded.roadSpacing = 2;
+                        }
+                        loaded.configVersion = 2;
+                        migrated = true;
+                    }
                     INSTANCE = loaded;
+                    if (migrated) {
+                        save();
+                    }
                 }
             }
         } catch (Exception ignored) {

@@ -272,8 +272,23 @@ public final class XaeroLiveBridge {
             int screenH,
             int topY
     ) {
+        drawLiveRegions(guiGraphics, viewCX, viewCZ, zoom, zoom, cx, cy, screenW, screenH, topY);
+    }
+
+    public static void drawLiveRegions(
+            GuiGraphics guiGraphics,
+            double viewCX,
+            double viewCZ,
+            double zoom,
+            double zoomZ,
+            int cx,
+            int cy,
+            int screenW,
+            int screenH,
+            int topY
+    ) {
         ensureInit();
-        if (!available || zoom <= 0.0) {
+        if (!available || zoom <= 0.0 || zoomZ <= 0.0) {
             return;
         }
         ShaderInstance mapShader = resolveMapShader();
@@ -294,8 +309,8 @@ public final class XaeroLiveBridge {
 
             double worldMinX = viewCX - cx / zoom;
             double worldMaxX = viewCX + (screenW - cx) / zoom;
-            double worldMinZ = viewCZ + (topY - cy) / zoom;
-            double worldMaxZ = viewCZ + (screenH - cy) / zoom;
+            double worldMinZ = viewCZ + (topY - cy) / zoomZ;
+            double worldMaxZ = viewCZ + (screenH - cy) / zoomZ;
 
             int minRx = Math.floorDiv((int) Math.floor(worldMinX), 512);
             int maxRx = Math.floorDiv((int) Math.ceil(worldMaxX), 512);
@@ -348,8 +363,8 @@ public final class XaeroLiveBridge {
                             }
                             for (int tz = 0; tz < 8; tz++) {
                                 double tileWorldZ = baseZ + tz * 64;
-                                double oz = cy + (tileWorldZ - viewCZ) * zoom;
-                                double ozEnd = cy + (tileWorldZ + 64.0 - viewCZ) * zoom;
+                                double oz = cy + (tileWorldZ - viewCZ) * zoomZ;
+                                double ozEnd = cy + (tileWorldZ + 64.0 - viewCZ) * zoomZ;
                                 if (ozEnd <= topY || oz >= screenH) {
                                     continue;
                                 }

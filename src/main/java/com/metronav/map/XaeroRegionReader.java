@@ -29,13 +29,27 @@ public final class XaeroRegionReader {
     }
 
     public static int[] readRegion(Path path) {
+        int rx = 0, rz = 0;
+        boolean hasCoords = false;
+        try {
+            String fn = path.getFileName().toString();
+            int dot = fn.indexOf('.');
+            String stem = dot > 0 ? fn.substring(0, dot) : fn;
+            int u = stem.indexOf('_');
+            if (u > 0 && u + 1 < stem.length()) {
+                rx = Integer.parseInt(stem.substring(0, u));
+                rz = Integer.parseInt(stem.substring(u + 1));
+                hasCoords = true;
+            }
+        } catch (Throwable ignored) {
+        }
         try (ZipFile zip = new ZipFile(path.toFile())) {
             ZipEntry entry = zip.getEntry("region.xaero");
             if (entry == null) {
                 return null;
             }
             try (DataInputStream in = new DataInputStream(zip.getInputStream(entry))) {
-                return parse(in);
+                return parse(in, hasCoords, rx, rz);
             }
         } catch (Throwable t) {
             return null;
@@ -150,7 +164,7 @@ public final class XaeroRegionReader {
                 | (data[offset + 3] & 255);
     }
 
-    private static int[] parse(DataInputStream in) throws Exception {
+    private static int[] parse(DataInputStream in, boolean hasCoords, int rx, int rz) throws Exception {
         int[] out = new int[262144];
         short[] heights = new short[262144];
         List<Integer> paletteColors = new ArrayList<>(128);
@@ -337,6 +351,9 @@ public final class XaeroRegionReader {
         }
         if (!anyWritten) {
             return null;
+        }
+        if (hasCoords) {
+            Map3DBuildings.ingestXaeroRegionHeights(rx, rz, heights, out);
         }
         // Apply subtle Minecraft-style north/south height-slope shading so .zip regions blend smoothly with .xwmc
         for (int z = 1; z < 512; z++) {

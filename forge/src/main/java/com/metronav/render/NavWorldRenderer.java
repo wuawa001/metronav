@@ -47,37 +47,74 @@ public final class NavWorldRenderer {
             Matrix4f worldMat = matrices.last().pose();
 
             if (cfg.pathLineEnabled) {
-                RenderSystem.enableBlend();
-                RenderSystem.defaultBlendFunc();
-                RenderSystem.disableCull();
-                RenderSystem.setShader(GameRenderer::getPositionColorShader);
-                RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-                RenderSystem.lineWidth(4.5f);
-                BufferBuilder buf = Tesselator.getInstance().getBuilder();
-                buf.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
-
                 double px = client.player.getX();
                 double py = client.player.getY() + 0.35;
                 double pz = client.player.getZ();
                 double ty = target.y + yOffset(target);
                 int targetCol = target.lineColor != 0 ? target.lineColor : 0x00E5FF;
 
-                drawLine(worldMat, buf, camPos, px, py, pz,
-                        target.x, ty, target.z, targetCol, 235);
+                RenderSystem.enableBlend();
+                RenderSystem.defaultBlendFunc();
+                RenderSystem.disableCull();
+                RenderSystem.setShader(GameRenderer::getPositionColorShader);
+                RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+                BufferBuilder buf = Tesselator.getInstance().getBuilder();
 
-                for (int i = 0; i + 1 < remaining.size(); i++) {
-                    NavigationSession.Waypoint a = remaining.get(i);
-                    NavigationSession.Waypoint b = remaining.get(i + 1);
-                    if (a.legIndex != b.legIndex) {
-                        continue;
+                if (target.isDrive()) {
+                    // 车道级 3D 地面半透明发光光毯
+                    buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+                    double pyDrive = client.player.getY() + 0.16;
+                    drawLaneRibbonQuad(worldMat, buf, camPos, px, pyDrive, pz,
+                            target.x, target.y + 0.16, target.z, 1.25, targetCol, 78);
+                    drawLaneRibbonQuad(worldMat, buf, camPos, px, pyDrive + 0.02, pz,
+                            target.x, target.y + 0.18, target.z, 0.55, 0x34D399, 65);
+                    int segLimit = Math.min(remaining.size() - 1, 28);
+                    for (int i = 0; i < segLimit; i++) {
+                        NavigationSession.Waypoint a = remaining.get(i);
+                        NavigationSession.Waypoint b = remaining.get(i + 1);
+                        if (a.legIndex != b.legIndex || !a.isDrive()) continue;
+                        int segCol = a.lineColor != 0 ? a.lineColor : 0x10B981;
+                        drawLaneRibbonQuad(worldMat, buf, camPos,
+                                a.x, a.y + 0.16, a.z, b.x, b.y + 0.16, b.z, 1.25, segCol, 68);
+                        drawLaneRibbonQuad(worldMat, buf, camPos,
+                                a.x, a.y + 0.18, a.z, b.x, b.y + 0.18, b.z, 0.55, 0x34D399, 55);
                     }
-                    int segCol = a.lineColor != 0 ? a.lineColor : 0x00E5FF;
-                    drawLine(worldMat, buf, camPos,
-                            a.x, a.y + yOffset(a), a.z,
-                            b.x, b.y + yOffset(b), b.z,
-                            segCol, 185);
+                    BufferUploader.drawWithShader(buf.end());
+
+                    // 车道双边高亮引导轨 + 流动前进箭头 (>>>)
+                    RenderSystem.lineWidth(4.0f);
+                    buf.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
+                    double phase = ((System.currentTimeMillis() % 900L) / 900.0) * 4.5;
+                    drawLaneRailsAndChevrons(worldMat, buf, camPos, px, pyDrive + 0.04, pz,
+                            target.x, target.y + 0.20, target.z, 1.25, targetCol, phase);
+                    for (int i = 0; i < segLimit; i++) {
+                        NavigationSession.Waypoint a = remaining.get(i);
+                        NavigationSession.Waypoint b = remaining.get(i + 1);
+                        if (a.legIndex != b.legIndex || !a.isDrive()) continue;
+                        int segCol = a.lineColor != 0 ? a.lineColor : 0x10B981;
+                        drawLaneRailsAndChevrons(worldMat, buf, camPos,
+                                a.x, a.y + 0.20, a.z, b.x, b.y + 0.20, b.z, 1.25, segCol, phase);
+                    }
+                    BufferUploader.drawWithShader(buf.end());
+                } else {
+                    RenderSystem.lineWidth(4.5f);
+                    buf.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
+                    drawLine(worldMat, buf, camPos, px, py, pz,
+                            target.x, ty, target.z, targetCol, 235);
+                    for (int i = 0; i + 1 < remaining.size(); i++) {
+                        NavigationSession.Waypoint a = remaining.get(i);
+                        NavigationSession.Waypoint b = remaining.get(i + 1);
+                        if (a.legIndex != b.legIndex) {
+                            continue;
+                        }
+                        int segCol = a.lineColor != 0 ? a.lineColor : 0x00E5FF;
+                        drawLine(worldMat, buf, camPos,
+                                a.x, a.y + yOffset(a), a.z,
+                                b.x, b.y + yOffset(b), b.z,
+                                segCol, 185);
+                    }
+                    BufferUploader.drawWithShader(buf.end());
                 }
-                BufferUploader.drawWithShader(buf.end());
                 RenderSystem.lineWidth(1.0f);
                 RenderSystem.enableCull();
                 RenderSystem.disableBlend();
@@ -172,5 +209,55 @@ public final class NavWorldRenderer {
                 .color(r, g, b, alpha).endVertex();
         buf.vertex(mat, (float) (x1 - camPos.x), (float) (y1 - camPos.y), (float) (z1 - camPos.z))
                 .color(r, g, b, alpha).endVertex();
+    }
+
+    private static void drawLaneRibbonQuad(Matrix4f mat, BufferBuilder buf, Vec3 camPos,
+                                           double x0, double y0, double z0,
+                                           double x1, double y1, double z1,
+                                           double halfW, int rgb, int alpha) {
+        double dx = x1 - x0;
+        double dz = z1 - z0;
+        double len = Math.hypot(dx, dz);
+        if (len < 0.25) return;
+        double nx = (-dz / len) * halfW;
+        double nz = (dx / len) * halfW;
+        int r = (rgb >> 16) & 0xFF;
+        int g = (rgb >> 8) & 0xFF;
+        int b = rgb & 0xFF;
+        buf.vertex(mat, (float) (x0 - nx - camPos.x), (float) (y0 - camPos.y), (float) (z0 - nz - camPos.z)).color(r, g, b, alpha).endVertex();
+        buf.vertex(mat, (float) (x0 + nx - camPos.x), (float) (y0 - camPos.y), (float) (z0 + nz - camPos.z)).color(r, g, b, alpha).endVertex();
+        buf.vertex(mat, (float) (x1 + nx - camPos.x), (float) (y1 - camPos.y), (float) (z1 + nz - camPos.z)).color(r, g, b, alpha).endVertex();
+        buf.vertex(mat, (float) (x1 - nx - camPos.x), (float) (y1 - camPos.y), (float) (z1 - nz - camPos.z)).color(r, g, b, alpha).endVertex();
+    }
+
+    private static void drawLaneRailsAndChevrons(Matrix4f mat, BufferBuilder buf, Vec3 camPos,
+                                                 double x0, double y0, double z0,
+                                                 double x1, double y1, double z1,
+                                                 double halfW, int rgb, double phase) {
+        double dx = x1 - x0;
+        double dz = z1 - z0;
+        double len = Math.hypot(dx, dz);
+        if (len < 0.35) return;
+        double ux = dx / len;
+        double uz = dz / len;
+        double rx = -uz;
+        double rz = ux;
+        // 左右车道边线
+        drawLine(mat, buf, camPos, x0 - rx * halfW, y0, z0 - rz * halfW, x1 - rx * halfW, y1, z1 - rz * halfW, rgb, 225);
+        drawLine(mat, buf, camPos, x0 + rx * halfW, y0, z0 + rz * halfW, x1 + rx * halfW, y1, z1 + rz * halfW, rgb, 225);
+        // 流动前进 V 型箭头 (>>>)
+        double step = 4.5;
+        double arrowW = halfW * 0.62;
+        double arrowBack = 0.85;
+        for (double d = phase; d < len - 0.6; d += step) {
+            double t = d / len;
+            double ax = x0 + dx * t;
+            double ay = y0 + (y1 - y0) * t + 0.03;
+            double az = z0 + dz * t;
+            double bx = ax - ux * arrowBack;
+            double bz = az - uz * arrowBack;
+            drawLine(mat, buf, camPos, bx - rx * arrowW, ay, bz - rz * arrowW, ax, ay, az, 0xECFDF5, 240);
+            drawLine(mat, buf, camPos, bx + rx * arrowW, ay, bz + rz * arrowW, ax, ay, az, 0xECFDF5, 240);
+        }
     }
 }

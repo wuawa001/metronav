@@ -51,6 +51,28 @@ public final class WalkPlanner {
         return straightPath(level, ax, ay, az, bx, by, bz);
     }
 
+    /**
+     * 驾车车道导航路径：优先按 3×3 宽幅铺装道路剖面（{@link RoadGraph.Profile#DRIVE}）寻路，
+     * 窄路/小区出入口无法满足 3 格宽时自动回退到步行避障剖面，再不行才直线兜底。
+     */
+    public static List<double[]> drivePath(ClientLevel level, double ax, double ay, double az,
+                                           double bx, double by, double bz) {
+        return drivePath(level, ax, ay, az, bx, by, bz, Double.NaN, Double.NaN);
+    }
+
+    public static List<double[]> drivePath(ClientLevel level, double ax, double ay, double az,
+                                           double bx, double by, double bz, double headingX, double headingZ) {
+        lastRoad = RoadGraph.findPath(level, RoadGraph.Profile.DRIVE, ax, ay, az, bx, by, bz, headingX, headingZ);
+        if (lastRoad != null) {
+            return lastRoad.points;
+        }
+        lastRoad = RoadGraph.findPath(level, RoadGraph.Profile.WALK, ax, ay, az, bx, by, bz, headingX, headingZ);
+        if (lastRoad != null) {
+            return lastRoad.points;
+        }
+        return straightPath(level, ax, ay, az, bx, by, bz);
+    }
+
     /** 上一次 path() 的路网结果；null = 走的直线兜底。 */
     public static RoadGraph.Result lastRoad() {
         return lastRoad;
@@ -72,7 +94,14 @@ public final class WalkPlanner {
             double t = (double) i / n;
             double x = ax + dx * t;
             double z = az + dz * t;
-            double y = surfaceY(level, x, z, ay + (by - ay) * t);
+            double interpY = ay + (by - ay) * t;
+            // 直线兜底时不要从天顶扫 surfaceY，否则遇到建筑会把路点抬到几十格高的房顶上
+            double y = level != null
+                    ? RoadGraph.standY(level, (int) Math.floor(x), (int) Math.floor(z), interpY, 2)
+                    : Double.NaN;
+            if (Double.isNaN(y) || y - interpY > 3.0 || interpY - y > 4.0) {
+                y = interpY;
+            }
             if (pts.isEmpty()) {
                 pts.add(new double[]{ax, ay, az});
             }

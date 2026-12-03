@@ -5,6 +5,7 @@ import com.metronav.gui.NavTheme;
 import com.metronav.map.MapCache;
 import com.metronav.nav.NavReadout;
 import com.metronav.nav.NavigationSession;
+import com.metronav.nav.RoadGraph;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -34,6 +35,8 @@ public final class NavHud {
     private static double prevPlayerZ = Double.NaN;
     private static long prevSampleMs = 0L;
     private static double smoothSpeedMps = 0.0;
+    private static RoadGraph.LaneInfo cachedLaneInfo = null;
+    private static long lastLaneSampleMs = 0L;
 
     private static final class LegChip {
         final int legIndex;
@@ -190,9 +193,32 @@ public final class NavHud {
             NavTheme.drawText(ctx, font, NavTheme.truncate(font, subRow, availW), textX, y0 + 42, subRowCol);
 
             // -----------------------------------------------------------------
-            // 2. Middle Colored Transfer Pill-Badge Strip + Sleek Progress Bar
+            // 2. Lane-Level Guidance Bar (Driving Mode Only)
             // -----------------------------------------------------------------
-            int stripY = y0 + topCardH + 4;
+            int nextY = y0 + topCardH + 4;
+            if (readout.state != NavReadout.State.ARRIVED && target != null && target.isDrive() && client.level != null) {
+                long nowMs = System.currentTimeMillis();
+                if (cachedLaneInfo == null || nowMs - lastLaneSampleMs >= 200L) {
+                    RoadGraph.LaneInfo fresh = session.currentLaneInfo(client.level, px, py, pz);
+                    // 路口宽阔广场防抖：单帧突变时平滑过渡
+                    if (fresh != null) {
+                        cachedLaneInfo = fresh;
+                    }
+                    lastLaneSampleMs = nowMs;
+                }
+                if (cachedLaneInfo != null) {
+                    int laneH = 34;
+                    drawLaneGuidanceBar(ctx, font, cachedLaneInfo, x0, nextY, cardW, laneH);
+                    nextY += laneH + 4;
+                }
+            } else {
+                cachedLaneInfo = null;
+            }
+
+            // -----------------------------------------------------------------
+            // 3. Middle Colored Transfer Pill-Badge Strip + Sleek Progress Bar
+            // -----------------------------------------------------------------
+            int stripY = nextY;
             int stripH = 31;
             NavTheme.drawGlassPanel(ctx, x0, stripY, cardW, stripH, NavTheme.borderSubtle(), 0);
 
@@ -208,7 +234,7 @@ public final class NavHud {
             int accentCol = readout.lineColor != 0 ? readout.lineColor : NavTheme.ACCENT_EMERALD;
             NavTheme.drawProgressBar(ctx, x0 + 8, stripY + 22, cardW - 16, 4, readout.progress, accentCol);
 
-            int nextY = stripY + stripH + 4;
+            nextY = stripY + stripH + 4;
 
             // -----------------------------------------------------------------
             // 3. Dedicated "下一站 / 即将动作" Floating Sub-Pill (when relevant)
@@ -296,10 +322,11 @@ public final class NavHud {
             if (w.legIndex != lastLeg) {
                 lastLeg = w.legIndex;
                 boolean metro = w.isMetro();
+                boolean drive = w.isDrive();
                 String label = metro
                         ? (w.lineName != null && !w.lineName.isEmpty() ? w.lineName : "地铁")
-                        : "步行";
-                int col = metro ? (w.lineColor != 0 ? w.lineColor : 0x2563EB) : 0x0284C7;
+                        : (drive ? "车道" : "步行");
+                int col = metro ? (w.lineColor != 0 ? w.lineColor : 0x2563EB) : (drive ? 0x10B981 : 0x0284C7);
                 chips.add(new LegChip(w.legIndex, label, col, metro));
             }
         }
@@ -346,6 +373,98 @@ public final class NavHud {
             int alpha = isActive ? 255 : (isPassed ? 110 : 220);
             int drawnW = NavTheme.drawPillBadge(ctx, font, shortLbl, curX, y, chip.color, isActive, alpha);
             curX += drawnW + 2;
+        }
+    }
+
+    /** 高德 / Apple Maps 风格车道级引导条：显示 1~4 车道箭头、推荐高亮车道与玩家当前车道标记。 */
+    private static void drawLaneGuidanceBar(GuiGraphics ctx, Font font, RoadGraph.LaneInfo info,
+                                            int x, int y, int w, int h) {
+        int accent = info.inRecommendedLane ? NavTheme.SIGN_GREEN : NavTheme.SIGN_AMBER;
+        NavTheme.drawGlassPanel(ctx, x, y, w, h, info.inRecommendedLane ? NavTheme.borderBright() : NavTheme.SIGN_AMBER, accent);
+
+        int count = Math.max(1, Math.min(4, info.laneCount));
+        int slotW = 22;
+        int slotH = 22;
+        int gap = 3;
+        int sx = x + 8;
+        int sy = y + 5;
+
+        for (int i = 0; i < count; i++) {
+            int lx = sx + i * (slotW + gap);
+            boolean rec = (info.recommendedMask & (1 << i)) != 0;
+            boolean cur = (i == info.currentLane);
+
+            if (rec) {
+                NavTheme.fillGlossyRoundedRect(ctx, lx, sy, slotW, slotH, NavTheme.SIGN_GREEN);
+            } else {
+                NavTheme.drawRoundedCard(ctx, lx, sy, slotW, slotH, NavTheme.bgCardInner(), NavTheme.borderSubtle());
+            }
+
+            // 车道间白色虚线分隔
+            if (i > 0) {
+                int divX = lx - 2;
+                ctx.fill(divX, sy + 2, divX + 1, sy + 7, 0x77FFFFFF);
+                ctx.fill(divX, sy + 11, divX + 1, sy + 16, 0x77FFFFFF);
+            }
+
+            int arrowCol = rec ? 0xFFFFFFFF : NavTheme.textMuted();
+            drawLaneArrowGlyph(ctx, lx + slotW / 2, sy + slotH / 2, info.laneArrows[i], arrowCol);
+
+            // 玩家当前所在车道底部青色/金色指示条
+            if (cur) {
+                int markerCol = rec ? 0xFF38BDF8 : 0xFFFBBF24;
+                ctx.fill(lx + 3, sy + slotH + 2, lx + slotW - 3, sy + slotH + 4, markerCol);
+                ctx.fill(lx + slotW / 2 - 1, sy + slotH + 1, lx + slotW / 2 + 1, sy + slotH + 2, markerCol);
+            }
+        }
+
+        int textX = sx + count * (slotW + gap) + 6;
+        int availW = x + w - textX - 7;
+        if (availW > 24) {
+            String topLbl = "第 " + (info.currentLane + 1) + "/" + count + " 车道"
+                    + (info.inRecommendedLane ? " · 车道正确" : " · 建议变道");
+            NavTheme.drawText(ctx, font, NavTheme.truncate(font, topLbl, availW),
+                    textX, y + 6, info.inRecommendedLane ? NavTheme.textGreen() : NavTheme.textAmber());
+            NavTheme.drawText(ctx, font, NavTheme.truncate(font, info.hint, availW),
+                    textX, y + 19, NavTheme.textPrimary());
+        }
+    }
+
+    /** 几何绘制车道箭头组合（直行/左转/右转/直行+左/直行+右/掉头）。 */
+    private static void drawLaneArrowGlyph(GuiGraphics ctx, int cx, int cy, int mask, int col) {
+        boolean straight = (mask & RoadGraph.LaneInfo.ARROW_STRAIGHT) != 0;
+        boolean left = (mask & RoadGraph.LaneInfo.ARROW_LEFT) != 0;
+        boolean right = (mask & RoadGraph.LaneInfo.ARROW_RIGHT) != 0;
+        boolean uturn = (mask & RoadGraph.LaneInfo.ARROW_UTURN) != 0;
+
+        if (uturn) {
+            ctx.fill(cx + 2, cy - 3, cx + 4, cy + 6, col);
+            ctx.fill(cx - 3, cy - 5, cx + 4, cy - 3, col);
+            ctx.fill(cx - 4, cy - 3, cx - 2, cy + 3, col);
+            ctx.fill(cx - 6, cy + 1, cx, cy + 3, col);
+            ctx.fill(cx - 5, cy + 3, cx - 1, cy + 4, col);
+            ctx.fill(cx - 4, cy + 4, cx - 2, cy + 5, col);
+            return;
+        }
+        // 主干竖线
+        ctx.fill(cx - 1, cy - 1, cx + 1, cy + 7, col);
+        if (straight || (!left && !right)) {
+            ctx.fill(cx - 1, cy - 5, cx + 1, cy + 1, col);
+            ctx.fill(cx - 3, cy - 3, cx + 3, cy - 1, col);
+            ctx.fill(cx - 2, cy - 5, cx + 2, cy - 3, col);
+            ctx.fill(cx - 1, cy - 6, cx + 1, cy - 5, col);
+        }
+        if (left) {
+            ctx.fill(cx - 5, cy - 1, cx, cy + 1, col);
+            ctx.fill(cx - 5, cy - 3, cx - 3, cy + 3, col);
+            ctx.fill(cx - 6, cy - 2, cx - 5, cy + 2, col);
+            ctx.fill(cx - 7, cy - 1, cx - 6, cy + 1, col);
+        }
+        if (right) {
+            ctx.fill(cx, cy - 1, cx + 5, cy + 1, col);
+            ctx.fill(cx + 3, cy - 3, cx + 5, cy + 3, col);
+            ctx.fill(cx + 5, cy - 2, cx + 6, cy + 2, col);
+            ctx.fill(cx + 6, cy - 1, cx + 7, cy + 1, col);
         }
     }
 
