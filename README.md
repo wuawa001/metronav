@@ -3,7 +3,7 @@
 <p align="center"><img src="logo.png" width="180" alt="MetroNav"></p>
 
 <p align="center">
-  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v25"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=Latest&color=00E5FF" alt="Latest release"></a>
+  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v36"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=Latest&color=00E5FF" alt="Latest release"></a>
   <a href="https://github.com/wuawa001/metronav/releases"><img src="https://img.shields.io/github/downloads/wuawa001/metronav/total?label=Downloads&color=00E5FF" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/wuawa001/metronav?color=00E5FF" alt="License"></a>
   <img src="https://img.shields.io/badge/Minecraft-1.20.1%20%7C%201.20.4-62B47A" alt="Minecraft">
@@ -13,8 +13,9 @@
 A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Minecraft Transit Railway)](https://modrinth.com/mod/mtr): search stations or click any point on the full-bleed map to automatically plan a combined **metro + walking** route, guided by a modern glassmorphic turn-by-turn HUD and camera-aligned 3D world lines.
 
 - **Modern frosted-glass UI & Dark/Light themes**: Apple Maps / Amap-inspired edge-to-edge interactive map and glassmorphic panels with one-click Dark/Light theme switching.
-- **Collision-aware obstacle avoidance & lane-level driving navigation**: real block collision-shape pathfinding for walking (routes around walls, fences, water, and hazards), plus a Driving/Lane navigation mode with viaduct elevation locking and HUD lane guidance.
-- **In-map search & line filtering**: floating top-left search bar with live station/line autocomplete and smooth camera fly-to, plus a collapsible metro line legend & highlight filter panel.
+- **Real-appearance 3D city map (GPU static VBO)**: extrudes actual building silhouettes from Xaero's 1:1 heightmaps with real map textures, dual-level LOD, and depth-buffered oblique projection for smooth 60+ FPS performance.
+- **Cross-city obstacle avoidance & Drive/Walk + Metro transit**: real block collision-shape near-field avoidance combined with Xaero 1:1 heightmap far-field routing across all road styles and natural terrain; map clicks, place pins, multi-segment waypoints, and Driving mode all automatically integrate MTR metro lines when faster.
+- **In-map search, admin place labels & line filtering**: floating search bar with live station/line/place autocomplete, one-click admin place-name labeling (with optional server sync plugin), and a collapsible metro line legend & highlight panel.
 - **Upgraded turn-by-turn HUD**: bold glossy maneuver/train sign box, colored capsule transfer pill chain, dedicated floating "Next Station / Turn / Transfer" sub-card, sleek progress bar, speed, and ETA.
 - **Click-to-navigate**: click anywhere on the map to start, or use **multi-segment waypoint mode** to chain stops.
 - **Smooth map experience**: batched GPU route rendering, inertial pan gliding, cursor-anchored smooth zoom, camera fly-to animations, and live pulsing markers.
@@ -22,8 +23,6 @@ A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Mi
 - **Multiplayer & multiworld ready**: pure client-side mod (no server installation needed); automatically detects active Xaero server & multiworld folders (BungeeCord / Velocity / Multiverse).
 - **MTR is optional**: walking navigation works even without MTR.
 
-> Note: **The 3D map feature is temporarily unavailable.** Please use 2D map mode for now.
->
 > 中文说明：[README_zh.md](README_zh.md)
 
 ---
@@ -38,17 +37,17 @@ A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Mi
 | Optional | MTR 4.0.5 (metro routing), Xaero's World Map (map backdrop) |
 | Java | 17+ |
 
-### Download the right JAR ([Latest Release v1.7.9-v25](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v25))
+### Download the right JAR ([Latest Release v1.7.9-v36](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v36))
 
 | Target | File |
 | --- | --- |
-| Minecraft 1.20.4 — **Fabric** | `metronav-mc1.20.4-1.7.9-guide-v25.jar` |
-| Minecraft 1.20.4 — **Forge** | `metronav-mc1.20.4-1.7.9-forge-v25.jar` |
-| Minecraft 1.20.1 — **Fabric** | `metronav-mc1.20.1-1.7.9-fabric-v25.jar` |
-| Minecraft 1.20.1 — **Forge** | `metronav-mc1.20.1-1.7.9-forge-v25.jar` |
+| Minecraft 1.20.4 — **Fabric** | `metronav-mc1.20.4-1.7.9-guide-v36.jar` |
+| Minecraft 1.20.4 — **Forge** | `metronav-mc1.20.4-1.7.9-forge-v36.jar` |
+| Minecraft 1.20.1 — **Fabric** | `metronav-mc1.20.1-1.7.9-fabric-v36.jar` |
+| Minecraft 1.20.1 — **Forge** | `metronav-mc1.20.1-1.7.9-forge-v36.jar` |
 
 > **Client-side only** — place the jar in your client `.minecraft/mods/` folder. Servers do **not** need MetroNav installed.
-> Older releases (`v1.0.0` – `v1.7.9-v21`) are deprecated; please use **`v1.7.9-v25`** (Note: 3D map is temporarily unavailable).
+> Older releases (`v1.0.0` – `v1.7.9-v25`) are superseded; please use **`v1.7.9-v36`**.
 
 ## Installation
 

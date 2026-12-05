@@ -24,6 +24,35 @@ public final class XaeroRegionReader {
     private static final int GRASS_COLOR = -16777216 | (54 << 16) | (110 << 8) | 82;
     private static final int WATER_COLOR = -16777216 | (118 << 16) | (111 << 8) | 63;
     private static final Map<String, Integer> NAME_COLOR_CACHE = new ConcurrentHashMap<>();
+    private static final Map<Long, short[]> REGION_HEIGHTS = new ConcurrentHashMap<>();
+    private static long lastHeightKey = Long.MIN_VALUE;
+    private static short[] lastHeightArr = null;
+
+    public static void clearHeights() {
+        REGION_HEIGHTS.clear();
+        lastHeightKey = Long.MIN_VALUE;
+        lastHeightArr = null;
+    }
+
+    /** 查询 Xaero 缓存区域中任意方块坐标的精确地表高度（无数据时返回 Integer.MIN_VALUE）。 */
+    public static int sampleHeight(int x, int z) {
+        long k = (((long) (x >> 9)) << 32) ^ ((z >> 9) & 0xffffffffL);
+        short[] h = (k == lastHeightKey) ? lastHeightArr : null;
+        if (h == null) {
+            h = REGION_HEIGHTS.get(k);
+            if (h == null) {
+                return Integer.MIN_VALUE;
+            }
+            lastHeightKey = k;
+            lastHeightArr = h;
+        }
+        short v = h[((z & 511) << 9) | (x & 511)];
+        return v == Short.MIN_VALUE ? Integer.MIN_VALUE : (int) v;
+    }
+
+    private static long regionKey(int rx, int rz) {
+        return (((long) rx) << 32) ^ (rz & 0xffffffffL);
+    }
 
     private XaeroRegionReader() {
     }
@@ -57,13 +86,27 @@ public final class XaeroRegionReader {
     }
 
     public static int[] readCacheRegion(Path path) {
+        int rx = 0, rz = 0;
+        boolean hasCoords = false;
+        try {
+            String fn = path.getFileName().toString();
+            int dot = fn.indexOf('.');
+            String stem = dot > 0 ? fn.substring(0, dot) : fn;
+            int u = stem.indexOf('_');
+            if (u > 0 && u + 1 < stem.length()) {
+                rx = Integer.parseInt(stem.substring(0, u));
+                rz = Integer.parseInt(stem.substring(u + 1));
+                hasCoords = true;
+            }
+        } catch (Throwable ignored) {
+        }
         try (ZipFile zip = new ZipFile(path.toFile())) {
             ZipEntry entry = zip.getEntry("cache.xaero");
             if (entry == null) {
                 return null;
             }
             try (InputStream in = zip.getInputStream(entry)) {
-                return parseCache(readAll(in));
+                return parseCache(readAll(in), hasCoords, rx, rz);
             }
         } catch (Throwable t) {
             return null;
@@ -84,7 +127,7 @@ public final class XaeroRegionReader {
      * Exact Level-0 parseCache implementation.
      * Strictly rejects zoomed-out branch mipmap .xwmc files (which lack the 2 * extraLen height/light arrays).
      */
-    private static int[] parseCache(byte[] data) {
+    private static int[] parseCache(byte[] data, boolean hasCoords, int rx, int rz) {
         int start = findTileStart(data, 0);
         if (start < 0) {
             return null;
@@ -96,6 +139,11 @@ public final class XaeroRegionReader {
         }
 
         int[] out = new int[262144];
+        short[] heights = hasCoords ? new short[262144] : null;
+        if (heights != null) {
+            java.util.Arrays.fill(heights, Short.MIN_VALUE);
+        }
+        boolean anyHeight = false;
         byte[] tileBuf = new byte[16384];
         int pos = start;
         boolean anyDecoded = false;
@@ -131,7 +179,44 @@ public final class XaeroRegionReader {
             }
             // Scan immediately after the 16384 pixel bytes so short or variable-length
             // Xaero 1.40.x trailers NEVER jump over the next 64x64 tile header.
-            pos = findTileStart(data, pixelStart + 16384);
+            int trStart = pixelStart + 16384;
+            int nextPos = findTileStart(data, trStart);
+            int trEnd = nextPos >= 0 ? nextPos : data.length;
+            // Decode 64x64 13-bit packed surface heightmap (1024 big-endian longs: bit12=valid, bits0..11=signed12 height)
+            if (heights != null && trEnd - trStart >= 1 + 8192) {
+                int hBase = trStart + 1;
+                for (int i = 0; i < 1024; i++) {
+                    int o = hBase + (i << 3);
+                    long val = ((long) (data[o] & 255) << 56)
+                            | ((long) (data[o + 1] & 255) << 48)
+                            | ((long) (data[o + 2] & 255) << 40)
+                            | ((long) (data[o + 3] & 255) << 32)
+                            | ((long) (data[o + 4] & 255) << 24)
+                            | ((long) (data[o + 5] & 255) << 16)
+                            | ((long) (data[o + 6] & 255) << 8)
+                            | ((long) (data[o + 7] & 255));
+                    int baseIdx = i << 2;
+                    for (int k = 0; k < 4; k++) {
+                        int v = (int) ((val >>> (k * 13)) & 0x1FFF);
+                        if ((v & 0x1000) != 0) {
+                            int hv = v & 0xFFF;
+                            if (hv >= 2048) {
+                                hv -= 4096;
+                            }
+                            int ti = baseIdx + k;
+                            int gx = (tx << 6) + (ti & 63);
+                            int gz = (tz << 6) + (ti >>> 6);
+                            heights[(gz << 9) | gx] = (short) hv;
+                            anyHeight = true;
+                        }
+                    }
+                }
+            }
+            pos = nextPos;
+        }
+        if (anyDecoded && heights != null && anyHeight) {
+            REGION_HEIGHTS.put(regionKey(rx, rz), heights);
+            Map3DMesh.ingest(rx, rz, heights, out);
         }
         return anyDecoded ? out : null;
     }
@@ -167,6 +252,7 @@ public final class XaeroRegionReader {
     private static int[] parse(DataInputStream in, boolean hasCoords, int rx, int rz) throws Exception {
         int[] out = new int[262144];
         short[] heights = new short[262144];
+        java.util.Arrays.fill(heights, Short.MIN_VALUE);
         List<Integer> paletteColors = new ArrayList<>(128);
         int major = 0;
         int minor = 0;
@@ -353,7 +439,8 @@ public final class XaeroRegionReader {
             return null;
         }
         if (hasCoords) {
-            Map3DBuildings.ingestXaeroRegionHeights(rx, rz, heights, out);
+            REGION_HEIGHTS.put(regionKey(rx, rz), heights);
+            Map3DMesh.ingest(rx, rz, heights, out);
         }
         // Apply subtle Minecraft-style north/south height-slope shading so .zip regions blend smoothly with .xwmc
         for (int z = 1; z < 512; z++) {

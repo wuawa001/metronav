@@ -4,6 +4,7 @@ import com.metronav.MetroNavConfig;
 import com.metronav.MtrBridge;
 import com.metronav.map.Map3DBuildings;
 import com.metronav.map.MapCache;
+import com.metronav.map.MapPlaceStore;
 import com.metronav.map.XaeroLiveBridge;
 import com.metronav.map.XaeroMapSource;
 import com.metronav.nav.NavReadout;
@@ -82,7 +83,66 @@ public class MapScreen extends Screen {
     private EditBox searchBox;
     private String searchQuery = "";
     private boolean searchOpen = false;
-    private final List<RailwayIndex.StationNode> searchMatches = new ArrayList<>();
+    private final List<SearchItem> searchMatches = new ArrayList<>();
+
+    // Admin Map Place Labels (地名标注模式 + 内联悬浮输入框)
+    private boolean placeEditMode = false;
+    private boolean placeEditorOpen = false;
+    private String placeEditId = null;
+    private int placeEditWorldX = 0;
+    private int placeEditWorldZ = 0;
+    private int placeEditColor = 0;
+    private int placeEditorScreenX = 0;
+    private int placeEditorScreenY = 0;
+    private EditBox placeNameBox;
+    private int[] rectPlaceEditor = null;
+    private int[] rectPlaceSaveBtn = null;
+    private int[] rectPlaceDeleteBtn = null;
+    private int[] rectPlaceCancelBtn = null;
+    private final int[][] rectPlaceColorBtns = new int[MapPlaceStore.PALETTE.length][];
+    private final List<RenderedPlace> renderedPlaces = new ArrayList<>();
+    private MapPlaceStore.Place hoveredPlace = null;
+    private int lastPlaceCount = -1;
+
+    private static final class SearchItem {
+        final RailwayIndex.StationNode station;
+        final MapPlaceStore.Place place;
+
+        SearchItem(RailwayIndex.StationNode station) {
+            this.station = station;
+            this.place = null;
+        }
+
+        SearchItem(MapPlaceStore.Place place) {
+            this.station = null;
+            this.place = place;
+        }
+
+        String name() {
+            return this.station != null ? this.station.name : this.place.name;
+        }
+
+        double x() {
+            return this.station != null ? this.station.x : this.place.x;
+        }
+
+        double z() {
+            return this.station != null ? this.station.z : this.place.z;
+        }
+    }
+
+    private static final class RenderedPlace {
+        final MapPlaceStore.Place place;
+        final int x, y, w, h;
+
+        RenderedPlace(MapPlaceStore.Place place, int x, int y, int w, int h) {
+            this.place = place;
+            this.x = x;
+            this.y = y;
+            this.w = w;
+            this.h = h;
+        }
+    }
 
     // Collapsible Line Legend & Filter Panel
     private boolean lineFilterOpen = false;
@@ -133,6 +193,7 @@ public class MapScreen extends Screen {
         }
         if (client != null) {
             this.mapCache.update(client);
+            MapPlaceStore.get().sync(client, true);
         }
         if (xaero != null) {
             this.statusText = "Xaero底图 (" + xaero.regionCount() + " 区域) | 车站 "
@@ -355,7 +416,6 @@ public class MapScreen extends Screen {
         this.searchBox = new EditBox(this.font, sx + 22, sy + 8, Math.max(60, sw - 40), 12, Component.literal(""));
         this.searchBox.setBordered(false);
         this.searchBox.setMaxLength(40);
-        this.searchBox.setHint(Component.literal("搜索车站或线路..."));
         this.searchBox.setValue(this.searchQuery);
         this.searchBox.setTextColor(NavTheme.textPrimary());
         this.searchBox.setResponder(q -> {
@@ -364,6 +424,15 @@ public class MapScreen extends Screen {
             updateSearchMatches();
         });
         this.addWidget(this.searchBox);
+
+        this.placeNameBox = new EditBox(this.font, 0, 0, 180, 14, Component.literal(""));
+        this.placeNameBox.setBordered(false);
+        this.placeNameBox.setMaxLength(24);
+        this.placeNameBox.setTextColor(NavTheme.textPrimary());
+        this.addWidget(this.placeNameBox);
+
+        MapPlaceStore.get().sync(Minecraft.getInstance(), true);
+        this.lastPlaceCount = MapPlaceStore.get().all().size();
         updateSearchMatches();
 
         if (!this.initialOverviewSet) {
@@ -374,40 +443,44 @@ public class MapScreen extends Screen {
 
     private void updateSearchMatches() {
         this.searchMatches.clear();
-        if (this.index == null || this.index.stations.isEmpty()) {
-            return;
-        }
         String q = this.searchQuery == null ? "" : this.searchQuery.trim().toLowerCase(Locale.ROOT);
         Minecraft client = Minecraft.getInstance();
         double px = (client != null && client.player != null) ? client.player.getX() : this.viewCX;
         double pz = (client != null && client.player != null) ? client.player.getZ() : this.viewCZ;
 
-        List<RailwayIndex.StationNode> candidates = new ArrayList<>();
-        for (RailwayIndex.StationNode st : this.index.stations.values()) {
-            if (q.isEmpty()) {
-                candidates.add(st);
-            } else if (st.name.toLowerCase(Locale.ROOT).contains(q) || stationMatchesRouteQuery(st, q)) {
-                candidates.add(st);
+        List<SearchItem> candidates = new ArrayList<>();
+        if (this.index != null && !this.index.stations.isEmpty()) {
+            for (RailwayIndex.StationNode st : this.index.stations.values()) {
+                if (q.isEmpty()) {
+                    candidates.add(new SearchItem(st));
+                } else if (st.name.toLowerCase(Locale.ROOT).contains(q) || stationMatchesRouteQuery(st, q)) {
+                    candidates.add(new SearchItem(st));
+                }
+            }
+        }
+        for (MapPlaceStore.Place pl : MapPlaceStore.get().all()) {
+            if (q.isEmpty() || pl.name.toLowerCase(Locale.ROOT).contains(q)) {
+                candidates.add(new SearchItem(pl));
             }
         }
         candidates.sort((a, b) -> {
             if (!q.isEmpty()) {
-                int pa = matchPriority(a, q);
-                int pb = matchPriority(b, q);
+                int pa = matchPriority(a.name(), q);
+                int pb = matchPriority(b.name(), q);
                 if (pa != pb) return Integer.compare(pa, pb);
             }
-            double da = Math.hypot(a.x - px, a.z - pz);
-            double db = Math.hypot(b.x - px, b.z - pz);
+            double da = Math.hypot(a.x() - px, a.z() - pz);
+            double db = Math.hypot(b.x() - px, b.z() - pz);
             return Double.compare(da, db);
         });
-        int limit = Math.min(6, candidates.size());
+        int limit = Math.min(7, candidates.size());
         for (int i = 0; i < limit; i++) {
             this.searchMatches.add(candidates.get(i));
         }
     }
 
-    private int matchPriority(RailwayIndex.StationNode st, String q) {
-        String low = st.name.toLowerCase(Locale.ROOT);
+    private int matchPriority(String name, String q) {
+        String low = name == null ? "" : name.toLowerCase(Locale.ROOT);
         if (low.equals(q)) return 0;
         if (low.startsWith(q)) return 1;
         if (low.contains(q)) return 2;
@@ -427,6 +500,61 @@ public class MapScreen extends Screen {
             }
         }
         return false;
+    }
+
+    private void selectSearchItem(SearchItem item) {
+        if (item == null) return;
+        if (item.station != null) {
+            selectStationFromSearch(item.station);
+        } else if (item.place != null) {
+            selectPlaceFromSearch(item.place);
+        }
+    }
+
+    private void selectPlaceFromSearch(MapPlaceStore.Place pl) {
+        if (pl == null) return;
+        this.searchOpen = false;
+        if (this.searchBox != null) {
+            this.searchBox.setFocused(false);
+        }
+        this.setFocused(null);
+
+        this.follow = false;
+        this.targetCX = pl.x;
+        this.targetCZ = pl.z;
+        this.targetZoom = Math.max(this.targetZoom, 0.72);
+        this.velX = 0.0;
+        this.velZ = 0.0;
+        clampView();
+
+        Minecraft client = Minecraft.getInstance();
+        this.destStationId = null;
+        this.previewStarted = false;
+        if (client != null && client.player != null && client.level != null) {
+            double ty = WalkPlanner.surfaceY(client.level, pl.x, pl.z, client.player.getY());
+            this.destPos = new double[]{pl.x, ty, pl.z};
+            double dist = Math.hypot(pl.x - client.player.getX(), pl.z - client.player.getZ());
+            if (dist < 4.0) {
+                this.previewPlan = null;
+                this.statusText = "已定位至地标 " + pl.name + "（您就在附近）";
+                return;
+            }
+            this.previewPlan = RoutePlanner.planMixed(
+                    this.index, client.level,
+                    client.player.getX(), client.player.getY(), client.player.getZ(),
+                    pl.x, ty, pl.z, MetroNavConfig.get()
+            );
+            if (this.previewPlan != null && !this.previewPlan.legs.isEmpty()) {
+                this.previewPlan.destinationName = pl.name;
+                int mins = Math.max(1, (int) Math.ceil(this.previewPlan.estSeconds / 60.0));
+                this.statusText = "已选中地标 " + pl.name + " | 约 " + mins + " 分钟 · " + NavText.distance(this.previewPlan.totalDistance) + "（点击「开始导航」）";
+            } else {
+                this.statusText = "已定位至地标 " + pl.name;
+            }
+        } else {
+            this.destPos = new double[]{pl.x, 64.0, pl.z};
+            this.statusText = "已定位至地标 " + pl.name;
+        }
     }
 
     private void selectStationFromSearch(RailwayIndex.StationNode st) {
@@ -543,6 +671,12 @@ public class MapScreen extends Screen {
             if (client.level != null) {
                 this.mapCache.updateRegion(client.level, (int) Math.floor(this.viewCX), (int) Math.floor(this.viewCZ));
                 this.mapCache.update(client);
+                MapPlaceStore.get().sync(client, false);
+                int pc = MapPlaceStore.get().all().size();
+                if (pc != this.lastPlaceCount) {
+                    this.lastPlaceCount = pc;
+                    updateSearchMatches();
+                }
             }
         }
         clampView();
@@ -734,6 +868,7 @@ public class MapScreen extends Screen {
             final int hmx = pointerOverUi ? -9999 : mouseX;
             final int hmy = pointerOverUi ? -9999 : mouseY;
             ctx.drawManaged(() -> {
+                drawPlaceLabels(ctx, hmx, hmy);
                 hoveredRef[0] = drawStationsAndFindHover(ctx, hmx, hmy);
                 drawDestination(ctx);
                 drawPlayer(ctx);
@@ -774,8 +909,15 @@ public class MapScreen extends Screen {
             drawSearchDropdown(ctx, mouseX, mouseY);
         }
 
+        // Inline Floating Admin Place Label Editor Popup
+        if (this.placeEditorOpen) {
+            drawPlaceEditorPopup(ctx, mouseX, mouseY, delta);
+        } else {
+            this.rectPlaceEditor = null;
+        }
+
         // Hovered Station Detail Tooltip Card (only when cursor is on open map)
-        if (hoveredStation != null && !pointerOverUi && !shouldShowSearchDropdown()) {
+        if (hoveredStation != null && !pointerOverUi && !shouldShowSearchDropdown() && !this.placeEditorOpen) {
             drawHoveredStationCard(ctx, hoveredStation, mouseX, mouseY);
         }
     }
@@ -799,6 +941,10 @@ public class MapScreen extends Screen {
             if (mx >= sx && mx <= sx + searchBarW() && my >= dy && my <= dy + dh) {
                 return true;
             }
+        }
+        // Inline place editor popup
+        if (this.placeEditorOpen && this.rectPlaceEditor != null && hitRect(this.rectPlaceEditor, mx, my)) {
+            return true;
         }
         // Line filter panel
         if (this.rectFilterPanel != null && hitRect(this.rectFilterPanel, mx, my)) {
@@ -827,6 +973,10 @@ public class MapScreen extends Screen {
     // Floating Top Bar: Glass Search Bar + Utility Pills
     // -------------------------------------------------------------------------
 
+    private boolean canEditPlaces() {
+        return MapPlaceStore.get().canEdit(Minecraft.getInstance());
+    }
+
     private int[] toolbarPillBounds(int index) {
         int x = toolbarStartX();
         int y = searchBarY();
@@ -836,17 +986,60 @@ public class MapScreen extends Screen {
         int w1 = filterCount > 0 ? 58 : 44; // 线路
         int w2 = 44; // 分段
         int w3 = 48; // 车道/步行
-        int w4 = 24; // 刷新
+        boolean showPlaceBtn = canEditPlaces();
+        int w4 = showPlaceBtn ? 44 : 0; // 管理员地名标注
+        int w5 = 24; // 刷新
+        int x1 = x + w0 + 4;
+        int x2 = x1 + w1 + 4;
+        int x3 = x2 + w2 + 4;
+        int x4 = x3 + w3 + 4;
+        int x5 = showPlaceBtn ? (x4 + w4 + 4) : x4;
         if (index == 0) return new int[]{x, y, w0, h};
-        if (index == 1) return new int[]{x + w0 + 4, y, w1, h};
-        if (index == 2) return new int[]{x + w0 + 4 + w1 + 4, y, w2, h};
-        if (index == 3) return new int[]{x + w0 + 4 + w1 + 4 + w2 + 4, y, w3, h};
-        return new int[]{x + w0 + 4 + w1 + 4 + w2 + 4 + w3 + 4, y, w4, h};
+        if (index == 1) return new int[]{x1, y, w1, h};
+        if (index == 2) return new int[]{x2, y, w2, h};
+        if (index == 3) return new int[]{x3, y, w3, h};
+        if (index == 5) return showPlaceBtn ? new int[]{x4, y, w4, h} : null;
+        return new int[]{x5, y, w5, h}; // index 4 = 刷新
     }
 
     private int toolbarEndX() {
         int[] r = toolbarPillBounds(4);
         return r[0] + r[2];
+    }
+
+    /** 自绘浅色模式无阴影输入框文字与占位符（消除原版 EditBox 强制 dropShadow 导致的浅底重影发虚）。 */
+    private void renderCleanEditBox(GuiGraphics ctx, EditBox box, int x, int y, int maxW, String placeholder,
+                                    int mouseX, int mouseY, float delta) {
+        if (box == null) {
+            return;
+        }
+        String val = box.getValue();
+        boolean focused = box.isFocused();
+        if (val == null || val.isEmpty()) {
+            NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, placeholder, maxW), x, y, NavTheme.textMuted());
+            if (focused && ((System.currentTimeMillis() / 480L) & 1L) == 0L) {
+                ctx.fill(x, y - 1, x + 1, y + 9, NavTheme.textAccent());
+            }
+            return;
+        }
+        if (NavTheme.isLight()) {
+            String shown = val;
+            int cursor = Math.max(0, Math.min(box.getCursorPosition(), val.length()));
+            while (this.font.width(shown) > maxW && shown.length() > 1) {
+                shown = shown.substring(1);
+                if (cursor > 0) {
+                    cursor--;
+                }
+            }
+            NavTheme.drawText(ctx, this.font, shown, x, y, NavTheme.textPrimary());
+            if (focused && ((System.currentTimeMillis() / 480L) & 1L) == 0L) {
+                int cx = x + this.font.width(shown.substring(0, Math.min(cursor, shown.length())));
+                ctx.fill(cx, y - 1, cx + 1, y + 9, NavTheme.textAccent());
+            }
+        } else {
+            box.setTextColor(NavTheme.textPrimary());
+            box.render(ctx, mouseX, mouseY, delta);
+        }
     }
 
     private void drawTopFloatingControls(GuiGraphics ctx, int mouseX, int mouseY, float delta) {
@@ -863,8 +1056,13 @@ public class MapScreen extends Screen {
                 focused ? NavTheme.textAccent() : NavTheme.textMuted());
 
         if (this.searchBox != null) {
-            this.searchBox.setTextColor(NavTheme.textPrimary());
-            this.searchBox.render(ctx, mouseX, mouseY, delta);
+            int bx = sx + 22;
+            int by = sy + 8;
+            int bw = Math.max(60, sw - 40);
+            this.searchBox.setX(bx);
+            this.searchBox.setY(by);
+            this.searchBox.setWidth(bw);
+            renderCleanEditBox(ctx, this.searchBox, bx, by, bw, "搜索车站、线路或地名...", mouseX, mouseY, delta);
         }
 
         // Clear X button inside search bar when non-empty
@@ -931,6 +1129,14 @@ public class MapScreen extends Screen {
                     drive ? "车道" : "步行", hov, drive, NavTheme.SIGN_GREEN);
         }
 
+        // Pill 5 (Admin only): Place Label Edit Mode (地名)
+        int[] r5 = toolbarPillBounds(5);
+        if (r5 != null && r5[0] + r5[2] <= maxPillRight) {
+            boolean hov = hitRect(r5, mouseX, mouseY);
+            NavTheme.drawGlassButton(ctx, this.font, r5[0], r5[1], r5[2], r5[3],
+                    "地名", hov, this.placeEditMode, NavTheme.SIGN_BLUE);
+        }
+
         // Pill 4: Refresh Icon Button
         int[] r4 = toolbarPillBounds(4);
         if (r4[0] + r4[2] <= maxPillRight) {
@@ -955,7 +1161,7 @@ public class MapScreen extends Screen {
         double pz = (client != null && client.player != null) ? client.player.getZ() : this.viewCZ;
 
         for (int i = 0; i < maxRows; i++) {
-            RailwayIndex.StationNode st = this.searchMatches.get(i);
+            SearchItem item = this.searchMatches.get(i);
             int ry = sy + 4 + i * rowH;
             boolean hov = mouseX >= sx + 3 && mouseX < sx + sw - 3 && mouseY >= ry && mouseY < ry + rowH;
             if (hov) {
@@ -965,6 +1171,27 @@ public class MapScreen extends Screen {
                 ctx.fill(sx + 10, ry, sx + sw - 10, ry + 1, NavTheme.divider());
             }
 
+            if (item.place != null) {
+                MapPlaceStore.Place pl = item.place;
+                int plCol = NavTheme.opaque(pl.rgb());
+                ctx.fill(sx + 10, ry + 8, sx + 17, ry + 15, NavTheme.isLight() ? 0xFFFFFFFF : 0xFF0F172A);
+                ctx.fill(sx + 11, ry + 9, sx + 16, ry + 14, plCol);
+
+                double dist = Math.hypot(pl.x - px, pl.z - pz);
+                String distStr = NavText.distance(dist);
+                int dw = this.font.width(distStr);
+
+                String name = NavTheme.truncate(this.font, pl.name, sw - dw - 34);
+                NavTheme.drawText(ctx, this.font, name, sx + 22, ry + 4,
+                        hov ? NavTheme.textAccent() : NavTheme.textPrimary());
+                NavTheme.drawText(ctx, this.font, distStr, sx + sw - 8 - dw, ry + 4, NavTheme.textGreen());
+                String cat = MapPlaceStore.PALETTE_NAMES[MapPlaceStore.clampColor(pl.colorIndex)];
+                NavTheme.drawText(ctx, this.font, "地名 · " + cat + " (" + pl.x + ", " + pl.z + ")",
+                        sx + 22, ry + 14, NavTheme.textMuted());
+                continue;
+            }
+
+            RailwayIndex.StationNode st = item.station;
             // Station colored ring dot
             int stCol = NavTheme.opaque(st.color);
             ctx.fill(sx + 10, ry + 8, sx + 17, ry + 15, NavTheme.isLight() ? 0xFFFFFFFF : 0xFF0F172A);
@@ -1368,6 +1595,221 @@ public class MapScreen extends Screen {
         ctx.fill(x - 4, y - 4, x + 5, y + 5, 0xFF0F172A);
         ctx.fill(x - 3, y - 3, x + 4, y + 4, 0xFFFFFFFF);
         ctx.fill(x - 2, y - 2, x + 3, y + 3, color);
+    }
+
+    private void drawPlaceLabels(GuiGraphics ctx, int mouseX, int mouseY) {
+        this.renderedPlaces.clear();
+        this.hoveredPlace = null;
+        List<MapPlaceStore.Place> list = MapPlaceStore.get().all();
+        if (list.isEmpty()) {
+            return;
+        }
+        int cx = mapCX();
+        int cy = mapCY();
+        double zZ = zoomZ();
+        boolean light = NavTheme.isLight();
+        List<int[]> occupied = new ArrayList<>();
+
+        for (MapPlaceStore.Place pl : list) {
+            int sx = (int) Math.round(cx + (pl.x - this.viewCX) * this.zoom);
+            int sy = (int) Math.round(cy + (pl.z - this.viewCZ) * zZ);
+            if (sx < -120 || sx > this.width + 120 || sy < TOP - 30 || sy > this.height + 30) {
+                continue;
+            }
+            int tw = this.font.width(pl.name);
+            int pw = tw + 15;
+            int ph = 14;
+            int px = sx - pw / 2;
+            int py = sy - ph - 4;
+
+            boolean hov = mouseX >= px - 2 && mouseX <= px + pw + 2 && mouseY >= py - 2 && mouseY <= sy + 4;
+            boolean overlaps = false;
+            if (!hov) {
+                for (int[] r : occupied) {
+                    if (px < r[0] + r[2] + 4 && px + pw + 4 > r[0] && py < r[1] + r[3] + 3 && py + ph + 3 > r[1]) {
+                        overlaps = true;
+                        break;
+                    }
+                }
+            }
+            int col = NavTheme.opaque(pl.rgb());
+            // Pin dot at exact world coordinate
+            ctx.fill(sx - 3, sy - 3, sx + 3, sy + 3, light ? 0xFFFFFFFF : 0xFF0F172A);
+            ctx.fill(sx - 2, sy - 2, sx + 2, sy + 2, col);
+
+            if (overlaps && !this.placeEditMode) {
+                this.renderedPlaces.add(new RenderedPlace(pl, sx - 5, sy - 5, 10, 10));
+                continue;
+            }
+            occupied.add(new int[]{px, py, pw, ph});
+
+            int bg = hov
+                    ? (light ? 0xF5FFFFFF : 0xF21E293B)
+                    : (light ? 0xE6F8FAFC : 0xD80F172A);
+            int border = (hov || this.placeEditMode) ? col : (light ? 0x6694A3B8 : 0x55475569);
+            NavTheme.fillRoundedRect(ctx, px, py, pw, ph, bg);
+            ctx.fill(px + 1, py, px + pw - 1, py + 1, border);
+            ctx.fill(px + 1, py + ph - 1, px + pw - 1, py + ph, border);
+            ctx.fill(px, py + 1, px + 1, py + ph - 1, border);
+            ctx.fill(px + pw - 1, py + 1, px + pw, py + ph - 1, border);
+
+            // Colored accent bar + crisp label
+            ctx.fill(px + 3, py + 3, px + 6, py + ph - 3, col);
+            int txtCol = light ? 0xFF0F172A : 0xFFF8FAFC;
+            NavTheme.drawText(ctx, this.font, pl.name, px + 9, py + 3, txtCol);
+
+            // Small downward pointer tick
+            ctx.fill(sx - 1, py + ph, sx + 1, py + ph + 2, border);
+
+            this.renderedPlaces.add(new RenderedPlace(pl, px, py, pw, ph + 6));
+            if (hov) {
+                this.hoveredPlace = pl;
+            }
+        }
+    }
+
+    private MapPlaceStore.Place findPlaceAtScreen(double mx, double my) {
+        for (int i = this.renderedPlaces.size() - 1; i >= 0; i--) {
+            RenderedPlace rp = this.renderedPlaces.get(i);
+            if (mx >= rp.x - 2 && mx <= rp.x + rp.w + 2 && my >= rp.y - 2 && my <= rp.y + rp.h + 2) {
+                return rp.place;
+            }
+        }
+        return null;
+    }
+
+    private void openPlaceEditor(MapPlaceStore.Place existing, int worldX, int worldZ, double clickX, double clickY) {
+        this.placeEditorOpen = true;
+        this.placeEditId = existing != null ? existing.id : null;
+        this.placeEditWorldX = existing != null ? existing.x : worldX;
+        this.placeEditWorldZ = existing != null ? existing.z : worldZ;
+        this.placeEditColor = existing != null ? existing.colorIndex : this.placeEditColor;
+
+        int pw = 216;
+        int ph = 104;
+        int ex = (int) Math.round(clickX) + 12;
+        int ey = (int) Math.round(clickY) - 24;
+        if (ex + pw > this.width - 42) ex = (int) Math.round(clickX) - pw - 12;
+        if (ex < 12) ex = 12;
+        if (ey + ph > this.height - 32) ey = this.height - ph - 32;
+        if (ey < 44) ey = 44;
+        this.placeEditorScreenX = ex;
+        this.placeEditorScreenY = ey;
+
+        if (this.searchBox != null) {
+            this.searchBox.setFocused(false);
+            this.searchOpen = false;
+        }
+        if (this.placeNameBox != null) {
+            this.placeNameBox.setX(ex + 14);
+            this.placeNameBox.setY(ey + 30);
+            this.placeNameBox.setWidth(pw - 28);
+            this.placeNameBox.setValue(existing != null ? existing.name : "");
+            this.placeNameBox.setFocused(true);
+            this.setFocused(this.placeNameBox);
+        }
+    }
+
+    private void closePlaceEditor() {
+        this.placeEditorOpen = false;
+        this.placeEditId = null;
+        this.rectPlaceEditor = null;
+        if (this.placeNameBox != null) {
+            this.placeNameBox.setFocused(false);
+        }
+        this.setFocused(null);
+    }
+
+    private void submitPlaceEditor() {
+        if (!this.placeEditorOpen || this.placeNameBox == null) {
+            return;
+        }
+        String raw = this.placeNameBox.getValue();
+        String saved = MapPlaceStore.get().savePlace(
+                Minecraft.getInstance(),
+                this.placeEditId,
+                this.placeEditWorldX,
+                this.placeEditWorldZ,
+                this.placeEditColor,
+                raw
+        );
+        if (saved == null) {
+            this.statusText = "请输入地名后再保存";
+            return;
+        }
+        boolean synced = MapPlaceStore.get().isServerSynced();
+        this.statusText = (this.placeEditId != null ? "已更新地名: " : "已添加地名: ") + saved
+                + " (" + this.placeEditWorldX + ", " + this.placeEditWorldZ + ")"
+                + (synced ? " [已同步全服]" : " [本地已保存]");
+        this.lastPlaceCount = MapPlaceStore.get().all().size();
+        updateSearchMatches();
+        closePlaceEditor();
+    }
+
+    private void drawPlaceEditorPopup(GuiGraphics ctx, int mouseX, int mouseY, float delta) {
+        int pw = 216;
+        int ph = 104;
+        int ex = this.placeEditorScreenX;
+        int ey = this.placeEditorScreenY;
+        this.rectPlaceEditor = new int[]{ex, ey, pw, ph};
+
+        NavTheme.drawGlassPanel(ctx, ex, ey, pw, ph, NavTheme.borderBright(), 0);
+
+        String title = (this.placeEditId != null ? "编辑地名" : "添加地名")
+                + " (" + this.placeEditWorldX + ", " + this.placeEditWorldZ + ")";
+        NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, title, pw - 22), ex + 10, ey + 9, NavTheme.textPrimary());
+
+        // Input field box
+        int ix = ex + 10;
+        int iy = ey + 25;
+        int iw = pw - 20;
+        int ih = 20;
+        NavTheme.fillRoundedRect(ctx, ix, iy, iw, ih, NavTheme.isLight() ? 0xFFF1F5F9 : 0xFF0B1220);
+        ctx.fill(ix + 1, iy, ix + iw - 1, iy + 1, NavTheme.borderBright());
+        ctx.fill(ix + 1, iy + ih - 1, ix + iw - 1, iy + ih, NavTheme.borderBright());
+        if (this.placeNameBox != null) {
+            this.placeNameBox.setX(ix + 5);
+            this.placeNameBox.setY(iy + 6);
+            this.placeNameBox.setWidth(iw - 10);
+            renderCleanEditBox(ctx, this.placeNameBox, ix + 5, iy + 6, iw - 10, "输入地名，回车保存...", mouseX, mouseY, delta);
+        }
+
+        // 5 Color category selector pills
+        int cy = ey + 52;
+        int cw = (pw - 20 - 16) / MapPlaceStore.PALETTE.length;
+        for (int i = 0; i < MapPlaceStore.PALETTE.length; i++) {
+            int cx = ex + 10 + i * (cw + 4);
+            int[] cr = new int[]{cx, cy, cw, 18};
+            this.rectPlaceColorBtns[i] = cr;
+            boolean sel = this.placeEditColor == i;
+            boolean hov = hitRect(cr, mouseX, mouseY);
+            int col = MapPlaceStore.PALETTE[i];
+            NavTheme.drawGlassButton(ctx, this.font, cx, cy, cw, 18,
+                    MapPlaceStore.PALETTE_NAMES[i], hov, sel, col);
+        }
+
+        // Bottom action buttons: 保存 / 删除(编辑时) / 取消
+        int by = ey + 77;
+        int bh = 20;
+        if (this.placeEditId != null) {
+            this.rectPlaceSaveBtn = new int[]{ex + 10, by, 72, bh};
+            this.rectPlaceDeleteBtn = new int[]{ex + 86, by, 56, bh};
+            this.rectPlaceCancelBtn = new int[]{ex + 146, by, 60, bh};
+            NavTheme.drawGlassButton(ctx, this.font, 0 + this.rectPlaceSaveBtn[0], by, 72, bh,
+                    "保存", hitRect(this.rectPlaceSaveBtn, mouseX, mouseY), true, NavTheme.SIGN_GREEN);
+            NavTheme.drawGlassButton(ctx, this.font, this.rectPlaceDeleteBtn[0], by, 56, bh,
+                    "删除", hitRect(this.rectPlaceDeleteBtn, mouseX, mouseY), true, NavTheme.SIGN_RED);
+            NavTheme.drawGlassButton(ctx, this.font, this.rectPlaceCancelBtn[0], by, 60, bh,
+                    "取消", hitRect(this.rectPlaceCancelBtn, mouseX, mouseY), false, 0);
+        } else {
+            this.rectPlaceSaveBtn = new int[]{ex + 10, by, 122, bh};
+            this.rectPlaceDeleteBtn = null;
+            this.rectPlaceCancelBtn = new int[]{ex + 138, by, 68, bh};
+            NavTheme.drawGlassButton(ctx, this.font, this.rectPlaceSaveBtn[0], by, 122, bh,
+                    "保存地名 (回车)", hitRect(this.rectPlaceSaveBtn, mouseX, mouseY), true, NavTheme.SIGN_GREEN);
+            NavTheme.drawGlassButton(ctx, this.font, this.rectPlaceCancelBtn[0], by, 68, bh,
+                    "取消", hitRect(this.rectPlaceCancelBtn, mouseX, mouseY), false, 0);
+        }
     }
 
     private RailwayIndex.StationNode drawStationsAndFindHover(GuiGraphics ctx, int mouseX, int mouseY) {
@@ -1860,6 +2302,20 @@ public class MapScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (this.placeEditorOpen && this.placeNameBox != null) {
+            if (keyCode == 256) {
+                closePlaceEditor();
+                return true;
+            }
+            if (keyCode == 257 || keyCode == 335) {
+                submitPlaceEditor();
+                return true;
+            }
+            if (this.placeNameBox.keyPressed(keyCode, scanCode, modifiers)) {
+                return true;
+            }
+            return true;
+        }
         if (this.searchBox != null && this.searchBox.isFocused()) {
             // ESC unfocuses search bar first instead of closing map
             if (keyCode == 256) {
@@ -1870,13 +2326,18 @@ public class MapScreen extends Screen {
             }
             // ENTER picks top search result immediately
             if ((keyCode == 257 || keyCode == 335) && !this.searchMatches.isEmpty()) {
-                selectStationFromSearch(this.searchMatches.get(0));
+                selectSearchItem(this.searchMatches.get(0));
                 return true;
             }
             if (this.searchBox.keyPressed(keyCode, scanCode, modifiers)) {
                 return true;
             }
             // Consume letter keys while typing so 'E'/'N' won't accidentally close the screen
+            return true;
+        }
+        if (keyCode == 256 && this.placeEditMode) {
+            this.placeEditMode = false;
+            this.statusText = "已退出地名标注模式";
             return true;
         }
         if (keyCode == 256 && this.lineFilterOpen) {
@@ -1888,6 +2349,9 @@ public class MapScreen extends Screen {
 
     @Override
     public boolean charTyped(char codePoint, int modifiers) {
+        if (this.placeEditorOpen && this.placeNameBox != null) {
+            return this.placeNameBox.charTyped(codePoint, modifiers);
+        }
         if (this.searchBox != null && this.searchBox.isFocused()) {
             return this.searchBox.charTyped(codePoint, modifiers);
         }
@@ -1896,6 +2360,49 @@ public class MapScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (this.placeEditorOpen) {
+            if (button == 1) {
+                closePlaceEditor();
+                return true;
+            }
+            if (button == 0) {
+                if (this.rectPlaceEditor != null && hitRect(this.rectPlaceEditor, mouseX, mouseY)) {
+                    if (this.placeNameBox != null && this.placeNameBox.mouseClicked(mouseX, mouseY, button)) {
+                        this.setFocused(this.placeNameBox);
+                        this.placeNameBox.setFocused(true);
+                        return true;
+                    }
+                    for (int i = 0; i < this.rectPlaceColorBtns.length; i++) {
+                        if (hitRect(this.rectPlaceColorBtns[i], mouseX, mouseY)) {
+                            this.placeEditColor = i;
+                            return true;
+                        }
+                    }
+                    if (hitRect(this.rectPlaceSaveBtn, mouseX, mouseY)) {
+                        submitPlaceEditor();
+                        return true;
+                    }
+                    if (this.rectPlaceDeleteBtn != null && hitRect(this.rectPlaceDeleteBtn, mouseX, mouseY)) {
+                        String delId = this.placeEditId;
+                        if (MapPlaceStore.get().deletePlace(Minecraft.getInstance(), delId)) {
+                            this.statusText = "已删除地名" + (MapPlaceStore.get().isServerSynced() ? " [已同步全服]" : "");
+                            this.lastPlaceCount = MapPlaceStore.get().all().size();
+                            updateSearchMatches();
+                        }
+                        closePlaceEditor();
+                        return true;
+                    }
+                    if (hitRect(this.rectPlaceCancelBtn, mouseX, mouseY)) {
+                        closePlaceEditor();
+                        return true;
+                    }
+                    return true;
+                }
+                // Clicked outside editor popup: close popup
+                closePlaceEditor();
+                return true;
+            }
+        }
         if (button == 0) {
             // 1. Search Dropdown click (highest priority)
             if (shouldShowSearchDropdown()) {
@@ -1908,7 +2415,7 @@ public class MapScreen extends Screen {
                 if (mouseX >= sx && mouseX < sx + sw && mouseY >= sy && mouseY < sy + dh) {
                     int row = (int) ((mouseY - (sy + 4)) / rowH);
                     if (row >= 0 && row < maxRows) {
-                        selectStationFromSearch(this.searchMatches.get(row));
+                        selectSearchItem(this.searchMatches.get(row));
                         return true;
                     }
                 }
@@ -1984,6 +2491,18 @@ public class MapScreen extends Screen {
                             NavigationSession.get().startMixed(this.index, this.previewPlan);
                         }
                     }
+                }
+                return true;
+            }
+            int[] r5 = toolbarPillBounds(5);
+            if (r5 != null && r5[0] + r5[2] <= maxPillRight && hitRect(r5, mouseX, mouseY)) {
+                this.placeEditMode = !this.placeEditMode;
+                if (this.placeEditMode) {
+                    this.segmentMode = false;
+                    this.statusText = "地名模式: 左键地图任意处写地名 · 点击已有地名编辑/删除 · ESC退出";
+                } else {
+                    closePlaceEditor();
+                    this.statusText = "已退出地名标注模式";
                 }
                 return true;
             }
@@ -2098,6 +2617,16 @@ public class MapScreen extends Screen {
         }
 
         if (button == 1) {
+            if (this.placeEditMode) {
+                MapPlaceStore.Place hitPl = findPlaceAtScreen(mouseX, mouseY);
+                if (hitPl != null) {
+                    openPlaceEditor(hitPl, hitPl.x, hitPl.z, mouseX, mouseY);
+                } else {
+                    this.placeEditMode = false;
+                    this.statusText = "已退出地名标注模式";
+                }
+                return true;
+            }
             if (this.segmentMode && !this.waypoints.isEmpty()) {
                 undoWaypoint();
             } else {
@@ -2116,7 +2645,16 @@ public class MapScreen extends Screen {
             if (dragDist < 5.0) {
                 this.velX = 0.0;
                 this.velZ = 0.0;
-                if (this.segmentMode) {
+                if (this.placeEditMode) {
+                    MapPlaceStore.Place hitPl = findPlaceAtScreen(this.pressX, this.pressY);
+                    if (hitPl != null) {
+                        openPlaceEditor(hitPl, hitPl.x, hitPl.z, this.pressX, this.pressY);
+                    } else {
+                        int wx = (int) Math.round(this.viewCX + (this.pressX - mapCX()) / this.zoom);
+                        int wz = (int) Math.round(this.viewCZ + (this.pressY - mapCY()) / zoomZ());
+                        openPlaceEditor(null, wx, wz, this.pressX, this.pressY);
+                    }
+                } else if (this.segmentMode) {
                     addWaypoint(this.pressX, this.pressY);
                 } else {
                     clickSetDestination(this.pressX, this.pressY);
@@ -2206,12 +2744,21 @@ public class MapScreen extends Screen {
         }
         double wx = this.viewCX + (mx - mapCX()) / this.zoom;
         double wz = this.viewCZ + (my - mapCY()) / zoomZ();
-        RailwayIndex.StationNode nearest = this.index.nearest(wx, client.player.getY(), wz, Math.max(24.0, 12.0 / this.zoom));
+        MapPlaceStore.Place hitPlace = findPlaceAtScreen(mx, my);
+        RailwayIndex.StationNode nearest = hitPlace == null
+                ? this.index.nearest(wx, client.player.getY(), wz, Math.max(24.0, 12.0 / this.zoom))
+                : null;
         double tx;
         double ty;
         double tz;
         String name;
-        if (nearest != null) {
+        if (hitPlace != null) {
+            this.destStationId = null;
+            tx = hitPlace.x;
+            tz = hitPlace.z;
+            ty = WalkPlanner.surfaceY(client.level, tx, tz, client.player.getY());
+            name = hitPlace.name;
+        } else if (nearest != null) {
             this.destStationId = nearest.id;
             tx = nearest.x;
             ty = nearest.y;
@@ -2256,6 +2803,8 @@ public class MapScreen extends Screen {
     private void toggleSegmentMode() {
         this.segmentMode = !this.segmentMode;
         if (this.segmentMode) {
+            this.placeEditMode = false;
+            closePlaceEditor();
             this.statusText = "分段标点已开启：左键依次添加途经点，右键撤销上一点";
         } else if (this.waypoints.isEmpty()) {
             this.statusText = "分段标点已关闭";
@@ -2300,6 +2849,7 @@ public class MapScreen extends Screen {
                 + (this.segmentPlan != null
                 ? " | 总里程 " + Math.round(this.segmentPlan.totalDistance) + "m | 约 "
                   + Math.max(1, (int) Math.ceil(this.segmentPlan.estSeconds / 60.0)) + " 分钟"
+                  + planChain(this.segmentPlan)
                 : " | 路径规划中...");
     }
 

@@ -1,6 +1,7 @@
 package com.metronav.nav;
 
 import com.metronav.MetroNavConfig;
+import com.metronav.map.MapCache;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -41,6 +42,19 @@ public final class RoadGraph {
         /** (x, y, z) 是否属于铺装路面（混凝土/沥青/石砖/碎石等），驾车模式优先走铺装道路。 */
         default boolean isRoadSurface(int x, int y, int z) {
             return true;
+        }
+        /** 已加载区块中 (x, z) 的地表高程提示（用于自然山地目标点吸附，未知返回 NaN）。 */
+        default double surfaceHintY(int x, int z) {
+            return Double.NaN;
+        }
+    }
+
+    /** 抽象远景地图颜色+高度查询接口（对接 MapCache Xaero 缓存，用于超出已加载区块的跨城沿路寻路与避障）。 */
+    interface PixelSource {
+        int sampleABGR(int x, int z);
+
+        default int sampleHeight(int x, int z) {
+            return Integer.MIN_VALUE;
         }
     }
 
@@ -140,12 +154,43 @@ public final class RoadGraph {
                     || id.contains("deepslate")
                     || id.contains("blackstone")
                     || id.contains("andesite")
+                    || id.contains("diorite")
+                    || id.contains("granite")
+                    || id.contains("tuff")
+                    || id.contains("calcite")
                     || id.contains("terracotta")
                     || id.contains("brick")
                     || id.contains("gravel")
                     || id.contains("quartz")
                     || id.contains("basalt")
-                    || id.contains("wool");
+                    || id.contains("wool")
+                    || id.contains("path")
+                    || id.contains("sandstone")
+                    || id.contains("cobble")
+                    || id.contains("slab")
+                    || id.contains("smooth")
+                    || id.contains("polished")
+                    || id.contains("planks")
+                    || id.contains("clay")
+                    || id.contains("mud")
+                    || id.contains("tile")
+                    || id.contains("marble")
+                    || id.contains("highway")
+                    || id.contains("lane")
+                    || id.contains("stripe")
+                    || id.contains("crosswalk")
+                    || id.contains("curb")
+                    || id.contains("sidewalk")
+                    || id.contains("obsidian")
+                    || id.contains("coal_block");
+        }
+
+        @Override
+        public double surfaceHintY(int x, int z) {
+            if (!hasChunk(x >> 4, z >> 4)) {
+                return Double.NaN;
+            }
+            return WalkPlanner.surfaceY(level, x + 0.5, z + 0.5, Double.NaN);
         }
 
         private static boolean isHazard(BlockState s) {
@@ -262,14 +307,14 @@ public final class RoadGraph {
 
     public static boolean TRACE = false;
 
-    private static final double MAX_HORIZON = 216.0;
-    private static final long MAX_SEARCH_NANOS = 60_000_000L; // 单次寻路硬上限 60ms，兼顾高架桥长距规划与零卡顿
+    private static final double MAX_HORIZON = 240.0;
+    private static final long MAX_SEARCH_NANOS = 140_000_000L; // 单次寻路硬上限 140ms，免疫 GC 抖动并兼顾长距道路/自然山地规划
     private static final double STEP_TOL = 0.16;
     private static final double WALL_PENALTY = 0.65;
     private static final double HEURISTIC_WEIGHT = 1.15;
     private static final int[] STAND_DY_ORDER = {0, -1, 1, -2, 2, -3, -4, 3, -5, -6};
-    /** 驾车模式严格锁定当前高架/地面高程层，只允许 ±1 格连续坡道，绝不穿透桥面掉到下层道路。 */
-    private static final int[] DRIVE_DY_ORDER = {0, -1, 1};
+    /** 驾车模式锁定所在高架/地面层，允许 spacing=2 在自然 45° 连续坡道上爬坡/下坡（单格校验仍严格由 canStep 把关）。 */
+    private static final int[] DRIVE_DY_ORDER = {0, -1, 1, -2, 2};
 
     private static void trace(String msg) {
         if (TRACE) {
@@ -296,16 +341,35 @@ public final class RoadGraph {
         if (level == null || !cfg.autoRoad) {
             return null;
         }
-        return findPath(new ClientLevelWorld(level), profile, ax, ay, az, bx, by, bz,
+        PixelSource mapPixels = (profile != null && profile.vehicle && MapCache.get().hasRegionTiles())
+                ? new PixelSource() {
+                    @Override
+                    public int sampleABGR(int x, int z) {
+                        return MapCache.get().sampleMapABGR(x, z);
+                    }
+
+                    @Override
+                    public int sampleHeight(int x, int z) {
+                        return MapCache.get().sampleMapHeight(x, z);
+                    }
+                }
+                : null;
+        return findPath(new ClientLevelWorld(level), mapPixels, profile, ax, ay, az, bx, by, bz,
                 cfg.roadSpacing, cfg.roadMaxNodes, headingX, headingZ);
     }
 
     static Result findPath(GridWorld world, Profile profile, double ax, double ay, double az,
                            double bx, double by, double bz, int configSpacing, int configMaxNodes) {
-        return findPath(world, profile, ax, ay, az, bx, by, bz, configSpacing, configMaxNodes, Double.NaN, Double.NaN);
+        return findPath(world, null, profile, ax, ay, az, bx, by, bz, configSpacing, configMaxNodes, Double.NaN, Double.NaN);
     }
 
     static Result findPath(GridWorld world, Profile profile, double ax, double ay, double az,
+                           double bx, double by, double bz, int configSpacing, int configMaxNodes,
+                           double headingX, double headingZ) {
+        return findPath(world, null, profile, ax, ay, az, bx, by, bz, configSpacing, configMaxNodes, headingX, headingZ);
+    }
+
+    static Result findPath(GridWorld world, PixelSource mapPixels, Profile profile, double ax, double ay, double az,
                            double bx, double by, double bz, int configSpacing, int configMaxNodes,
                            double headingX, double headingZ) {
         if (world == null) {
@@ -315,11 +379,31 @@ public final class RoadGraph {
         if (straight < 1.0) {
             return null;
         }
-        if (!world.hasChunk((int) Math.floor(ax) >> 4, (int) Math.floor(az) >> 4)) {
+        boolean startLoaded = world.hasChunk((int) Math.floor(ax) >> 4, (int) Math.floor(az) >> 4);
+        boolean goalLoaded = world.hasChunk((int) Math.floor(bx) >> 4, (int) Math.floor(bz) >> 4);
+
+        // 驾车远距离/跨未加载区块（含分段导航第 2、3 段起点也在未加载区块）：
+        // 先用 Xaero 高度图+全样式道路宏观 A* 绕开建筑并沿路规划，再对已加载近景用 3D 碰撞箱细化避障！
+        if (profile.vehicle && mapPixels != null && (!startLoaded || !goalLoaded || straight > 145.0)) {
+            Result hybrid = findHybridDrivePath(world, mapPixels, ax, ay, az, bx, by, bz,
+                    configSpacing, configMaxNodes, headingX, headingZ);
+            if (hybrid != null) {
+                return hybrid;
+            }
+        }
+        if (!startLoaded) {
             return null;
         }
 
-        boolean goalLoaded = world.hasChunk((int) Math.floor(bx) >> 4, (int) Math.floor(bz) >> 4);
+        return findLocalPath(world, profile, ax, ay, az, bx, by, bz, goalLoaded,
+                configSpacing, configMaxNodes, headingX, headingZ);
+    }
+
+    private static Result findLocalPath(GridWorld world, Profile profile, double ax, double ay, double az,
+                                        double bx, double by, double bz, boolean goalLoaded,
+                                        int configSpacing, int configMaxNodes,
+                                        double headingX, double headingZ) {
+        double straight = Math.hypot(bx - ax, bz - az);
         double aimX = bx;
         double aimZ = bz;
         if (straight > MAX_HORIZON) {
@@ -339,7 +423,7 @@ public final class RoadGraph {
         for (int attempt = 0; attempt < spacingPlan.length; attempt++) {
             int spacing = spacingPlan[attempt];
             double span = Math.hypot(aimX - ax, aimZ - az);
-            double margin = Math.min(72.0, 28.0 + span * 0.25 + attempt * 18.0);
+            double margin = Math.min(80.0, 28.0 + span * 0.25 + attempt * 18.0);
             Window w = new Window(world, ax, az, aimX, aimZ, margin, spacing, profile);
             if (w.nodeCount() > (long) maxNodes * 3L) {
                 trace("attempt=" + attempt + " spacing=" + spacing + " window too big: " + w.nodeCount());
@@ -374,15 +458,702 @@ public final class RoadGraph {
     }
 
     /**
+     * 宏观 Xaero 地图道路规划 + 微观 ClientLevel 3D 避障无缝拼接：
+     * 彻底解决远距离驾车后半段超出已加载区块时拉直线穿楼/偏离道路的问题。
+     */
+    private static Result findHybridDrivePath(GridWorld world, PixelSource mapPixels,
+                                              double ax, double ay, double az,
+                                              double bx, double by, double bz,
+                                              int configSpacing, int configMaxNodes,
+                                              double headingX, double headingZ) {
+        List<double[]> mapPts = findMapRoadPath(mapPixels, ax, az, bx, bz, ay, by);
+        if (mapPts == null || mapPts.size() < 2) {
+            return null;
+        }
+
+        // 在全局地图道路上找到玩家前方约 115 格内最后一个位于已加载区块的交接点 H
+        int handoffIdx = -1;
+        double accum = 0.0;
+        for (int i = 1; i < mapPts.size(); i++) {
+            double[] prev = mapPts.get(i - 1);
+            double[] cur = mapPts.get(i);
+            accum += Math.hypot(cur[0] - prev[0], cur[2] - prev[2]);
+            if (accum > 118.0) {
+                break;
+            }
+            if (world.hasChunk((int) Math.floor(cur[0]) >> 4, (int) Math.floor(cur[2]) >> 4)) {
+                handoffIdx = i;
+            } else {
+                break;
+            }
+        }
+
+        List<double[]> stitched = new ArrayList<>();
+        int visited = 0;
+        double roadY = ay;
+        boolean usedNear = false;
+
+        if (handoffIdx >= 1) {
+            double[] h = mapPts.get(handoffIdx);
+            // 传入交接点真实高度 h[1]（非 ay），避免自然地形上下坡时近景 3D 避障目标吸附失败
+            double goalY = h[1];
+            double surfH = world.surfaceHintY((int) Math.floor(h[0]), (int) Math.floor(h[2]));
+            if (!Double.isNaN(surfH) && Math.abs(surfH - goalY) <= 6.0) {
+                goalY = surfH;
+            }
+            Result near = findLocalPath(world, Profile.DRIVE, ax, ay, az, h[0], goalY, h[2], true,
+                    configSpacing, Math.min(configMaxNodes, 12000), headingX, headingZ);
+            if (near != null && near.points != null && near.points.size() >= 2) {
+                stitched.addAll(near.points);
+                visited = near.visited;
+                roadY = near.points.get(near.points.size() - 1)[1];
+                usedNear = true;
+            }
+        }
+
+        if (!usedNear) {
+            if (world.hasChunk((int) Math.floor(ax) >> 4, (int) Math.floor(az) >> 4)) {
+                double sy = standY(world, (int) Math.floor(ax), (int) Math.floor(az), ay, Profile.DRIVE.height, true);
+                if (!Double.isNaN(sy)) {
+                    roadY = sy;
+                }
+            }
+            stitched.add(new double[]{ax, roadY, az});
+            handoffIdx = 0;
+        }
+
+        // 拼接远景道路点（优先保留 Xaero 精确高度 + 已加载路段真实贴地高度）
+        for (int i = handoffIdx + 1; i < mapPts.size(); i++) {
+            double[] mp = mapPts.get(i);
+            double[] last = stitched.get(stitched.size() - 1);
+            if (Math.hypot(mp[0] - last[0], mp[2] - last[2]) < 2.0) {
+                continue;
+            }
+            double py = mp[1];
+            int mx = (int) Math.floor(mp[0]);
+            int mz = (int) Math.floor(mp[2]);
+            if (world.hasChunk(mx >> 4, mz >> 4)) {
+                double gy = standY(world, mx, mz, roadY, Profile.DRIVE.height, true);
+                if (!Double.isNaN(gy)) {
+                    py = gy;
+                    roadY = gy;
+                }
+            } else {
+                roadY = py;
+            }
+            stitched.add(new double[]{mp[0], py, mp[2]});
+        }
+
+        if (stitched.size() < 2) {
+            return null;
+        }
+        boolean hasFarTail = handoffIdx < mapPts.size() - 1;
+        return new Result(stitched, polyLength(stitched), visited, 4, true, hasFarTail);
+    }
+
+    private static boolean isMapGrass(int abgr) {
+        int r = abgr & 0xFF;
+        int g = (abgr >> 8) & 0xFF;
+        int b = (abgr >> 16) & 0xFF;
+        return g > r + 10 && g > b + 12;
+    }
+
+    private static boolean isMapWater(int abgr) {
+        int a = (abgr >>> 24) & 0xFF;
+        if (a < 128) {
+            return false;
+        }
+        int r = abgr & 0xFF;
+        int g = (abgr >> 8) & 0xFF;
+        int b = (abgr >> 16) & 0xFF;
+        return b > r + 24 && b > g + 16;
+    }
+
+    /** 通用全样式铺装路面识别（不限颜色深浅：黑沥青、深灰、中灰、浅灰石砖/平滑石/安山岩、白线均视为路面）。 */
+    static boolean isMapPavedAnyStyle(int abgr) {
+        int a = (abgr >>> 24) & 0xFF;
+        if (a < 128 || isMapGrass(abgr) || isMapWater(abgr)) {
+            return false;
+        }
+        int r = abgr & 0xFF;
+        int g = (abgr >> 8) & 0xFF;
+        int b = (abgr >> 16) & 0xFF;
+        int mx = Math.max(r, Math.max(g, b));
+        int mn = Math.min(r, Math.min(g, b));
+        return (mx - mn) <= 38;
+    }
+
+    static boolean isMapAsphalt(int abgr) {
+        return isMapPavedAnyStyle(abgr);
+    }
+
+    private static final class MapCellEval {
+        int refH;
+        double surfMult;
+        double obsPen;
+        boolean clean;
+    }
+
+    private static boolean evalMapCell(PixelSource px, int cx0, int cz0, int x, int z, int curY, int sp,
+                                       boolean hasHeights, MapCellEval out) {
+        int c = px.sampleABGR(x, z);
+        if ((c >>> 24) < 128 || isMapWater(c)) {
+            return false;
+        }
+        int h = hasHeights ? px.sampleHeight(x, z) : Integer.MIN_VALUE;
+        if (h == Integer.MIN_VALUE) {
+            h = curY;
+        }
+
+        double obsPen = 0.0;
+        boolean clean = true;
+        int refH = curY;
+        boolean curPaved = isMapPavedAnyStyle(px.sampleABGR(cx0, cz0));
+        boolean dstGrass = isMapGrass(c);
+
+        if (hasHeights) {
+            // 逐格步进校验自然坡度 vs 悬崖/树木/墙体：连续 ±1 格自然山坡可正常通行且跟随更新 refH，
+            // 任意单格 >=2 格断崖/陡坎/森林树木/山坡建筑硬阻断，不再在自然地形上“失明穿山”
+            int segSteps = Math.max(1, Math.max(Math.abs(x - cx0), Math.abs(z - cz0)));
+            int prevH = curY;
+            boolean stepRiseJump = false;
+            boolean stepDropCliff = false;
+            for (int s = 1; s <= segSteps; s++) {
+                int sx = cx0 + (x - cx0) * s / segSteps;
+                int sz = cz0 + (z - cz0) * s / segSteps;
+                int sc = px.sampleABGR(sx, sz);
+                if (s < segSteps && isMapWater(sc)) {
+                    return false;
+                }
+                int sh = px.sampleHeight(sx, sz);
+                if (sh == Integer.MIN_VALUE) {
+                    continue;
+                }
+                int stepD = sh - prevH;
+                if (stepD <= -2) {
+                    stepDropCliff = true;
+                    break;
+                }
+                if (stepD >= 2) {
+                    stepRiseJump = true;
+                    break;
+                }
+                prevH = sh;
+            }
+            if (stepDropCliff) {
+                return false; // 悬崖/深沟/河岸硬阻断，绝不冲下悬崖
+            }
+            if (stepRiseJump) {
+                // 草地/树冠/山地悬崖（dstGrass）直接硬阻断；非草地高差（可能是城市高架桥洞/铁路高架）给高额有界代价，
+                // 窄 6-10 格高架桥洞可穿过，而 20+ 格建筑或山体代价极高必然绕行
+                if (dstGrass) {
+                    return false;
+                }
+                obsPen += 75.0;
+                clean = false;
+                refH = curY;
+            } else {
+                refH = h;
+                int dh = Math.abs(h - curY);
+                if (dh >= 1) {
+                    // 自然地形连续平缓坡度给温和爬坡代价，平路优先但不拒绝真实山坡
+                    obsPen += (curPaved && !dstGrass ? 4.5 : 2.0) * dh;
+                }
+            }
+            // 3 格车宽高度校验（±1 格）：自然地形避开单棵树、巨石与陡坎，城区避开墙体/路灯/花坛
+            int[][] cross1 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            int blockedSides = 0;
+            for (int[] o : cross1) {
+                int c2 = px.sampleABGR(x + o[0], z + o[1]);
+                int h2 = px.sampleHeight(x + o[0], z + o[1]);
+                if ((c2 >>> 24) < 128 || isMapWater(c2)) {
+                    obsPen += 22.0;
+                    blockedSides++;
+                    clean = false;
+                } else if (h2 != Integer.MIN_VALUE) {
+                    int d2 = Math.abs(h2 - refH);
+                    if (d2 >= 2) {
+                        obsPen += 22.0;
+                        blockedSides++;
+                        clean = false;
+                    } else if (d2 == 1) {
+                        obsPen += 1.0;
+                    }
+                }
+            }
+            if (blockedSides >= 2 && (!isMapPavedAnyStyle(c) || dstGrass)) {
+                return false; // 自然地形两侧受阻（树丛/窄石缝），车辆无法通过
+            }
+            // 外圈 ±3 格居中裕度：自动远离道路边缘建筑与森林边缘
+            int[][] ring3 = {{3, 0}, {-3, 0}, {0, 3}, {0, -3}};
+            for (int[] o : ring3) {
+                int h3 = px.sampleHeight(x + o[0], z + o[1]);
+                if (h3 != Integer.MIN_VALUE && Math.abs(h3 - refH) >= 2) {
+                    obsPen += 0.75;
+                }
+            }
+        } else {
+            // 无高度图兜底（仅纯像素）：全样式铺装路面（黑/灰/浅灰/石砖/白线）均允许通行，避免草地与高饱和屋顶
+            int cnt = 0;
+            int[][] cross = {{0, 0}, {2, 0}, {-2, 0}, {0, 2}, {0, -2}};
+            for (int[] o : cross) {
+                if (isMapPavedAnyStyle(px.sampleABGR(x + o[0], z + o[1]))) {
+                    cnt++;
+                }
+            }
+            if (cnt < 3) {
+                obsPen += 16.0;
+                clean = false;
+            }
+        }
+
+        double surfMult;
+        if (dstGrass) {
+            surfMult = 4.2;
+            clean = false;
+        } else if (isMapPavedAnyStyle(c)) {
+            surfMult = 1.0;
+        } else {
+            surfMult = 1.5; // 红砖/砂岩/陶瓦/木桥/泥土小径等彩色特色道路同样可顺畅通行
+        }
+        out.refH = refH;
+        out.surfMult = surfMult;
+        out.obsPen = obsPen;
+        out.clean = clean;
+        return true;
+    }
+
+    /** 懒计算并缓存单个宏观地图格点的路面类型、精确高度与周边障碍代价（每格全搜索只算一次）。 */
+    private static byte ensureMapCell(PixelSource px, int idx, int x, int z, boolean hasHeights,
+                                      byte[] cellKind, short[] cellH, float[] cellPen) {
+        byte k = cellKind[idx];
+        if (k != 0) {
+            return k;
+        }
+        int c = px.sampleABGR(x, z);
+        if ((c >>> 24) < 128 || isMapWater(c)) {
+            cellKind[idx] = 1;
+            cellH[idx] = Short.MIN_VALUE;
+            return 1;
+        }
+        int h = hasHeights ? px.sampleHeight(x, z) : Integer.MIN_VALUE;
+        cellH[idx] = (h == Integer.MIN_VALUE) ? Short.MIN_VALUE : (short) h;
+        boolean grass = isMapGrass(c);
+        boolean paved = !grass && isMapPavedAnyStyle(c);
+        float pen = 0f;
+        boolean clean = paved;
+
+        if (hasHeights && h != Integer.MIN_VALUE) {
+            int blockedSides = 0;
+            int[][] cross1 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            for (int[] o : cross1) {
+                int c2 = px.sampleABGR(x + o[0], z + o[1]);
+                int h2 = px.sampleHeight(x + o[0], z + o[1]);
+                if ((c2 >>> 24) < 128 || isMapWater(c2)) {
+                    pen += 22.0f;
+                    blockedSides++;
+                    clean = false;
+                } else if (h2 != Integer.MIN_VALUE) {
+                    int d2 = Math.abs(h2 - h);
+                    if (d2 >= 2) {
+                        pen += 22.0f;
+                        blockedSides++;
+                        clean = false;
+                    } else if (d2 == 1) {
+                        pen += 1.0f;
+                    }
+                }
+            }
+            if (blockedSides >= 2 && (!paved || grass)) {
+                cellKind[idx] = 1;
+                return 1;
+            }
+            int[][] ring3 = {{3, 0}, {-3, 0}, {0, 3}, {0, -3}};
+            for (int[] o : ring3) {
+                int h3 = px.sampleHeight(x + o[0], z + o[1]);
+                if (h3 != Integer.MIN_VALUE && Math.abs(h3 - h) >= 2) {
+                    pen += 0.75f;
+                }
+            }
+        } else if (!hasHeights) {
+            int cnt = 0;
+            int[][] cross = {{0, 0}, {2, 0}, {-2, 0}, {0, 2}, {0, -2}};
+            for (int[] o : cross) {
+                if (isMapPavedAnyStyle(px.sampleABGR(x + o[0], z + o[1]))) {
+                    cnt++;
+                }
+            }
+            if (cnt < 3) {
+                pen += 16.0f;
+                clean = false;
+            }
+        }
+        cellPen[idx] = pen;
+        byte out = grass ? (byte) 5 : (paved ? (clean ? (byte) 2 : (byte) 3) : (byte) 4);
+        cellKind[idx] = out;
+        return out;
+    }
+
+    /** 基于 Xaero 1:1 高度图 + 全样式路面的跨城宏观道路 A*（平铺原语数组零装箱，优先绕行环路避开草坪与建筑，120ms 硬上限）。 */
+    static List<double[]> findMapRoadPath(PixelSource px, double ax, double az,
+                                          double bx, double bz, double ay, double by) {
+        double straight = Math.hypot(bx - ax, bz - az);
+        if (straight < 4.0 || straight > 2600.0) {
+            return null;
+        }
+        final int sp = straight <= 260.0 ? 4 : (straight <= 950.0 ? 6 : 8);
+        // 关键：hw 接近 1.05，确保沿铺装公路绕行（1.0+1.05=2.05）始终优先于硬穿草坪（4.2-1.05=3.15），绝不因贪心拉直而误闯草地/建筑区
+        final double hw = 1.05;
+        int sgx = Math.floorDiv((int) Math.floor(ax), sp);
+        int sgz = Math.floorDiv((int) Math.floor(az), sp);
+        int egx = Math.floorDiv((int) Math.floor(bx), sp);
+        int egz = Math.floorDiv((int) Math.floor(bz), sp);
+
+        // 确认起终点附近确实有地图像素
+        if ((px.sampleABGR(sgx * sp + sp / 2, sgz * sp + sp / 2) >>> 24) < 128
+                || (px.sampleABGR(egx * sp + sp / 2, egz * sp + sp / 2) >>> 24) < 128) {
+            return null;
+        }
+
+        int startH = px.sampleHeight((int) Math.floor(ax), (int) Math.floor(az));
+        boolean hasHeights = startH != Integer.MIN_VALUE;
+        if (!hasHeights) {
+            startH = (int) Math.floor(ay) - 1;
+        }
+
+        // 足够大的搜索边距（短距离紧凑、中长距离覆盖外环路/体育馆环道/跨河大桥）
+        double margin = straight <= 180.0
+                ? Math.max(96.0, straight * 0.8)
+                : Math.min(820.0, Math.max(360.0, straight * 0.85));
+        int gx0 = Math.floorDiv((int) Math.floor(Math.min(ax, bx) - margin), sp);
+        int gx1 = Math.floorDiv((int) Math.ceil(Math.max(ax, bx) + margin), sp);
+        int gz0 = Math.floorDiv((int) Math.floor(Math.min(az, bz) - margin), sp);
+        int gz1 = Math.floorDiv((int) Math.ceil(Math.max(az, bz) + margin), sp);
+        int gw = gx1 - gx0 + 1;
+        int gh = gz1 - gz0 + 1;
+        int totalCells = gw * gh;
+        if (totalCells <= 0 || totalCells > 650_000) {
+            return null;
+        }
+
+        double[] gScore = new double[totalCells];
+        java.util.Arrays.fill(gScore, Double.POSITIVE_INFINITY);
+        int[] came = new int[totalCells];
+        java.util.Arrays.fill(came, -1);
+        short[] reachedH = new short[totalCells];
+        byte[] lastDir = new byte[totalCells];
+
+        // 格点懒缓存（每格最多采样一次周边高度与路面类型，将 sample 次数压缩 10~20 倍）
+        // cellKind: 0=未采样, 1=水域/空/两侧受阻禁行, 2=铺装路面(净), 3=铺装路面(邻障), 4=特色路面, 5=自然草地
+        byte[] cellKind = new byte[totalCells];
+        short[] cellH = new short[totalCells];
+        float[] cellPen = new float[totalCells];
+
+        // 原语最小堆（零装箱，速度比 PriorityQueue<double[]> + HashMap<Long,Double> 快 10x）
+        int heapCap = 4096;
+        double[] heapF = new double[heapCap];
+        double[] heapG = new double[heapCap];
+        int[] heapIdx = new int[heapCap];
+        int heapSize = 0;
+
+        int startIdx = (sgz - gz0) * gw + (sgx - gx0);
+        gScore[startIdx] = 0.0;
+        reachedH[startIdx] = (short) startH;
+        lastDir[startIdx] = -1;
+        heapF[0] = octileDist(sgx * sp, sgz * sp, egx * sp, egz * sp) * hw;
+        heapG[0] = 0.0;
+        heapIdx[0] = startIdx;
+        heapSize = 1;
+
+        long deadline = System.nanoTime() + 240_000_000L;
+        int expanded = 0;
+        int foundIdx = -1;
+
+        while (heapSize > 0 && expanded < 110000) {
+            if ((expanded & 511) == 0 && expanded > 0 && System.nanoTime() > deadline) {
+                break;
+            }
+            int curIdx = heapIdx[0];
+            double curG = heapG[0];
+            heapSize--;
+            if (heapSize > 0) {
+                double lf = heapF[heapSize];
+                double lg = heapG[heapSize];
+                int li = heapIdx[heapSize];
+                int p = 0;
+                int half = heapSize >>> 1;
+                while (p < half) {
+                    int ch = (p << 1) + 1;
+                    int r = ch + 1;
+                    if (r < heapSize && heapF[r] < heapF[ch]) {
+                        ch = r;
+                    }
+                    if (lf <= heapF[ch]) {
+                        break;
+                    }
+                    heapF[p] = heapF[ch];
+                    heapG[p] = heapG[ch];
+                    heapIdx[p] = heapIdx[ch];
+                    p = ch;
+                }
+                heapF[p] = lf;
+                heapG[p] = lg;
+                heapIdx[p] = li;
+            }
+            if (curG > gScore[curIdx] + 1e-6) {
+                continue;
+            }
+            expanded++;
+            int gx = gx0 + (curIdx % gw);
+            int gz = gz0 + (curIdx / gw);
+            int cy = reachedH[curIdx];
+            if (Math.abs(gx - egx) <= 2 && Math.abs(gz - egz) <= 2) {
+                foundIdx = curIdx;
+                break;
+            }
+            byte prevDir = lastDir[curIdx];
+            int cx0 = gx * sp + sp / 2;
+            int cz0 = gz * sp + sp / 2;
+            byte curKind = ensureMapCell(px, curIdx, cx0, cz0, hasHeights, cellKind, cellH, cellPen);
+            boolean curPaved = (curKind == 2 || curKind == 3);
+            for (int di = 0; di < DIRS.length; di++) {
+                int[] d = DIRS[di];
+                int nx = gx + d[0];
+                int nz = gz + d[1];
+                if (nx < gx0 || nx > gx1 || nz < gz0 || nz > gz1) {
+                    continue;
+                }
+                int nIdx = (nz - gz0) * gw + (nx - gx0);
+                int nx0 = nx * sp + sp / 2;
+                int nz0 = nz * sp + sp / 2;
+                byte nk = ensureMapCell(px, nIdx, nx0, nz0, hasHeights, cellKind, cellH, cellPen);
+                if (nk == 1) {
+                    continue;
+                }
+                boolean dstGrass = (nk == 5);
+                boolean dstPaved = (nk == 2 || nk == 3);
+                boolean clean = (nk == 2);
+                double obsPen = cellPen[nIdx];
+                int refH = cy;
+
+                if (hasHeights) {
+                    int h = cellH[nIdx] == Short.MIN_VALUE ? cy : cellH[nIdx];
+                    int mx0 = (cx0 + nx0) >> 1;
+                    int mz0 = (cz0 + nz0) >> 1;
+                    int mh = px.sampleHeight(mx0, mz0);
+                    if (mh == Integer.MIN_VALUE) {
+                        mh = h;
+                    }
+                    int halfSpan = Math.max(1, sp >> 1);
+                    int d1 = mh - cy;
+                    int d2 = h - mh;
+                    // 单步最大允许高差为每格 1 格（半步 <= halfSpan，总差 <= sp），超过即判定为陡崖/树木/墙体
+                    boolean dropCliff = (d1 < -halfSpan) || (d2 < -halfSpan) || (h - cy < -sp);
+                    boolean riseJump = (d1 > halfSpan) || (d2 > halfSpan) || (h - cy > sp);
+                    if (dropCliff) {
+                        continue;
+                    }
+                    if (riseJump) {
+                        if (dstGrass) {
+                            continue; // 自然草地/树冠/山崖硬阻断
+                        }
+                        // 非草地高差（可能是城市铁路/公路高架桥洞）：高代价允许穿过窄桥洞，仍必然绕开 20+ 格建筑
+                        obsPen += 75.0;
+                        clean = false;
+                        refH = cy;
+                    } else {
+                        // 验证陡坡确实是连续 ±1 格而非 2 格垂直台阶（仅在跨度大且高差 >= 2 时抽查）
+                        if (Math.abs(h - cy) >= 2 && sp >= 4) {
+                            int qx = cx0 + (nx0 - cx0) / 3;
+                            int qz = cz0 + (nz0 - cz0) / 3;
+                            int qh = px.sampleHeight(qx, qz);
+                            if (qh != Integer.MIN_VALUE) {
+                                int qd = qh - cy;
+                                if (qd <= -2 || (qd >= 2 && dstGrass)) {
+                                    continue;
+                                }
+                                if (qd >= 2) {
+                                    obsPen += 75.0;
+                                    clean = false;
+                                    refH = cy;
+                                }
+                            }
+                        }
+                        if (clean || obsPen < 70.0) {
+                            refH = h;
+                            int dh = Math.abs(h - cy);
+                            if (dh >= 1) {
+                                obsPen += (curPaved && !dstGrass ? 4.5 : 2.0) * dh;
+                            }
+                        }
+                    }
+                }
+                if (d[0] != 0 && d[1] != 0) {
+                    int aIdx = (gz - gz0) * gw + (gx + d[0] - gx0);
+                    int bIdx = (gz + d[1] - gz0) * gw + (gx - gx0);
+                    byte ak = ensureMapCell(px, aIdx, (gx + d[0]) * sp + sp / 2, cz0, hasHeights, cellKind, cellH, cellPen);
+                    byte bk = ensureMapCell(px, bIdx, cx0, (gz + d[1]) * sp + sp / 2, hasHeights, cellKind, cellH, cellPen);
+                    if (ak == 1 || bk == 1 || (clean && (ak == 5 || bk == 5))) {
+                        continue;
+                    }
+                    if (hasHeights) {
+                        int ha = cellH[aIdx];
+                        int hb = cellH[bIdx];
+                        if ((ha != Short.MIN_VALUE && Math.abs(ha - refH) >= 2)
+                                || (hb != Short.MIN_VALUE && Math.abs(hb - refH) >= 2)) {
+                            continue;
+                        }
+                    }
+                }
+                double surfMult = dstGrass ? 8.5 : (dstPaved ? 1.0 : 1.5);
+                double step = Math.hypot(d[0], d[1]) * sp * surfMult + obsPen;
+                if (prevDir >= 0 && prevDir != di) {
+                    step += 1.2;
+                }
+                double ng = curG + step;
+                if (ng >= gScore[nIdx] - 1e-9) {
+                    continue;
+                }
+                gScore[nIdx] = ng;
+                came[nIdx] = curIdx;
+                reachedH[nIdx] = (short) refH;
+                lastDir[nIdx] = (byte) di;
+                double nf = ng + octileDist(nx * sp, nz * sp, egx * sp, egz * sp) * hw;
+                if (heapSize == heapCap) {
+                    heapCap <<= 1;
+                    heapF = java.util.Arrays.copyOf(heapF, heapCap);
+                    heapG = java.util.Arrays.copyOf(heapG, heapCap);
+                    heapIdx = java.util.Arrays.copyOf(heapIdx, heapCap);
+                }
+                int p = heapSize++;
+                while (p > 0) {
+                    int par = (p - 1) >>> 1;
+                    if (nf >= heapF[par]) {
+                        break;
+                    }
+                    heapF[p] = heapF[par];
+                    heapG[p] = heapG[par];
+                    heapIdx[p] = heapIdx[par];
+                    p = par;
+                }
+                heapF[p] = nf;
+                heapG[p] = ng;
+                heapIdx[p] = nIdx;
+            }
+        }
+
+        if (foundIdx < 0) {
+            return null;
+        }
+
+        List<double[]> raw = new ArrayList<>();
+        int traceIdx = foundIdx;
+        while (traceIdx >= 0) {
+            int cx = gx0 + (traceIdx % gw);
+            int cz = gz0 + (traceIdx / gw);
+            int ch = reachedH[traceIdx];
+            double wx = cx * sp + sp * 0.5;
+            double wz = cz * sp + sp * 0.5;
+            raw.add(new double[]{wx, hasHeights ? (ch + 1.0) : ay, wz});
+            traceIdx = came[traceIdx];
+        }
+
+        List<double[]> ordered = new ArrayList<>(raw.size() + 2);
+        ordered.add(new double[]{ax, ay, az});
+        for (int i = raw.size() - 1; i >= 0; i--) {
+            double[] p = raw.get(i);
+            double[] prev = ordered.get(ordered.size() - 1);
+            if (Math.hypot(p[0] - prev[0], p[2] - prev[2]) > 1.0) {
+                ordered.add(p);
+            }
+        }
+        double[] tail = ordered.get(ordered.size() - 1);
+        if (Math.hypot(bx - tail[0], bz - tail[2]) > 1.0) {
+            ordered.add(new double[]{bx, hasHeights ? tail[1] : by, bz});
+        }
+
+        // 沿高度连续且不跨草坪/建筑的道路化简并每 12 格重采样
+        List<double[]> simp = new ArrayList<>();
+        simp.add(ordered.get(0));
+        int idx = 0;
+        while (idx < ordered.size() - 1) {
+            int best = idx + 1;
+            int lim = Math.min(ordered.size() - 1, idx + 14);
+            double[] aPt = ordered.get(idx);
+            boolean aGrass = isMapGrass(px.sampleABGR((int) Math.floor(aPt[0]), (int) Math.floor(aPt[2])));
+            for (int j = lim; j > idx + 1; j--) {
+                double[] bPt = ordered.get(j);
+                boolean bGrass = isMapGrass(px.sampleABGR((int) Math.floor(bPt[0]), (int) Math.floor(bPt[2])));
+                if (mapClearLine(px, aPt, bPt, !aGrass && !bGrass, hasHeights)) {
+                    best = j;
+                    break;
+                }
+            }
+            simp.add(ordered.get(best));
+            idx = best;
+        }
+        return resample(simp, 12.0);
+    }
+
+    private static boolean mapClearLine(PixelSource px, double[] a, double[] b,
+                                        boolean avoidGrass, boolean hasHeights) {
+        double dx = b[0] - a[0];
+        double dz = b[2] - a[2];
+        int steps = (int) Math.ceil(Math.hypot(dx, dz) * 0.5);
+        int refH = (int) Math.round(a[1] - 1.0);
+        for (int s = 1; s < steps; s++) {
+            double t = (double) s / steps;
+            int x = (int) Math.floor(a[0] + dx * t);
+            int z = (int) Math.floor(a[2] + dz * t);
+            int c = px.sampleABGR(x, z);
+            if ((c >>> 24) < 128 || isMapWater(c)) {
+                return false;
+            }
+            if (avoidGrass && isMapGrass(c)) {
+                return false;
+            }
+            if (hasHeights) {
+                int h = px.sampleHeight(x, z);
+                if (h != Integer.MIN_VALUE) {
+                    if (Math.abs(h - refH) > 1) {
+                        return false;
+                    }
+                    refH = h;
+                }
+                // 同时检查 ±1 格确保化简不擦撞建筑/树干
+                for (int ox = -1; ox <= 1; ox += 2) {
+                    int h2 = px.sampleHeight(x + ox, z);
+                    if (h2 != Integer.MIN_VALUE && Math.abs(h2 - refH) >= 2) {
+                        return false;
+                    }
+                }
+                for (int oz = -1; oz <= 1; oz += 2) {
+                    int h2 = px.sampleHeight(x, z + oz);
+                    if (h2 != Integer.MIN_VALUE && Math.abs(h2 - refH) >= 2) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
      * 快速实时撞墙检测：检查从玩家当前位置朝目标点前进最多 18 格的直线上是否存在墙体、围栏或水域。
      * 用于导航进行中发现路径被遮挡时及时重算。
      */
     public static boolean isPathBlocked(ClientLevel level, double ax, double ay, double az,
                                         double bx, double by, double bz) {
+        return isPathBlocked(level, Profile.WALK, ax, ay, az, bx, by, bz);
+    }
+
+    /** 按指定通行剖面（步行或驾车 3 格宽）实时检测前方路径是否存在墙体、路灯、围栏或水域阻挡。 */
+    public static boolean isPathBlocked(ClientLevel level, Profile profile, double ax, double ay, double az,
+                                        double bx, double by, double bz) {
         if (level == null) {
             return false;
         }
-        return isPathBlocked(new ClientLevelWorld(level), ax, ay, az, bx, by, bz, Profile.WALK);
+        return isPathBlocked(new ClientLevelWorld(level), ax, ay, az, bx, by, bz, profile != null ? profile : Profile.WALK);
     }
 
     static boolean isPathBlocked(GridWorld world, double ax, double ay, double az,
@@ -393,12 +1164,12 @@ public final class RoadGraph {
         if (dist < 2.2) {
             return false;
         }
-        double checkDist = Math.min(dist, 18.0);
+        double checkDist = Math.min(dist, profile.vehicle ? 26.0 : 18.0);
         int steps = Math.max(2, (int) Math.ceil(checkDist * 2.0));
         double y = ay;
         double stepUp = profile.stepUp + STEP_TOL;
         double stepDown = profile.stepDown + STEP_TOL;
-        double half = 0.30;
+        double half = profile.vehicle ? 0.85 : 0.35;
         for (int s = 1; s <= steps; s++) {
             double d = checkDist * s / steps;
             double xf = ax + dx * (d / dist);
@@ -408,7 +1179,7 @@ public final class RoadGraph {
             if (!world.hasChunk(cx >> 4, cz >> 4)) {
                 return false; // 未加载区块不误判为撞墙
             }
-            double ny = footprintY(world, xf, zf, y, half, profile.height);
+            double ny = footprintY(world, xf, zf, y, half, profile.height, profile.vehicle);
             if (Double.isNaN(ny)) {
                 return true;
             }
@@ -439,6 +1210,7 @@ public final class RoadGraph {
         final Profile profile;
         final int gx0, gz0, gx1, gz1;
         final Map<Long, Double> yCache = new HashMap<>();
+        final Map<Long, Double> standCache = new HashMap<>();
         final Map<Long, Double> wallCache = new HashMap<>();
         int visited = 0;
 
@@ -465,6 +1237,41 @@ public final class RoadGraph {
             return g * spacing;
         }
 
+        double standY(int x, int z, double refY) {
+            int refBucket = (int) Math.floor(refY);
+            long key = packCellY(x - gx0 * spacing, z - gz0 * spacing, refBucket);
+            Double c = standCache.get(key);
+            if (c != null) {
+                return c;
+            }
+            double v = RoadGraph.standY(world, x, z, refY, profile.height, profile.vehicle);
+            standCache.put(key, v);
+            return v;
+        }
+
+        double nodeYAt(int wx, int wz, double refY) {
+            double center = standY(wx, wz, refY);
+            if (Double.isNaN(center)) {
+                return Double.NaN;
+            }
+            int half = profile.width / 2;
+            if (half <= 0) {
+                return center;
+            }
+            for (int dx = -half; dx <= half; dx++) {
+                for (int dz = -half; dz <= half; dz++) {
+                    if (dx == 0 && dz == 0) {
+                        continue;
+                    }
+                    double y = standY(wx + dx, wz + dz, center);
+                    if (Double.isNaN(y) || Math.abs(y - center) > 1.0 + STEP_TOL) {
+                        return Double.NaN;
+                    }
+                }
+            }
+            return center;
+        }
+
         double y(int gx, int gz, double refY) {
             int refBucket = (int) Math.floor(refY);
             long key = packCellY(gx - gx0, gz - gz0, refBucket);
@@ -472,7 +1279,7 @@ public final class RoadGraph {
             if (c != null) {
                 return c;
             }
-            double v = nodeY(world, wx(gx), wx(gz), refY, profile);
+            double v = nodeYAt(wx(gx), wx(gz), refY);
             yCache.put(key, v);
             return v;
         }
@@ -484,12 +1291,39 @@ public final class RoadGraph {
             if (c != null) {
                 return c;
             }
-            int blocked = 0;
-            if (!isNeighborOpen(world, wx + 1, by, wz)) blocked++;
-            if (!isNeighborOpen(world, wx - 1, by, wz)) blocked++;
-            if (!isNeighborOpen(world, wx, by, wz + 1)) blocked++;
-            if (!isNeighborOpen(world, wx, by, wz - 1)) blocked++;
-            double pen = blocked * WALL_PENALTY;
+            double pen = 0.0;
+            if (profile.vehicle) {
+                // 驾车 3x3 自身已保证 ±1 可通，必须检查外圈 ±2 才能远离墙壁、路灯、花坛与桥缘
+                int[][] ring2 = {{2, 0}, {-2, 0}, {0, 2}, {0, -2}, {2, 2}, {2, -2}, {-2, 2}, {-2, -2}};
+                for (int i = 0; i < ring2.length; i++) {
+                    int rx = wx + ring2[i][0];
+                    int rz = wz + ring2[i][1];
+                    if (!world.hasChunk(rx >> 4, rz >> 4)) {
+                        continue;
+                    }
+                    double sy = standY(rx, rz, y);
+                    if (Double.isNaN(sy) || Math.abs(sy - y) > 0.55) {
+                        pen += (i < 4 ? 1.35 : 0.75);
+                    }
+                }
+                // 铺装路面外缘微调：若 ±1 侧边落到草地/非铺装路肩，把车轻轻推回主路中央
+                int floorY = (int) Math.floor(y - 0.05);
+                if (world.isRoadSurface(wx, floorY, wz)) {
+                    int[][] side1 = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                    for (int[] s : side1) {
+                        if (!world.isRoadSurface(wx + s[0], floorY, wz + s[1])) {
+                            pen += 0.45;
+                        }
+                    }
+                }
+            } else {
+                int blocked = 0;
+                if (!isNeighborOpen(world, wx + 1, by, wz)) blocked++;
+                if (!isNeighborOpen(world, wx - 1, by, wz)) blocked++;
+                if (!isNeighborOpen(world, wx, by, wz + 1)) blocked++;
+                if (!isNeighborOpen(world, wx, by, wz - 1)) blocked++;
+                pen = blocked * WALL_PENALTY;
+            }
             wallCache.put(key, pen);
             return pen;
         }
@@ -499,8 +1333,8 @@ public final class RoadGraph {
         }
 
         private static long packCellY(int lx, int lz, int y) {
-            return (((long) (lx & 0xFFFFF)) << 40)
-                    | (((long) (lz & 0xFFFFF)) << 20)
+            return (((long) ((lx + 4096) & 0xFFFFF)) << 40)
+                    | (((long) ((lz + 4096) & 0xFFFFF)) << 20)
                     | ((long) ((y + 2048) & 0xFFFFF));
         }
     }
@@ -523,17 +1357,6 @@ public final class RoadGraph {
         }
         int half = profile.width / 2;
         if (half <= 0) {
-            return center;
-        }
-        if (profile.vehicle && half == 1) {
-            // 十字 5 格校验：完整覆盖 3 格车宽同时比 9 格快近一倍，高架长距搜索更充裕
-            int[][] cross = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-            for (int[] c : cross) {
-                double y = standY(world, wx + c[0], wz + c[1], center, profile.height, true);
-                if (Double.isNaN(y) || Math.abs(y - center) > 1.0 + STEP_TOL) {
-                    return Double.NaN;
-                }
-            }
             return center;
         }
         for (int dx = -half; dx <= half; dx++) {
@@ -563,7 +1386,7 @@ public final class RoadGraph {
         if (!world.hasChunk(x >> 4, z >> 4)) {
             return Double.NaN;
         }
-        int base = (int) Math.floor(refY);
+        int base = (int) Math.floor(refY + 0.5);
         int minY = world.minY();
         int maxY = world.maxY();
         int[] order = vehicle ? DRIVE_DY_ORDER : STAND_DY_ORDER;
@@ -599,9 +1422,18 @@ public final class RoadGraph {
                 ? new double[]{wy}
                 : new double[]{wy, altY};
         for (double refY : tryYs) {
+            SnapResult bestAny = null;
+            double bestAnyD2 = Double.MAX_VALUE;
+            int firstAnyRing = Integer.MAX_VALUE;
+            SnapResult bestRoad = null;
+            double bestRoadD2 = Double.MAX_VALUE;
             for (int r = 0; r <= maxRing; r++) {
-                SnapResult best = null;
-                double bestD2 = Double.MAX_VALUE;
+                if (w.profile.vehicle && bestRoad != null) {
+                    return bestRoad;
+                }
+                if (w.profile.vehicle && bestAny != null && r > firstAnyRing + 2) {
+                    return bestAny;
+                }
                 for (int dx = -r; dx <= r; dx++) {
                     for (int dz = -r; dz <= r; dz++) {
                         if (Math.max(Math.abs(dx), Math.abs(dz)) != r) {
@@ -619,15 +1451,30 @@ public final class RoadGraph {
                         double rx = w.wx(gx) + 0.5 - wx;
                         double rz = w.wx(gz) + 0.5 - wz;
                         double d2 = rx * rx + rz * rz;
-                        if (d2 < bestD2) {
-                            bestD2 = d2;
-                            best = new SnapResult(gx, gz, y);
+                        if (d2 < bestAnyD2) {
+                            bestAnyD2 = d2;
+                            bestAny = new SnapResult(gx, gz, y);
+                            if (firstAnyRing == Integer.MAX_VALUE) {
+                                firstAnyRing = r;
+                            }
+                        }
+                        if (w.profile.vehicle
+                                && w.world.isRoadSurface(w.wx(gx), (int) Math.floor(y - 0.05), w.wx(gz))
+                                && d2 < bestRoadD2) {
+                            bestRoadD2 = d2;
+                            bestRoad = new SnapResult(gx, gz, y);
                         }
                     }
                 }
-                if (best != null) {
-                    return best;
+                if (!w.profile.vehicle && bestAny != null) {
+                    return bestAny;
                 }
+            }
+            if (bestRoad != null) {
+                return bestRoad;
+            }
+            if (bestAny != null) {
+                return bestAny;
             }
         }
         return null;
@@ -660,7 +1507,7 @@ public final class RoadGraph {
             // 直线步进：逐格校验中间方块，绝不跨墙
             double prevY = curY;
             for (int k = 1; k < w.spacing; k++) {
-                double my = nodeY(w.world, cx + dx * k, cz + dz * k, prevY, w.profile);
+                double my = w.nodeYAt(cx + dx * k, cz + dz * k, prevY);
                 if (Double.isNaN(my)) {
                     return false;
                 }
@@ -692,7 +1539,7 @@ public final class RoadGraph {
                 return false;
             }
             if (w.spacing > 1) {
-                double midY = nodeY(w.world, cx + dx, cz + dz, curY, w.profile);
+                double midY = w.nodeYAt(cx + dx, cz + dz, curY);
                 if (Double.isNaN(midY)) {
                     return false;
                 }
@@ -710,13 +1557,21 @@ public final class RoadGraph {
                                         double bx, double by, double bz,
                                         boolean goalLoaded, int maxNodes,
                                         double headingX, double headingZ) {
-        SnapResult startSnap = snapWalkable(w, ax, ay, az, w.spacing == 1 ? 5 : 3, Double.NaN);
+        int startRing = w.profile.vehicle ? 6 : (w.spacing == 1 ? 5 : 3);
+        int goalRing = w.profile.vehicle ? 7 : (w.spacing == 1 ? 6 : 4);
+        SnapResult startSnap = snapWalkable(w, ax, ay, az, startRing, Double.NaN);
         if (startSnap == null) {
             return null;
         }
         SnapResult goalSnap = goalLoaded
-                ? snapWalkable(w, bx, by, bz, w.spacing == 1 ? 6 : 4, startSnap.y)
+                ? snapWalkable(w, bx, by, bz, goalRing, startSnap.y)
                 : null;
+        if (goalLoaded && goalSnap == null) {
+            double surfGoal = w.world.surfaceHintY((int) Math.floor(bx), (int) Math.floor(bz));
+            if (!Double.isNaN(surfGoal)) {
+                goalSnap = snapWalkable(w, bx, surfGoal, bz, goalRing, Double.NaN);
+            }
+        }
 
         double targetX = goalSnap != null ? (w.wx(goalSnap.gx) + 0.5) : bx;
         double targetZ = goalSnap != null ? (w.wx(goalSnap.gz) + 0.5) : bz;
@@ -737,8 +1592,15 @@ public final class RoadGraph {
         open.add(startEntry);
 
         double startGoalDist = Math.hypot(w.wx(startSnap.gx) + 0.5 - bx, w.wx(startSnap.gz) + 0.5 - bz);
+        boolean startOnRoad = !w.profile.vehicle
+                || w.world.isRoadSurface(w.wx(startSnap.gx), (int) Math.floor(startSnap.y - 0.05), w.wx(startSnap.gz));
+        boolean goalOnRoad = goalSnap != null && (!w.profile.vehicle
+                || w.world.isRoadSurface(w.wx(goalSnap.gx), (int) Math.floor(goalSnap.y - 0.05), w.wx(goalSnap.gz)));
+        // 起终点都在自然非铺装地形时大幅降低 offRoadPen，防止 A* 退化为全向 Dijkstra 耗尽节点预算而失败回退直线
+        double vehicleOffRoadPen = (startOnRoad || goalOnRoad) ? 4.2 : 0.8;
         Entry bestProgress = startEntry;
         double bestGoalDist = startGoalDist;
+        double bestProgressScore = startGoalDist + (startOnRoad ? 0.0 : 40.0);
 
         long deadline = System.nanoTime() + MAX_SEARCH_NANOS;
         int expanded = 0;
@@ -758,7 +1620,16 @@ public final class RoadGraph {
             double curWx = w.wx(cur.gx) + 0.5;
             double curWz = w.wx(cur.gz) + 0.5;
             double dGoal = Math.hypot(curWx - bx, curWz - bz);
-            if (dGoal < bestGoalDist) {
+            if (w.profile.vehicle) {
+                // 驾车前沿点必须优先留在铺装道路上，避免后半段为了贴近直线而拐进草坪/广场/死胡同
+                boolean curOnRoad = w.world.isRoadSurface(w.wx(cur.gx), (int) Math.floor(cur.y - 0.05), w.wx(cur.gz));
+                double progScore = dGoal + (curOnRoad ? 0.0 : 40.0);
+                if (dGoal < startGoalDist - 4.0 && progScore < bestProgressScore) {
+                    bestProgressScore = progScore;
+                    bestGoalDist = dGoal;
+                    bestProgress = cur;
+                }
+            } else if (dGoal < bestGoalDist) {
                 bestGoalDist = dGoal;
                 bestProgress = cur;
             }
@@ -792,10 +1663,10 @@ public final class RoadGraph {
                 double turnPen = 0.0;
 
                 if (w.profile.vehicle) {
-                    // 驾车模式：不惩罚高架桥/立交高程，允许顺滑上下坡道；增加转向与逆行惩罚保持主路顺直
+                    // 驾车模式：城区优先留在铺装路面，自然地形保持高效 A* 避障且不惩罚合理坡度
                     climbPen = dy > 0.25 ? (dy * 0.65) : (dy < -0.25 ? (-dy * 0.45) : 0.0);
-                    if (!w.world.isRoadSurface(w.wx(nx), (int) Math.floor(ny) - 1, w.wx(nz))) {
-                        offRoadPen = 1.6;
+                    if (!w.world.isRoadSurface(w.wx(nx), (int) Math.floor(ny - 0.05), w.wx(nz))) {
+                        offRoadPen = vehicleOffRoadPen;
                     }
                     if (cur.depth > 0 && (d[0] != cur.dirX || d[1] != cur.dirZ)) {
                         turnPen += 0.85;
@@ -884,7 +1755,7 @@ public final class RoadGraph {
         int i = 0;
         while (i < pts.size() - 1) {
             int best = i + 1;
-            int limit = Math.min(pts.size() - 1, i + 40);
+            int limit = Math.min(pts.size() - 1, i + (profile.vehicle ? 20 : 40));
             for (int j = limit; j > i + 1; j--) {
                 if (clearLine(world, pts.get(i), pts.get(j), profile)) {
                     best = j;
@@ -897,20 +1768,20 @@ public final class RoadGraph {
         return out;
     }
 
-    /** 检查采样点 (xf, zf) 周围 half 半径四个角全部可站立，防止任何斜线擦撞墙角。 */
+    /** 检查采样点 (xf, zf) 周围 half 半径全部格点可站立，防止任何斜线擦撞墙角或跨高架层。 */
     private static double footprintY(GridWorld world, double xf, double zf, double refY,
-                                     double half, int height) {
+                                     double half, int height, boolean vehicle) {
         int x0 = (int) Math.floor(xf - half);
         int x1 = (int) Math.floor(xf + half);
         int z0 = (int) Math.floor(zf - half);
         int z1 = (int) Math.floor(zf + half);
-        double centerY = standY(world, (int) Math.floor(xf), (int) Math.floor(zf), refY, height);
+        double centerY = standY(world, (int) Math.floor(xf), (int) Math.floor(zf), refY, height, vehicle);
         if (Double.isNaN(centerY)) {
             return Double.NaN;
         }
         for (int bx = x0; bx <= x1; bx++) {
             for (int bz = z0; bz <= z1; bz++) {
-                double cy = standY(world, bx, bz, centerY, height);
+                double cy = standY(world, bx, bz, centerY, height, vehicle);
                 if (Double.isNaN(cy) || Math.abs(cy - centerY) > 1.0 + STEP_TOL) {
                     return Double.NaN;
                 }
@@ -923,7 +1794,7 @@ public final class RoadGraph {
         return clearLine(new ClientLevelWorld(level), a, b, profile);
     }
 
-    /** 从 a 直线走到 b 是否全程安全（严格 AND 检查玩家安全宽度，绝不切墙角）。 */
+    /** 从 a 直线走到 b 是否全程安全（严格 AND 检查安全宽度；驾车模式禁止跨草坪/非道路抄近道）。 */
     static boolean clearLine(GridWorld world, double[] a, double[] b, Profile profile) {
         double dx = b[0] - a[0];
         double dz = b[2] - a[2];
@@ -937,14 +1808,20 @@ public final class RoadGraph {
         double stepDown = profile.stepDown + STEP_TOL;
         // 化简拉直时不得把平地绕行路线重新拉到障碍物/矮墙/车辆上方
         double maxAllowedY = Math.max(a[1], b[1]) + 0.35;
-        // 0.42 格半宽确保拉直后的路径与所有墙角至少保持安全余量
-        double half = profile.width > 1 ? (profile.width * 0.5) : 0.42;
+        // 驾车用 1.25 格半宽确保不擦碰路灯/护栏；步行用 0.42 格半宽确保不擦碰墙角
+        double half = profile.vehicle ? 1.25 : 0.42;
+        boolean stayOnRoad = profile.vehicle
+                && world.isRoadSurface((int) Math.floor(a[0]), (int) Math.floor(a[1] - 0.05), (int) Math.floor(a[2]))
+                && world.isRoadSurface((int) Math.floor(b[0]), (int) Math.floor(b[1] - 0.05), (int) Math.floor(b[2]));
         for (int s = 1; s <= steps; s++) {
             double t = (double) s / steps;
             double xf = a[0] + dx * t;
             double zf = a[2] + dz * t;
-            double ny = footprintY(world, xf, zf, y, half, profile.height);
+            double ny = footprintY(world, xf, zf, y, half, profile.height, profile.vehicle);
             if (Double.isNaN(ny) || ny > maxAllowedY) {
+                return false;
+            }
+            if (stayOnRoad && !world.isRoadSurface((int) Math.floor(xf), (int) Math.floor(ny - 0.05), (int) Math.floor(zf))) {
                 return false;
             }
             double dy = ny - y;

@@ -52,6 +52,8 @@ public class MapCache {
 
     private final Map<Long, RegionTile> regionTiles = new LinkedHashMap<>();
     private final Set<Long> xaeroApplied = new HashSet<>();
+    private long lastSampleTileKey = Long.MIN_VALUE;
+    private RegionTile lastSampleTile = null;
 
     private NativeImage base;
     private NativeImage overlay;
@@ -91,6 +93,30 @@ public class MapCache {
         return this.regionTiles.containsKey(key(rx, rz));
     }
 
+    /** 读取已加载的 Xaero 512x512 缓存瓦片像素（ABGR；alpha==0 表示无缓存数据）。 */
+    public int sampleMapABGR(int x, int z) {
+        long k = key(x >> 9, z >> 9);
+        RegionTile tile = (k == this.lastSampleTileKey) ? this.lastSampleTile : null;
+        if (tile == null) {
+            tile = this.regionTiles.get(k);
+            if (tile == null || tile.img == null) {
+                return 0;
+            }
+            this.lastSampleTileKey = k;
+            this.lastSampleTile = tile;
+        }
+        try {
+            return tile.img.getPixelRGBA(x & 511, z & 511);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    /** 读取已解析的 Xaero 区域精确地表高度（无数据时返回 Integer.MIN_VALUE）。 */
+    public int sampleMapHeight(int x, int z) {
+        return XaeroRegionReader.sampleHeight(x, z);
+    }
+
     public void checkWorldChange(Minecraft client) {
         if (client == null || client.level == null) {
             return;
@@ -125,9 +151,12 @@ public class MapCache {
                 }
                 this.regionTiles.clear();
             }
+            this.lastSampleTileKey = Long.MIN_VALUE;
+            this.lastSampleTile = null;
             this.cache.clear();
             this.pending.clear();
-            Map3DBuildings.clear();
+            Map3DBuildings.resetForLevel(System.identityHashCode(client.level));
+            XaeroRegionReader.clearHeights();
         }
     }
 
@@ -140,8 +169,8 @@ public class MapCache {
             return;
         }
         this.lastBgTickMs = now;
-        Map3DBuildings.backgroundTick(client);
         checkWorldChange(client);
+        Map3DBuildings.backgroundTick(client);
         if (this.xaero == null && now - this.lastDetectTryMs >= 2000L) {
             this.lastDetectTryMs = now;
             XaeroMapSource detected = XaeroMapSource.detect(client);

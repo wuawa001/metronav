@@ -270,10 +270,25 @@ public class NavigationSession {
                         action = "经过 " + station;
                     }
                 } else if (leg.isDrive()) {
-                    title = destNamed ? destinationName : "车道导航";
                     lineName = "车道";
                     lineColor = RoutePlanner.DRIVE_COLOR;
-                    action = destNamed ? "驾车前往 " + destinationName : "沿推荐车道行驶";
+                    if (next != null && next.isMetro()) {
+                        title = leg.name;
+                        action = leg.name + "，换乘 " + NavText.lineName(next.name, next.express) + directionSuffix(index, next);
+                        if (!next.stationIds.isEmpty()) {
+                            RailwayIndex.StationNode sn = index.stations.get(next.stationIds.get(0));
+                            if (sn != null) {
+                                aminX = Math.max(sn.minX, sn.x - AREA_CLAMP);
+                                aminZ = Math.max(sn.minZ, sn.z - AREA_CLAMP);
+                                amaxX = Math.min(sn.maxX, sn.x + AREA_CLAMP);
+                                amaxZ = Math.min(sn.maxZ, sn.z + AREA_CLAMP);
+                                area = true;
+                            }
+                        }
+                    } else {
+                        title = destNamed ? destinationName : "车道导航";
+                        action = destNamed ? "驾车前往 " + destinationName : "沿推荐车道行驶";
+                    }
                 } else {
                     title = leg.name;
                     lineName = "步行";
@@ -714,7 +729,7 @@ public class NavigationSession {
             return;
         }
         double px = client.player.getX();
-        double py = client.player.getY();
+        double py = client.player.getVehicle() != null ? client.player.getVehicle().getY() : client.player.getY();
         double pz = client.player.getZ();
         tickCounter++;
         while (nextIndex < waypoints.size()) {
@@ -873,7 +888,12 @@ public class NavigationSession {
         bestDist = Double.MAX_VALUE;
         awayTicks = 0;
         progressTicks = 0;
+        lastSkipCheckX = Double.NaN;
+        lastSkipCheckZ = Double.NaN;
     }
+
+    private double lastSkipCheckX = Double.NaN;
+    private double lastSkipCheckZ = Double.NaN;
 
     /**
      * 越走越远就跳过这个路点。
@@ -892,6 +912,11 @@ public class NavigationSession {
             resetStuck(); // 地铁站不能跳：跳了就是坐错车
             return;
         }
+        if (!Double.isNaN(lastSkipCheckX) && Math.hypot(px - lastSkipCheckX, pz - lastSkipCheckZ) < 0.08) {
+            return; // 玩家静止（停车或查看地图）时绝不误跳过航点
+        }
+        lastSkipCheckX = px;
+        lastSkipCheckZ = pz;
         double d = w.distanceTo(px, pz);
         if (d < bestDist - 0.5) {
             bestDist = d;
@@ -950,25 +975,40 @@ public class NavigationSession {
         }
 
         boolean trigger = false;
+        boolean driving = cur.isDrive();
+        RoadGraph.Profile prof = driving ? RoadGraph.Profile.DRIVE : RoadGraph.Profile.WALK;
         boolean cooledDown = (tickCounter - lastWalkReplanTick) >= WALK_REPLAN_COOLDOWN_TICKS;
+
+        // 首次记录玩家初始锚点，避免刚开导航停在原地时就重复刷重算
+        if (Double.isNaN(lastWalkReplanX)) {
+            lastWalkReplanX = px;
+            lastWalkReplanZ = pz;
+            lastWalkReplanTick = tickCounter;
+        }
+        double movedSince = Math.hypot(px - lastWalkReplanX, pz - lastWalkReplanZ);
 
         // 1) 刚进入一个新的步行段（例如刚下地铁），如果该段存在未避障长跳段或前方被挡，立即避障重算
         if (legIdx != lastWalkLegChecked) {
             lastWalkLegChecked = legIdx;
-            if (hasLongJumpInLeg(nextIndex, legEnd, 14.0)
-                    || RoadGraph.isPathBlocked(client.level, px, py, pz, cur.x, cur.y, cur.z)) {
+            if (!driving && (cur.distanceTo(px, pz) > 22.0
+                    || hasLongJumpInLeg(nextIndex, legEnd, 14.0)
+                    || RoadGraph.isPathBlocked(client.level, prof, px, py, pz, cur.x, cur.y, cur.z))) {
                 trigger = true;
             }
         }
 
-        // 2) 远距离接近未加载前沿（长直线跳段）：仅在距前沿 <=75 格且移动 >=40 格时续算，避免每 2 秒反复重算导致晕头转向
+        // 2) 远距离行进续算：驾车每前进 >=48 格就把新加载区块内的宏观道路升级为精确 3D 避障；步行靠近未加载前沿时续算
         if (!trigger && cooledDown && tickCounter % 20 == 0) {
-            double frontierDist = distToLongJump(nextIndex, legEnd, 22.0, px, pz);
-            if (frontierDist <= 75.0) {
-                double movedSince = Double.isNaN(lastWalkReplanX)
-                        ? Double.MAX_VALUE
-                        : Math.hypot(px - lastWalkReplanX, pz - lastWalkReplanZ);
-                if (movedSince >= 40.0) {
+            if (driving) {
+                double frontierDist = distToLongJump(nextIndex, legEnd, 22.0, px, pz);
+                boolean nearUnplannedJump = frontierDist <= 100.0 && movedSince >= 20.0;
+                boolean macroUpgrade = movedSince >= 48.0 && endWp.distanceTo(px, pz) > 40.0;
+                if (nearUnplannedJump || macroUpgrade) {
+                    trigger = true;
+                }
+            } else {
+                double frontierDist = distToLongJump(nextIndex, legEnd, 22.0, px, pz);
+                if (frontierDist <= 75.0 && movedSince >= 30.0) {
                     trigger = true;
                 }
             }
@@ -981,26 +1021,29 @@ public class NavigationSession {
             } else {
                 elevMismatchTicks = 0;
             }
-            if (elevMismatchTicks >= 2 && cooledDown) {
+            if (elevMismatchTicks >= 2 && cooledDown && movedSince >= 3.0) {
                 trigger = true;
             }
         }
 
-        // 4) 实时撞墙检测：每 10 tick 检查玩家到当前航点是否被墙/围栏/水挡住
+        // 4) 实时撞墙/障碍检测：仅在行进中（movedSince >= 4 格）触发，避免停车看地图时反复重算
         if (!trigger && tickCounter % 10 == 0) {
             double distToCur = cur.distanceTo(px, pz);
-            if (distToCur > 3.0 && RoadGraph.isPathBlocked(client.level, px, py, pz, cur.x, cur.y, cur.z)) {
+            boolean blockedNow = distToCur > 3.0
+                    && RoadGraph.isPathBlocked(client.level, prof, px, py, pz, cur.x, cur.y, cur.z);
+            if (!blockedNow && nextIndex + 1 <= legEnd && distToCur < (driving ? 20.0 : 12.0)) {
+                Waypoint nxt = waypoints.get(nextIndex + 1);
+                if (cur.distanceTo(nxt) > 3.0 && cur.distanceTo(nxt) <= 30.0) {
+                    blockedNow = RoadGraph.isPathBlocked(client.level, prof, cur.x, cur.y, cur.z, nxt.x, nxt.y, nxt.z);
+                }
+            }
+            if (blockedNow) {
                 blockedTicks++;
             } else {
                 blockedTicks = 0;
             }
-            if (blockedTicks >= 2 && cooledDown) {
-                double movedSince = Double.isNaN(lastWalkReplanX)
-                        ? Double.MAX_VALUE
-                        : Math.hypot(px - lastWalkReplanX, pz - lastWalkReplanZ);
-                if (movedSince >= 5.0 || (tickCounter - lastWalkReplanTick) >= 120) {
-                    trigger = true;
-                }
+            if (blockedTicks >= 2 && cooledDown && movedSince >= 4.0) {
+                trigger = true;
             }
         }
 
@@ -1014,6 +1057,9 @@ public class NavigationSession {
 
     private double distToLongJump(int fromIdx, int legEnd, double threshold, double px, double pz) {
         double accum = waypoints.get(fromIdx).distanceTo(px, pz);
+        if (accum > threshold) {
+            return 0.0; // 已位于长跳段上（如驶过前沿点），立即续算道路
+        }
         for (int i = fromIdx; i < legEnd; i++) {
             double seg = waypoints.get(i).distanceTo(waypoints.get(i + 1));
             if (seg > threshold) {
@@ -1108,7 +1154,17 @@ public class NavigationSession {
         if (Math.hypot(px - lastReplanX, pz - lastReplanZ) < 8.0) {
             return; // 人几乎没动，重算出来还是同一条线
         }
-        RoutePlanner.Plan p = RoutePlanner.planMixed(index, client.level, px, client.player.getY(), pz,
+        double py = client.player.getVehicle() != null ? client.player.getVehicle().getY() : client.player.getY();
+        if (nextIndex < waypoints.size() && waypoints.get(nextIndex).isDrive()) {
+            double yawRad = Math.toRadians(client.player.getYRot());
+            replanCurrentWalkLeg(client.level, px, py, pz, waypoints.size() - 1, -Math.sin(yawRad), Math.cos(yawRad));
+            replans++;
+            lastReplanTick = tickCounter;
+            lastReplanX = px;
+            lastReplanZ = pz;
+            return;
+        }
+        RoutePlanner.Plan p = RoutePlanner.planMixed(index, client.level, px, py, pz,
                 destX, destY, destZ, MetroNavConfig.get());
         if (p == null || p.legs.isEmpty() || p.unreachable) {
             return;

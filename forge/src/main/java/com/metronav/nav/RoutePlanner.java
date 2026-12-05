@@ -355,7 +355,75 @@ public final class RoutePlanner {
         plan.legs.add(leg);
     }
 
-    /** Mixed plan: walking to/from stations + metro in between. Always returns a plan (walking fallback). */
+    /** 查找距离 (x, z) 在 maxRadius 格内最近的至多 limit 个车站（按水平距离升序）。 */
+    private static List<RailwayIndex.StationNode> nearestStations(RailwayIndex index, double x, double z,
+                                                                  double maxRadius, int limit) {
+        List<RailwayIndex.StationNode> list = new ArrayList<>();
+        if (index == null || index.stations.isEmpty()) {
+            return list;
+        }
+        double r2 = maxRadius * maxRadius;
+        for (RailwayIndex.StationNode sn : index.stations.values()) {
+            double dx = sn.x - x;
+            double dz = sn.z - z;
+            if (dx * dx + dz * dz <= r2) {
+                list.add(sn);
+            }
+        }
+        list.sort((a, b) -> Double.compare(
+                (a.x - x) * (a.x - x) + (a.z - z) * (a.z - z),
+                (b.x - x) * (b.x - x) + (b.z - z) * (b.z - z)));
+        if (list.size() > limit) {
+            return new ArrayList<>(list.subList(0, limit));
+        }
+        return list;
+    }
+
+    private static final class MetroCandidate {
+        final RailwayIndex.StationNode origin;
+        final RailwayIndex.StationNode dest;
+        final Plan metro;
+        final double estTotalSec;
+
+        MetroCandidate(RailwayIndex.StationNode origin, RailwayIndex.StationNode dest, Plan metro, double estTotalSec) {
+            this.origin = origin;
+            this.dest = dest;
+            this.metro = metro;
+            this.estTotalSec = estTotalSec;
+        }
+    }
+
+    /** 在起终点 600 格内至多 3×3 候选车站组合中选出总耗时最短的可达地铁方案。 */
+    private static MetroCandidate bestMetroCandidate(RailwayIndex index, double px, double pz,
+                                                     double dx, double dz, double accessSpeed, MetroNavConfig cfg) {
+        List<RailwayIndex.StationNode> origins = nearestStations(index, px, pz, 600.0, 3);
+        List<RailwayIndex.StationNode> dests = nearestStations(index, dx, dz, 600.0, 3);
+        if (origins.isEmpty() || dests.isEmpty()) {
+            return null;
+        }
+        double sp = Math.max(2.0, accessSpeed);
+        MetroCandidate best = null;
+        for (RailwayIndex.StationNode o : origins) {
+            double d1 = Math.hypot(o.x - px, o.z - pz);
+            for (RailwayIndex.StationNode d : dests) {
+                if (o.id == d.id) {
+                    continue;
+                }
+                double d2 = Math.hypot(dx - d.x, dz - d.z);
+                Plan mp = planMetro(index, o.id, d.id, cfg);
+                if (mp == null || mp.unreachable || mp.legs.isEmpty()) {
+                    continue;
+                }
+                double est = mp.estSeconds + (d1 + d2) / sp;
+                if (best == null || est < best.estTotalSec) {
+                    best = new MetroCandidate(o, d, mp, est);
+                }
+            }
+        }
+        return best;
+    }
+
+    /** Mixed plan: walking/driving to/from stations + metro in between. Always returns a plan. */
     public static Plan planMixed(RailwayIndex index, ClientLevel level,
                                  double px, double py, double pz,
                                  double dx, double dy, double dz, MetroNavConfig cfg) {
@@ -365,14 +433,14 @@ public final class RoutePlanner {
         plan.destY = dy;
         plan.destZ = dz;
 
-        RailwayIndex.StationNode destStation = index.nearest(dx, dy, dz, 100);
-        RailwayIndex.StationNode originStation = index.nearest(px, py, pz, 600);
-        if (destStation != null) {
-            plan.destinationName = destStation.name;
-            plan.destStationId = destStation.id;
+        RailwayIndex.StationNode exactDestStation = index != null ? index.nearest(dx, dy, dz, 45) : null;
+        if (exactDestStation != null) {
+            plan.destinationName = exactDestStation.name;
+            plan.destStationId = exactDestStation.id;
         }
+        double directDist = Math.hypot(dx - px, dz - pz);
 
-        // 车道级驾车导航模式：全程沿可行驶道路规划，不切地铁换乘
+        // 车道级驾车导航模式：支持纯驾车，跨城长距且地铁更快时自动规划「驾车接驳 -> 地铁 -> 末段驾车/步行」联运
         if (cfg.driveMode) {
             List<double[]> drivePts = WalkPlanner.drivePath(level, px, py, pz, dx, dy, dz);
             RoadGraph.Result driveRoad = WalkPlanner.lastRoad();
@@ -381,6 +449,51 @@ public final class RoutePlanner {
             plan.roadExtraMeters = walkDist0(driveDist, px, pz, dx, dz, driveRoad);
             double driveSpeed = Math.max(4.0, cfg.driveSpeedMps);
             double driveSec = driveDist / driveSpeed;
+
+            if (directDist >= 220.0) {
+                MetroCandidate mc = bestMetroCandidate(index, px, pz, dx, dz, driveSpeed, cfg);
+                if (mc != null && mc.estTotalSec <= driveSec * 1.15) {
+                    List<double[]> d1Pts = WalkPlanner.drivePath(level, px, py, pz, mc.origin.x, mc.origin.y, mc.origin.z);
+                    double d1Dist = WalkPlanner.pathLength(d1Pts);
+                    double d2Straight = Math.hypot(dx - mc.dest.x, dz - mc.dest.z);
+                    boolean lastWalk = d2Straight <= 45.0;
+                    List<double[]> d2Pts = lastWalk
+                            ? WalkPlanner.path(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz)
+                            : WalkPlanner.drivePath(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz);
+                    double d2Dist = WalkPlanner.pathLength(d2Pts);
+                    double egressSpeed = lastWalk ? Math.max(2.0, cfg.walkSpeedMps) : driveSpeed;
+                    double metroTotalSec = mc.metro.estSeconds + d1Dist / driveSpeed + d2Dist / egressSpeed;
+                    if (metroTotalSec <= driveSec * 1.18) {
+                        if (d1Pts.size() >= 2 && d1Dist >= 8.0) {
+                            Leg l1 = new Leg();
+                            l1.kind = DRIVE;
+                            l1.name = "驾车至 " + mc.origin.name;
+                            l1.color = DRIVE_COLOR;
+                            l1.speed = driveSpeed;
+                            l1.points.addAll(d1Pts);
+                            l1.distance = d1Dist;
+                            plan.legs.add(l1);
+                        }
+                        plan.legs.addAll(mc.metro.legs);
+                        if (d2Pts.size() >= 2 && d2Dist >= 8.0) {
+                            Leg l2 = new Leg();
+                            l2.kind = lastWalk ? WALK : DRIVE;
+                            l2.name = lastWalk ? "步行至目的地" : "驾车至目的地";
+                            l2.color = lastWalk ? WALK_COLOR : DRIVE_COLOR;
+                            l2.speed = egressSpeed;
+                            l2.points.addAll(d2Pts);
+                            l2.distance = d2Dist;
+                            plan.legs.add(l2);
+                        }
+                        plan.estSeconds = metroTotalSec;
+                        plan.totalDistance = mc.metro.totalDistance + d1Dist + d2Dist;
+                        plan.decisionNote = "驾车+地铁联运 " + NavText.duration(metroTotalSec)
+                                + " / 全程驾车 " + NavText.duration(driveSec);
+                        return plan;
+                    }
+                }
+            }
+
             Leg dl = new Leg();
             dl.kind = DRIVE;
             dl.name = "车道导航";
@@ -404,24 +517,25 @@ public final class RoutePlanner {
         plan.roadExtraMeters = walkDist0(walkDist, px, pz, dx, dz, walkRoad);
         double walkSec = walkDist / cfg.walkSpeedMps;
 
+        MetroCandidate mc = bestMetroCandidate(index, px, pz, dx, dz, cfg.walkSpeedMps, cfg);
+        RailwayIndex.StationNode originStation = mc != null ? mc.origin : (index != null ? index.nearest(px, py, pz, 600) : null);
+        RailwayIndex.StationNode destStation = mc != null ? mc.dest : (index != null ? index.nearest(dx, dy, dz, 600) : null);
+
         List<double[]> w1 = null;
         List<double[]> w2 = null;
         Plan metro = null;
         double metroTotalSec = Double.MAX_VALUE;
-        if (originStation != null && destStation != null && originStation.id != destStation.id) {
-            Plan mp = planMetro(index, originStation.id, destStation.id, cfg);
-            if (!mp.unreachable) {
-                w1 = WalkPlanner.path(level, px, py, pz, originStation.x, originStation.y, originStation.z);
-                w2 = WalkPlanner.path(level, destStation.x, destStation.y, destStation.z, dx, dy, dz);
-                double w1d = WalkPlanner.pathLength(w1);
-                double w2d = WalkPlanner.pathLength(w2);
-                metroTotalSec = mp.estSeconds + (w1d + w2d) / cfg.walkSpeedMps;
-                metro = mp;
-            }
+        if (mc != null) {
+            w1 = WalkPlanner.path(level, px, py, pz, mc.origin.x, mc.origin.y, mc.origin.z);
+            w2 = WalkPlanner.path(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz);
+            double w1d = WalkPlanner.pathLength(w1);
+            double w2d = WalkPlanner.pathLength(w2);
+            metroTotalSec = mc.metro.estSeconds + (w1d + w2d) / cfg.walkSpeedMps;
+            metro = mc.metro;
         }
 
         boolean useMetro = metro != null
-                && (metroTotalSec <= walkSec * 1.2 || (destStation != null && metroTotalSec <= walkSec * 1.6));
+                && (metroTotalSec <= walkSec * 1.2 || (exactDestStation != null && metroTotalSec <= walkSec * 1.6));
 
         String roadNote = plan.viaRoads
                 ? "沿自动识别的路网 " + NavText.distance(walkDist)
@@ -437,7 +551,7 @@ public final class RoutePlanner {
         } else if (originStation == null) {
             plan.decisionNote = "600 格内没有车站，已按步行规划：" + roadNote;
         } else if (destStation == null) {
-            plan.decisionNote = "目的地 100 格内没有车站，已按步行规划：" + roadNote;
+            plan.decisionNote = "目的地 600 格内没有车站，已按步行规划：" + roadNote;
         } else if (metro == null) {
             plan.decisionNote = "线网里没有 " + originStation.name + " → " + destStation.name
                     + " 的可行乘车方案，已按步行规划：" + roadNote;
@@ -450,7 +564,7 @@ public final class RoutePlanner {
         if (useMetro && w1 != null && w2 != null) {
             double w1d = WalkPlanner.pathLength(w1);
             double w2d = WalkPlanner.pathLength(w2);
-            if (w1.size() >= 2) {
+            if (w1.size() >= 2 && w1d >= 6.0) {
                 Leg wl = new Leg();
                 wl.kind = WALK;
                 wl.name = "步行至 " + originStation.name;
@@ -461,7 +575,7 @@ public final class RoutePlanner {
                 plan.legs.add(wl);
             }
             plan.legs.addAll(metro.legs);
-            if (w2.size() >= 2) {
+            if (w2.size() >= 2 && w2d >= 6.0) {
                 Leg wl2 = new Leg();
                 wl2.kind = WALK;
                 wl2.name = "步行至目的地";
@@ -473,9 +587,6 @@ public final class RoutePlanner {
             }
             plan.estSeconds = metroTotalSec;
             plan.totalDistance = metro.totalDistance + w1d + w2d;
-            if (destStation != null) {
-                plan.destinationName = destStation.name;
-            }
         } else {
             Leg wl = new Leg();
             wl.kind = WALK;
