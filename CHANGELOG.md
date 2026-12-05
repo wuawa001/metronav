@@ -1,6 +1,6 @@
 # Changelog
 
-> 注意：历史版本（`v1.7.9-v21` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v36](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v36)**（Fabric & Forge｜MC 1.20.1 / 1.20.4）。
+> 注意：历史版本（`v1.7.9-v25` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v36](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v36)**（Fabric & Forge｜MC 1.20.1 / 1.20.4）。
 
 ## [1.7.9-v36] — 地图标点导航与车道模式全面支持地铁联运（Fabric & Forge｜MC 1.20.1 / 1.20.4）
 
