@@ -5,6 +5,7 @@ import com.metronav.MtrBridge;
 import com.metronav.map.Map3DBuildings;
 import com.metronav.map.MapCache;
 import com.metronav.map.MapPlaceStore;
+import com.metronav.map.ServerMapSync;
 import com.metronav.map.XaeroLiveBridge;
 import com.metronav.map.XaeroMapSource;
 import com.metronav.nav.NavReadout;
@@ -2126,11 +2127,13 @@ public class MapScreen extends Screen {
         double worldMouseX = this.viewCX + (mouseX - mapCX()) / this.zoom;
         double worldMouseZ = this.viewCZ + (mouseY - mapCY()) / zoomZ();
         String coordStr = String.format(Locale.ROOT, "(%d, %d)", Math.round(worldMouseX), Math.round(worldMouseZ));
+        String syncHint = ServerMapSync.get().getSyncHint();
+        String syncTag = (syncHint != null && !syncHint.isEmpty()) ? (syncHint + " | ") : "";
         String filterTag = this.filteredLineKeys.isEmpty() ? "" : ("已筛选 " + this.filteredLineKeys.size() + " 条线路 | ");
         String msg = (this.statusText == null || this.statusText.isEmpty())
                 ? "左键点选终点自动导航 · 拖拽平移 · 滚轮缩放"
                 : this.statusText;
-        String full = filterTag + msg + " | " + coordStr;
+        String full = syncTag + filterTag + msg + " | " + coordStr;
         String trimmed = NavTheme.truncate(this.font, full, Math.max(120, this.width - 155));
         int tw = this.font.width(trimmed);
         int pillW = tw + 16;

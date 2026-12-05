@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.stream.Stream;
@@ -33,16 +34,61 @@ public final class XaeroMapSource {
 
     private final List<Path> mapDirs;
     private final List<Path> cacheDirs;
-    private final List<long[]> allRegions = new ArrayList<>();
+    private volatile Path serverCacheDir;
+    private final List<long[]> allRegions = new CopyOnWriteArrayList<>();
+    private final Set<Long> regionKeySet = ConcurrentHashMap.newKeySet();
+    private final Set<Long> localFullRegions = ConcurrentHashMap.newKeySet();
     private final Map<Long, int[]> cache = new ConcurrentHashMap<>();
     private final Set<Long> queued = Collections.synchronizedSet(new HashSet<>());
     private volatile boolean loadedAll = false;
 
-    private XaeroMapSource(List<Path> mapDirs, List<Path> cacheDirs, List<long[]> regions, int centerRx, int centerRz) {
-        this.mapDirs = mapDirs;
-        this.cacheDirs = cacheDirs;
-        this.allRegions.addAll(regions);
+    private XaeroMapSource(List<Path> mapDirs, List<Path> cacheDirs, Path serverCacheDir, List<long[]> regions, int centerRx, int centerRz) {
+        this.mapDirs = new CopyOnWriteArrayList<>(mapDirs);
+        this.cacheDirs = new CopyOnWriteArrayList<>(cacheDirs);
+        this.serverCacheDir = serverCacheDir;
+        for (long[] r : regions) {
+            if (this.regionKeySet.add(key((int) r[0], (int) r[1]))) {
+                this.allRegions.add(r);
+            }
+        }
         startPreloadAll(centerRx, centerRz);
+    }
+
+    /** 玩家未安装 Xaero 或尚未探索任何区块时，首个服务端底图区域就绪后即时创建底图源。 */
+    public static XaeroMapSource forServerRegion(Path serverDir, int rx, int rz) {
+        if (serverDir == null || !Files.isDirectory(serverDir, new LinkOption[0])) {
+            return null;
+        }
+        List<long[]> regions = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
+        enumerateRegions(serverDir, "*_*.xwmc", regions, seen);
+        if (seen.add(key(rx, rz))) {
+            regions.add(new long[]{rx, rz});
+        }
+        return new XaeroMapSource(Collections.emptyList(), Collections.emptyList(), serverDir, regions, rx, rz);
+    }
+
+    /** 服务端同步完成某个区域后接入底图；若本地已有完整 Xaero 区域则跳过，否则重新解码并通知 MapCache 刷新纹理。 */
+    public boolean addServerRegion(int rx, int rz, Path file) {
+        if (file == null) {
+            return false;
+        }
+        Path dir = file.getParent();
+        if (dir != null) {
+            this.serverCacheDir = dir;
+        }
+        long k = key(rx, rz);
+        boolean isNew = this.regionKeySet.add(k);
+        if (isNew) {
+            this.allRegions.add(new long[]{rx, rz});
+        }
+        if (!isNew && this.localFullRegions.contains(k)) {
+            return false;
+        }
+        this.cache.remove(k);
+        this.queued.remove(k);
+        enqueue(rx, rz);
+        return true;
     }
 
     public int regionCount() {
@@ -55,11 +101,14 @@ public final class XaeroMapSource {
 
     public static XaeroMapSource detect(Minecraft client) {
         try {
-            if (!FabricLoader.getInstance().isModLoaded("xaeroworldmap")) {
-                return null;
+            Path serverDir = ServerMapSync.get().getActiveCacheDir(client);
+            if (serverDir != null && countIn(serverDir, "*_*.xwmc") <= 0L) {
+                serverDir = null;
             }
-            Path root = xaeroRoot(gameDirectory(client));
-            if (root == null) {
+            Path root = FabricLoader.getInstance().isModLoaded("xaeroworldmap")
+                    ? xaeroRoot(gameDirectory(client))
+                    : null;
+            if (root == null && serverDir == null) {
                 return null;
             }
             String dimFolder = dimensionFolder(
@@ -68,67 +117,69 @@ public final class XaeroMapSource {
             List<Path> mapDirs = new ArrayList<>();
             List<Path> cacheDirs = new ArrayList<>();
 
-            // 1. Prefer Xaero's own live active dimension/multiworld directory first!
-            //    This works accurately on singleplayer, LAN, IP:port servers, BungeeCord/Velocity,
-            //    and Multiverse servers without ever mixing regions from different sub-worlds.
-            Path activeDir = XaeroLiveBridge.getActiveDimensionDir();
-            if (activeDir != null && Files.isDirectory(activeDir, new LinkOption[0])) {
-                mapDirs = allDirsWith(activeDir, "*_*.zip");
-                cacheDirs = allCacheDirs(activeDir);
-            }
+            if (root != null) {
+                // 1. Prefer Xaero's own live active dimension/multiworld directory first!
+                //    This works accurately on singleplayer, LAN, IP:port servers, BungeeCord/Velocity,
+                //    and Multiverse servers without ever mixing regions from different sub-worlds.
+                Path activeDir = XaeroLiveBridge.getActiveDimensionDir();
+                if (activeDir != null && Files.isDirectory(activeDir, new LinkOption[0])) {
+                    mapDirs = allDirsWith(activeDir, "*_*.zip");
+                    cacheDirs = allCacheDirs(activeDir);
+                }
 
-            Path subworld = null;
-            if (mapDirs.isEmpty() && cacheDirs.isEmpty()) {
-                if (client.getSingleplayerServer() != null) {
-                    subworld = resolveSafe(root, client.getSingleplayerServer().getWorldData().getLevelName());
-                } else if (client.getCurrentServer() != null) {
-                    subworld = resolveMultiplayerSubworld(root, client.getCurrentServer().ip);
-                }
-                if (subworld == null || !Files.isDirectory(subworld, new LinkOption[0])) {
-                    subworld = bestSubworld(root, client.getSingleplayerServer() != null ? null : "Multiplayer_");
-                }
-            }
-            if (subworld != null && mapDirs.isEmpty() && cacheDirs.isEmpty()) {
-                Path dimDir = subworld.resolve(dimFolder);
-                if (!Files.isDirectory(dimDir, new LinkOption[0]) && "null".equals(dimFolder)) {
-                    Path alt = subworld.resolve("dim%0");
-                    if (Files.isDirectory(alt, new LinkOption[0])) {
-                        dimDir = alt;
+                Path subworld = null;
+                if (mapDirs.isEmpty() && cacheDirs.isEmpty()) {
+                    if (client.getSingleplayerServer() != null) {
+                        subworld = resolveSafe(root, client.getSingleplayerServer().getWorldData().getLevelName());
+                    } else if (client.getCurrentServer() != null) {
+                        subworld = resolveMultiplayerSubworld(root, client.getCurrentServer().ip);
+                    }
+                    if (subworld == null || !Files.isDirectory(subworld, new LinkOption[0])) {
+                        subworld = bestSubworld(root, client.getSingleplayerServer() != null ? null : "Multiplayer_");
                     }
                 }
-                if (!Files.isDirectory(dimDir, new LinkOption[0])) {
-                    dimDir = subworld.resolve("null");
-                }
-                if (Files.isDirectory(dimDir, new LinkOption[0])) {
-                    mapDirs = allDirsWith(dimDir, "*_*.zip");
-                    cacheDirs = allCacheDirs(dimDir);
-                }
-                // For overworld, Xaero may store .zip under null/ and .xwmc under dim%0/ or cm$converted/
-                // (or vice versa). If either list is empty, search within subworld (excluding Nether/End).
-                if ("null".equals(dimFolder) && (mapDirs.isEmpty() || cacheDirs.isEmpty())) {
-                    if (mapDirs.isEmpty()) {
-                        for (Path d : allDirsWith(subworld, "*_*.zip")) {
-                            String ds = d.toString();
-                            if (!ds.contains("DIM-1") && !ds.contains("DIM1") && !ds.contains("dim%-1") && !ds.contains("dim%1")) {
-                                mapDirs.add(d);
+                if (subworld != null && mapDirs.isEmpty() && cacheDirs.isEmpty()) {
+                    Path dimDir = subworld.resolve(dimFolder);
+                    if (!Files.isDirectory(dimDir, new LinkOption[0]) && "null".equals(dimFolder)) {
+                        Path alt = subworld.resolve("dim%0");
+                        if (Files.isDirectory(alt, new LinkOption[0])) {
+                            dimDir = alt;
+                        }
+                    }
+                    if (!Files.isDirectory(dimDir, new LinkOption[0])) {
+                        dimDir = subworld.resolve("null");
+                    }
+                    if (Files.isDirectory(dimDir, new LinkOption[0])) {
+                        mapDirs = allDirsWith(dimDir, "*_*.zip");
+                        cacheDirs = allCacheDirs(dimDir);
+                    }
+                    // For overworld, Xaero may store .zip under null/ and .xwmc under dim%0/ or cm$converted/
+                    // (or vice versa). If either list is empty, search within subworld (excluding Nether/End).
+                    if ("null".equals(dimFolder) && (mapDirs.isEmpty() || cacheDirs.isEmpty())) {
+                        if (mapDirs.isEmpty()) {
+                            for (Path d : allDirsWith(subworld, "*_*.zip")) {
+                                String ds = d.toString();
+                                if (!ds.contains("DIM-1") && !ds.contains("DIM1") && !ds.contains("dim%-1") && !ds.contains("dim%1")) {
+                                    mapDirs.add(d);
+                                }
+                            }
+                        }
+                        if (cacheDirs.isEmpty()) {
+                            for (Path d : allCacheDirs(subworld)) {
+                                String ds = d.toString();
+                                if (!ds.contains("DIM-1") && !ds.contains("DIM1") && !ds.contains("dim%-1") && !ds.contains("dim%1")) {
+                                    cacheDirs.add(d);
+                                }
                             }
                         }
                     }
-                    if (cacheDirs.isEmpty()) {
-                        for (Path d : allCacheDirs(subworld)) {
-                            String ds = d.toString();
-                            if (!ds.contains("DIM-1") && !ds.contains("DIM1") && !ds.contains("dim%-1") && !ds.contains("dim%1")) {
-                                cacheDirs.add(d);
-                            }
-                        }
-                    }
+                }
+                if (mapDirs.isEmpty() && cacheDirs.isEmpty()) {
+                    mapDirs = allDirsWith(root, "*_*.zip");
+                    cacheDirs = allCacheDirs(root);
                 }
             }
-            if (mapDirs.isEmpty() && cacheDirs.isEmpty()) {
-                mapDirs = allDirsWith(root, "*_*.zip");
-                cacheDirs = allCacheDirs(root);
-            }
-            if (mapDirs.isEmpty() && cacheDirs.isEmpty()) {
+            if (mapDirs.isEmpty() && cacheDirs.isEmpty() && serverDir == null) {
                 return null;
             }
 
@@ -157,6 +208,9 @@ public final class XaeroMapSource {
                 enumerateRegions(d, "*_*.xwmc", regions, seen);
                 enumerateRegions(d, "*_*.xwmc.outdated", regions, seen);
             }
+            if (serverDir != null) {
+                enumerateRegions(serverDir, "*_*.xwmc", regions, seen);
+            }
             if (regions.isEmpty()) {
                 return null;
             }
@@ -167,8 +221,9 @@ public final class XaeroMapSource {
                 centerRx = Math.floorDiv((int) Math.floor(client.player.getX()), 512);
                 centerRz = Math.floorDiv((int) Math.floor(client.player.getZ()), 512);
             }
-            System.out.println("[MetroNav] Xaero detected: mapDirs=" + mapDirs + " cacheDirs=" + cacheDirs + " regions=" + regions.size());
-            return new XaeroMapSource(mapDirs, cacheDirs, regions, centerRx, centerRz);
+            System.out.println("[MetroNav] Map detected: mapDirs=" + mapDirs + " cacheDirs=" + cacheDirs
+                    + " serverDir=" + serverDir + " regions=" + regions.size());
+            return new XaeroMapSource(mapDirs, cacheDirs, serverDir, regions, centerRx, centerRz);
         } catch (Throwable t) {
             return null;
         }
@@ -264,39 +319,56 @@ public final class XaeroMapSource {
                     }
                 }
 
+                Path srvDir = this.serverCacheDir;
+                Path serverFile = srvDir != null ? srvDir.resolve(rx + "_" + rz + ".xwmc") : null;
+                if (serverFile != null && !Files.isRegularFile(serverFile, new LinkOption[0])) {
+                    serverFile = null;
+                }
+
                 int[] pixels = null;
                 // Prefer Level-0 .xwmc (cache_1), then .xwmc.outdated (still valid pre-rendered full-color cache
-                // that Xaero marks outdated while rebuilding), and fall back to .zip only when neither exists
-                // or has empty 64x64 sub-tiles.
+                // that Xaero marks outdated while rebuilding), merge server-synced .xwmc when local Xaero is absent
+                // or only partially explored, and fall back to .zip only when needed.
                 if (bestXwmc != null) {
                     pixels = XaeroRegionReader.readCacheRegion(bestXwmc);
                 }
                 if (pixels == null && bestOutdated != null) {
                     pixels = XaeroRegionReader.readCacheRegion(bestOutdated);
                 }
+                if (pixels != null) {
+                    if (!hasMissingSubtile(pixels)) {
+                        this.localFullRegions.add(k);
+                    } else if (serverFile != null) {
+                        int[] serverPx = XaeroRegionReader.readCacheRegion(serverFile);
+                        if (serverPx != null) {
+                            for (int i = 0; i < 262144; i++) {
+                                if (pixels[i] != 0) {
+                                    serverPx[i] = pixels[i];
+                                }
+                            }
+                            pixels = serverPx;
+                        }
+                    }
+                } else if (serverFile != null) {
+                    pixels = XaeroRegionReader.readCacheRegion(serverFile);
+                }
+
                 if (pixels == null && bestZip != null) {
                     pixels = XaeroRegionReader.readRegion(bestZip);
-                } else if (pixels != null && bestZip != null) {
-                    boolean hasMissingSubtile = false;
-                    outer:
-                    for (int ty = 0; ty < 8; ty++) {
-                        for (int tx = 0; tx < 8; tx++) {
-                            int cIdx = (ty * 64 + 32) * 512 + (tx * 64 + 32);
-                            if (pixels[cIdx] == 0 && pixels[(ty * 64) * 512 + (tx * 64)] == 0) {
-                                hasMissingSubtile = true;
-                                break outer;
+                } else if (pixels != null && bestZip != null && hasMissingSubtile(pixels)) {
+                    int[] zipPx = XaeroRegionReader.readRegion(bestZip);
+                    if (zipPx != null) {
+                        for (int i = 0; i < 262144; i++) {
+                            if (pixels[i] == 0 && zipPx[i] != 0) {
+                                pixels[i] = zipPx[i];
                             }
                         }
                     }
-                    if (hasMissingSubtile) {
-                        int[] zipPx = XaeroRegionReader.readRegion(bestZip);
-                        if (zipPx != null) {
-                            for (int i = 0; i < 262144; i++) {
-                                if (pixels[i] == 0 && zipPx[i] != 0) {
-                                    pixels[i] = zipPx[i];
-                                }
-                            }
-                        }
+                }
+                if (pixels != null && ServerMapSync.get().overlayLivePatchesOnRegion(rx, rz, pixels)) {
+                    short[] h = XaeroRegionReader.getRegionHeights(rx, rz);
+                    if (h != null) {
+                        Map3DMesh.ingest(rx, rz, h, pixels);
                     }
                 }
                 this.cache.put(k, pixels != null ? pixels : EMPTY_MARKER);
@@ -306,6 +378,18 @@ public final class XaeroMapSource {
                 this.queued.remove(k);
             }
         });
+    }
+
+    private static boolean hasMissingSubtile(int[] pixels) {
+        for (int ty = 0; ty < 8; ty++) {
+            for (int tx = 0; tx < 8; tx++) {
+                int cIdx = (ty * 64 + 32) * 512 + (tx * 64 + 32);
+                if (pixels[cIdx] == 0 && pixels[(ty * 64) * 512 + (tx * 64)] == 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static long lastModifiedSafe(Path f) {

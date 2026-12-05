@@ -50,6 +50,36 @@ public final class XaeroRegionReader {
         return v == Short.MIN_VALUE ? Integer.MIN_VALUE : (int) v;
     }
 
+    public static short[] getRegionHeights(int rx, int rz) {
+        return REGION_HEIGHTS.get(regionKey(rx, rz));
+    }
+
+    /** 将服务端实时推送的 16x16 区块高度写入对应 512x512 区域高度表，供 3D 建筑重建与避障寻路即时生效。 */
+    public static short[] patchChunkHeight(int cx, int cz, short[] h256) {
+        if (h256 == null || h256.length < 256) {
+            return null;
+        }
+        int rx = cx >> 5;
+        int rz = cz >> 5;
+        long k = regionKey(rx, rz);
+        short[] h = REGION_HEIGHTS.computeIfAbsent(k, ignored -> {
+            short[] arr = new short[262144];
+            java.util.Arrays.fill(arr, Short.MIN_VALUE);
+            return arr;
+        });
+        int gx0 = (cx & 31) << 4;
+        int gz0 = (cz & 31) << 4;
+        for (int lz = 0; lz < 16; lz++) {
+            int rowBase = ((gz0 + lz) << 9) | gx0;
+            int srcBase = lz << 4;
+            System.arraycopy(h256, srcBase, h, rowBase, 16);
+        }
+        if (k == lastHeightKey) {
+            lastHeightArr = h;
+        }
+        return h;
+    }
+
     private static long regionKey(int rx, int rz) {
         return (((long) rx) << 32) ^ (rz & 0xffffffffL);
     }

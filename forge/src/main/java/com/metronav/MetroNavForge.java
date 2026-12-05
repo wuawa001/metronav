@@ -1,6 +1,8 @@
 package com.metronav;
 
 import com.metronav.gui.MapScreenImpl;
+import com.metronav.map.ForgeMapNet;
+import com.metronav.map.ServerMapSync;
 import com.metronav.nav.NavigationSession;
 import com.metronav.render.NavHud;
 import com.metronav.render.NavWorldRenderer;
@@ -31,6 +33,7 @@ public final class MetroNavForge {
 
     public MetroNavForge() {
         MetroNavConfig.load();
+        ForgeMapNet.init();
     }
 
     /** 客户端事件：只有物主线程需要的都挂在这里。 */
@@ -66,6 +69,7 @@ public final class MetroNavForge {
                     }
                 }
             }
+            ServerMapSync.get().tick(mc);
             NavigationSession.get().tick(mc);
             MtrBridge.tick(mc);
         }

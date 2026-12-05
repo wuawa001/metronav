@@ -1,0 +1,15 @@
+name: opPNciTYMapLabels
+version: '1.2.0'
+main: com.opcity.maplabels.OpCityMapLabelsPlugin
+api-version: '1.20'
+author: opPNciTY
+description: MetroNav 管理员地图地名标注、全服底图分发与建筑变更实时同步插件
+commands:
+  maplabel:
+    description: 管理员地图地名标注与实时地图缓存管理
+    usage: /maplabel <add|set|del|list|reload|reloadmaps|refresh>
+    aliases: [ml, place]
+permissions:
+  metronav.admin:
+    description: 允许在 MetroNav 地图上添加、编辑与删除地名及管理地图缓存
+    default: op

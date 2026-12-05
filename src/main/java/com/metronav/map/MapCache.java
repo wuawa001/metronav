@@ -1,6 +1,7 @@
 package com.metronav.map;
 
 import com.metronav.nav.RailwayIndex;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -52,6 +53,7 @@ public class MapCache {
 
     private final Map<Long, RegionTile> regionTiles = new LinkedHashMap<>();
     private final Set<Long> xaeroApplied = new HashSet<>();
+    private final Map<Long, Long> dirty3dRegions = new HashMap<>();
     private long lastSampleTileKey = Long.MIN_VALUE;
     private RegionTile lastSampleTile = null;
 
@@ -153,6 +155,7 @@ public class MapCache {
             }
             this.lastSampleTileKey = Long.MIN_VALUE;
             this.lastSampleTile = null;
+            this.dirty3dRegions.clear();
             this.cache.clear();
             this.pending.clear();
             Map3DBuildings.resetForLevel(System.identityHashCode(client.level));
@@ -179,7 +182,95 @@ public class MapCache {
             }
         }
         if (this.xaero != null) {
-            uploadReadyXaeroRegions(client, 2);
+            uploadReadyXaeroRegions(client, 4);
+        }
+        flushDirty3dRegions(now);
+    }
+
+    /** 实时应用服务端推送的 16x16 区块颜色与高度补丁：即时更新 2D 纹理与避障高度，并节流重建该区域 3D 建筑网格。 */
+    public void applyLiveChunkPatch(Minecraft client, int cx, int cz, int[] abgr256, short[] h256) {
+        if (client == null || client.level == null || abgr256 == null || abgr256.length < 256) {
+            return;
+        }
+        checkWorldChange(client);
+        XaeroRegionReader.patchChunkHeight(cx, cz, h256);
+
+        int rx = cx >> 5;
+        int rz = cz >> 5;
+        long k = key(rx, rz);
+        RegionTile tile = this.regionTiles.get(k);
+        if (tile == null) {
+            if (ServerMapSync.get().isRegionPending(rx, rz) || client.getTextureManager() == null) {
+                return;
+            }
+            NativeImage img = new NativeImage(NativeImage.Format.RGBA, 512, 512, false);
+            img.fillRect(0, 0, 512, 512, 0);
+            DynamicTexture tex = new DynamicTexture(img);
+            String rxs = rx < 0 ? "m" + (-rx) : String.valueOf(rx);
+            String rzs = rz < 0 ? "m" + (-rz) : String.valueOf(rz);
+            ResourceLocation loc = new ResourceLocation("metronav", "xreg_" + rxs + "_" + rzs);
+            client.getTextureManager().register(loc, tex);
+            tile = new RegionTile(rx, rz, loc, img, tex);
+            this.regionTiles.put(k, tile);
+            this.regionSet = true;
+        }
+        int gx0 = (cx & 31) << 4;
+        int gz0 = (cz & 31) << 4;
+        for (int lz = 0; lz < 16; lz++) {
+            int srcRow = lz << 4;
+            int gz = gz0 + lz;
+            for (int lx = 0; lx < 16; lx++) {
+                tile.img.setPixelRGBA(gx0 + lx, gz, abgr256[srcRow + lx]);
+            }
+        }
+        tile.tex.upload();
+        this.dirty3dRegions.put(k, System.currentTimeMillis());
+    }
+
+    private void flushDirty3dRegions(long now) {
+        if (this.dirty3dRegions.isEmpty()) return;
+        Long picked = null;
+        for (Map.Entry<Long, Long> e : this.dirty3dRegions.entrySet()) {
+            if (now - e.getValue() >= 1000L) {
+                picked = e.getKey();
+                break;
+            }
+        }
+        if (picked == null) return;
+        this.dirty3dRegions.remove(picked);
+        int rx = cxOf(picked);
+        int rz = czOf(picked);
+        RegionTile tile = this.regionTiles.get(picked);
+        short[] heights = XaeroRegionReader.getRegionHeights(rx, rz);
+        if (tile == null || tile.img == null || heights == null) return;
+        int[] pixels = new int[262144];
+        for (int z = 0; z < 512; z++) {
+            int row = z << 9;
+            for (int x = 0; x < 512; x++) {
+                pixels[row | x] = tile.img.getPixelRGBA(x, z);
+            }
+        }
+        short[] hCopy = heights.clone();
+        Thread t = new Thread(() -> Map3DMesh.ingest(rx, rz, hCopy, pixels), "metronav-live3d");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** 服务端地图流式同步完成某个 512x512 区域时即时接入 2D 纹理、3D 建筑网格与路网高度表。 */
+    public void onServerRegionReady(Minecraft client, int rx, int rz, Path file) {
+        if (client == null || client.level == null || file == null) {
+            return;
+        }
+        checkWorldChange(client);
+        if (this.xaero == null) {
+            XaeroMapSource src = XaeroMapSource.forServerRegion(file.getParent(), rx, rz);
+            if (src != null) {
+                setXaero(src);
+            }
+            return;
+        }
+        if (this.xaero.addServerRegion(rx, rz, file)) {
+            this.xaeroApplied.remove(key(rx, rz));
         }
     }
 
@@ -266,7 +357,8 @@ public class MapCache {
             return;
         }
         if (this.xaero != null) {
-            uploadReadyXaeroRegions(client, 2);
+            uploadReadyXaeroRegions(client, 4);
+            flushDirty3dRegions(System.currentTimeMillis());
             return;
         }
         if (!this.regionSet || this.base == null) {
@@ -363,8 +455,21 @@ public class MapCache {
             String rxs = rx < 0 ? "m" + (-rx) : String.valueOf(rx);
             String rzs = rz < 0 ? "m" + (-rz) : String.valueOf(rz);
             ResourceLocation loc = new ResourceLocation("metronav", "xreg_" + rxs + "_" + rzs);
+            RegionTile prev = this.regionTiles.get(k);
+            if (prev != null) {
+                try {
+                    if (prev.loc != null) client.getTextureManager().release(prev.loc);
+                } catch (Throwable ignored) {}
+                try {
+                    if (prev.tex != null) prev.tex.close();
+                } catch (Throwable ignored) {}
+            }
             client.getTextureManager().register(loc, tex);
             this.regionTiles.put(k, new RegionTile(rx, rz, loc, img, tex));
+            if (k == this.lastSampleTileKey) {
+                this.lastSampleTileKey = Long.MIN_VALUE;
+                this.lastSampleTile = null;
+            }
             this.xaeroApplied.add(k);
             this.xaero.markUploaded(rx, rz);
             remaining--;
