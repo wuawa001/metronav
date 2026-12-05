@@ -49,7 +49,7 @@ A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Mi
 
 > **Client-side mod** — place the matching MetroNav jar in your client `.minecraft/mods/` folder; servers do **not** need MetroNav installed.
 > **Optional companion plugin** — drop `opPNciTY-MapLabels-1.2.0.jar` into your server's `plugins/` folder to enable server-wide admin place labels, automatic full-city map streaming for new players, and real-time 2D/3D building-change sync. See [plugin/README.md](plugin/README.md).
-> Older releases (`v1.0.0` – `v1.7.9-v25`) are deprecated and not recommended; please use **`v1.7.9-v38`**.
+> Older releases (`v1.0.0` – `v1.7.9-v36`) are deprecated and not recommended; please use **`v1.7.9-v38`**.
 
 ## Installation
 

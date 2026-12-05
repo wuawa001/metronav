@@ -1,6 +1,6 @@
 # Changelog
 
-> 注意：历史版本（`v1.7.9-v25` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v38](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v38)**（Fabric & Forge｜MC 1.20.1 / 1.20.4）。
+> 注意：历史版本（`v1.7.9-v36` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v38](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v38)**（Fabric & Forge｜MC 1.20.1 / 1.20.4）。
 
 ## [1.7.9-v38] — 全服建筑与道路变更实时同步（2D 底图 / 3D 建筑 / 避障高度联动）（Fabric & Forge｜MC 1.20.1 / 1.20.4）
 
