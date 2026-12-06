@@ -1,5 +1,7 @@
 package com.metronav.nav;
 
+import com.metronav.I18n;
+
 public final class NavReadout {
     public enum State {
         STEP,
@@ -46,14 +48,14 @@ public final class NavReadout {
         if (session == null || !session.isActive()) {
             return null;
         }
-        String header = "前往 " + session.destinationName();
+        String header = I18n.tr("metronav.nav.header", session.destinationName());
         if (session.isArrived()) {
             return new NavReadout(
                     State.ARRIVED,
                     header,
                     "",
                     0,
-                    session.destinationName() + " | 已到达目的地",
+                    I18n.tr("metronav.nav.arrived_inst", session.destinationName()),
                     "",
                     null,
                     "",
@@ -69,16 +71,16 @@ public final class NavReadout {
         double chain = session.chainLength();
         double prog = chain > 1.0E-6 ? Math.max(0.0, Math.min(1.0, 1.0 - remDist / chain)) : 0.0;
         String distLabel = NavText.distance(remDist);
-        String etaLabel = "约 " + NavText.duration(session.remainingSeconds(x, y, z));
+        String etaLabel = I18n.tr("metronav.nav.eta_approx", NavText.duration(session.remainingSeconds(x, y, z)));
         String nextLabel = null;
         if (wp.isMetro()) {
-            nextLabel = "距 " + NavText.station(wp.title) + " " + NavText.distance(wp.distanceTo(x, z));
+            nextLabel = I18n.tr("metronav.nav.dist_to_station", NavText.station(wp.title), NavText.distance(wp.distanceTo(x, z)));
         } else {
             int upIdx = session.upcomingStationIndex();
             if (upIdx > session.currentIndex()) {
                 NavigationSession.Waypoint upWp = session.waypointAt(upIdx);
                 if (upWp != null) {
-                    nextLabel = "距 " + NavText.station(upWp.title) + " " + NavText.distance(session.distanceAhead(upIdx, x, z));
+                    nextLabel = I18n.tr("metronav.nav.dist_to_station", NavText.station(upWp.title), NavText.distance(session.distanceAhead(upIdx, x, z)));
                 }
             }
         }
@@ -89,12 +91,12 @@ public final class NavReadout {
                     header,
                     wp.lineName,
                     wp.lineColor,
-                    replanned ? "已偏离路线，已按当前位置重新规划" : "已偏离路线，正在指回路线",
+                    I18n.tr(replanned ? "metronav.nav.off_route_replanned" : "metronav.nav.off_route"),
                     distLabel,
                     nextLabel,
                     etaLabel,
                     prog,
-                    replanned ? "路线已从当前位置重新计算，请跟随方向指引" : "最近的路线点在后方，请跟随箭头方向返回路线"
+                    I18n.tr(replanned ? "metronav.nav.off_route_hint_replanned" : "metronav.nav.off_route_hint")
             );
         }
         if (wp.isMetro()) {
@@ -114,7 +116,7 @@ public final class NavReadout {
                     hint
             );
         }
-        String hint = session.upcomingTransfer() != null ? "下一站换乘 " + session.upcomingTransfer() : null;
+        String hint = session.upcomingTransfer() != null ? I18n.tr("metronav.nav.next_transfer", session.upcomingTransfer()) : null;
         return new NavReadout(
                 State.STEP,
                 header,

@@ -1,5 +1,6 @@
 package com.metronav.map;
 
+import com.metronav.I18n;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -229,7 +230,7 @@ public final class ServerMapSync {
         int tot = this.totalRegions;
         int done = this.syncedRegions.get();
         if (tot > 0 && done < tot && (!this.pendingDownload.isEmpty() || !this.inFlight.isEmpty())) {
-            return "同步服务端底图 " + done + "/" + tot;
+            return I18n.tr("metronav.sync.hint", done, tot);
         }
         return null;
     }

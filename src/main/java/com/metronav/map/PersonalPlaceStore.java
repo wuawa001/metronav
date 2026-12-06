@@ -2,6 +2,7 @@ package com.metronav.map;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.metronav.I18n;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -90,7 +91,7 @@ public final class PersonalPlaceStore {
 
     public void setHome(Minecraft client, String name, double x, double y, double z, long stationId) {
         ensureLoaded(client);
-        String clean = sanitize(name, "家");
+        String clean = sanitize(name, I18n.tr("metronav.personal.home"));
         this.home = new Entry(clean, x, y, z, stationId, System.currentTimeMillis());
         saveTo(localFile(client, this.loadedKey));
     }
@@ -104,7 +105,7 @@ public final class PersonalPlaceStore {
             saveTo(localFile(client, this.loadedKey));
             return false;
         }
-        String clean = sanitize(name, String.format(Locale.ROOT, "标点(%d,%d)", Math.round(x), Math.round(z)));
+        String clean = sanitize(name, I18n.tr("metronav.common.pin_coords", Math.round(x), Math.round(z)));
         this.favorites.add(0, new Entry(clean, x, y, z, stationId, System.currentTimeMillis()));
         while (this.favorites.size() > MAX_FAVORITES) {
             this.favorites.remove(this.favorites.size() - 1);
@@ -138,7 +139,7 @@ public final class PersonalPlaceStore {
     private static String sanitize(String raw, String fallback) {
         if (raw == null) return fallback;
         String s = raw.replace('\n', ' ').replace('\r', ' ').trim();
-        if (s.isEmpty() || "目的地".equals(s)) return fallback;
+        if (s.isEmpty() || "目的地".equals(s) || "Destination".equalsIgnoreCase(s)) return fallback;
         return s.length() > 24 ? s.substring(0, 24).trim() : s;
     }
 

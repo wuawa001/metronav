@@ -1,9 +1,11 @@
 package com.metronav.render;
 
+import com.metronav.I18n;
 import com.metronav.MetroNavConfig;
 import com.metronav.gui.NavTheme;
 import com.metronav.map.MapCache;
 import com.metronav.nav.NavReadout;
+import com.metronav.nav.NavText;
 import com.metronav.nav.NavigationSession;
 import com.metronav.nav.RoadGraph;
 import java.util.ArrayList;
@@ -24,7 +26,6 @@ import net.minecraft.client.gui.GuiGraphics;
  */
 public final class NavHud {
     private static final String[] ARROWS = {"v", "/", "<", "\\", "^", "/", ">", "\\"};
-    private static final String[] TURN_LABELS = {"掉头", "左后转", "左转", "左前方", "直行", "右前方", "右转", "右后转"};
     private static double lastRel = 0.0;
     private static int lastGeneration = -1;
     private static int lastWaypointIdx = -1;
@@ -103,7 +104,7 @@ public final class NavHud {
             if (readout.state == NavReadout.State.ARRIVED) {
                 signColor = NavTheme.SIGN_GREEN;
                 iconIndex = 9;
-                boxSubLabel = "已到达";
+                boxSubLabel = I18n.tr("metronav.hud.arrived_box");
             } else if (readout.state == NavReadout.State.OFF_ROUTE) {
                 signColor = NavTheme.SIGN_AMBER;
                 iconIndex = dirIdx;
@@ -113,10 +114,10 @@ public final class NavHud {
                 NavigationSession.TransitCue tc = session.transitCue(px, py, pz);
                 if (tc != null && tc.phase == NavigationSession.TransitCue.Phase.ALIGHT) {
                     iconIndex = 0;
-                    boxSubLabel = "请下车";
+                    boxSubLabel = I18n.tr("metronav.hud.alight_box");
                 } else if (tc != null && tc.stopsRemaining > 0) {
                     iconIndex = 8;
-                    boxSubLabel = "剩" + tc.stopsRemaining + "站";
+                    boxSubLabel = I18n.tr("metronav.hud.stops_left_box", tc.stopsRemaining);
                 } else {
                     iconIndex = 8;
                     boxSubLabel = shortDist(stepDist);
@@ -154,16 +155,16 @@ public final class NavHud {
             String badgeText;
             int badgeRgb;
             if (readout.state == NavReadout.State.OFF_ROUTE) {
-                badgeText = "偏离路线";
+                badgeText = I18n.tr("metronav.hud.badge_off_route");
                 badgeRgb = NavTheme.SIGN_RED;
             } else if (readout.state == NavReadout.State.ARRIVED) {
-                badgeText = "到达终点";
+                badgeText = I18n.tr("metronav.hud.badge_arrived");
                 badgeRgb = NavTheme.SIGN_GREEN;
             } else if (!readout.lineName.isEmpty()) {
                 badgeText = readout.lineName;
                 badgeRgb = readout.lineColor != 0 ? readout.lineColor : 0x2563EB;
             } else {
-                badgeText = "步行导航";
+                badgeText = I18n.tr("metronav.hud.badge_walk");
                 badgeRgb = 0x0284C7;
             }
             int pillW = NavTheme.drawPillBadge(ctx, font, badgeText, textX, y0 + 8, badgeRgb);
@@ -176,7 +177,7 @@ public final class NavHud {
                     ? upcomingWalkTurn(session, px, pz) : "";
             String mainInst = readout.instruction;
             if (readout.state == NavReadout.State.STEP && target != null && !target.isMetro() && stepDist >= 1.5) {
-                mainInst = TURN_LABELS[dirIdx] + " · " + mainInst;
+                mainInst = I18n.tr("metronav.turn." + dirIdx) + " · " + mainInst;
             }
             String line2 = NavTheme.truncate(font, mainInst, availW);
             int instColor = readout.state == NavReadout.State.OFF_ROUTE ? NavTheme.textAmber()
@@ -187,11 +188,11 @@ public final class NavHud {
             String subRow;
             int subRowCol;
             if (readout.state == NavReadout.State.ARRIVED) {
-                subRow = "本次导航已完成，按 N 重新选择目的地";
+                subRow = I18n.tr("metronav.hud.arrived_sub");
                 subRowCol = NavTheme.textGreen();
             } else {
-                subRow = "距终点剩余 " + readout.distanceLabel
-                        + (readout.state == NavReadout.State.OFF_ROUTE ? " · 自动纠偏中" : "");
+                subRow = I18n.tr("metronav.hud.remaining_dist", readout.distanceLabel)
+                        + (readout.state == NavReadout.State.OFF_ROUTE ? I18n.tr("metronav.hud.rerouting_suffix") : "");
                 subRowCol = readout.state == NavReadout.State.OFF_ROUTE ? NavTheme.textAmber() : NavTheme.textMuted();
             }
             NavTheme.drawText(ctx, font, NavTheme.truncate(font, subRow, availW), textX, y0 + 42, subRowCol);
@@ -249,21 +250,21 @@ public final class NavHud {
 
             if (readout.state != NavReadout.State.ARRIVED) {
                 if (readout.hint != null && !readout.hint.isEmpty()) {
-                    cueTag = "提示";
+                    cueTag = I18n.tr("metronav.hud.cue_tip");
                     cueText = readout.hint;
                     cueColor = NavTheme.SIGN_AMBER;
                 } else if (!turnHint.isEmpty()) {
-                    cueTag = "转向";
+                    cueTag = I18n.tr("metronav.hud.cue_turn");
                     cueText = turnHint;
                     cueColor = NavTheme.SIGN_AMBER;
                 } else if (readout.nextLabel != null && !readout.nextLabel.isEmpty()) {
-                    cueTag = readout.state == NavReadout.State.TRANSIT ? "下一站" : "下一步";
+                    cueTag = I18n.tr(readout.state == NavReadout.State.TRANSIT ? "metronav.hud.cue_next_station" : "metronav.hud.cue_next_step");
                     cueText = readout.nextLabel;
                     cueColor = readout.lineColor != 0 ? readout.lineColor : NavTheme.SIGN_BLUE;
                 } else {
                     String transfer = session.upcomingTransfer();
                     if (transfer != null && !transfer.isEmpty()) {
-                        cueTag = "换乘";
+                        cueTag = I18n.tr("metronav.hud.cue_transfer");
                         cueText = transfer;
                         cueColor = NavTheme.SIGN_BLUE;
                     }
@@ -289,12 +290,12 @@ public final class NavHud {
             double remSec = session.remainingSeconds(px, py, pz);
             String etaClock = NavTheme.formatEtaClock(remSec);
             String etaText = readout.state == NavReadout.State.ARRIVED
-                    ? "已抵达终点"
-                    : "预计 " + etaClock + " · " + readout.etaLabel.replace("约 ", "");
+                    ? I18n.tr("metronav.hud.eta_arrived")
+                    : I18n.tr("metronav.hud.eta_line", etaClock, NavText.duration(remSec));
             NavTheme.drawText(ctx, font, etaText, x0 + 8, nextY + 7, NavTheme.textGreen());
 
             // Keycap pill [N] on far right
-            String mapKey = "N地图";
+            String mapKey = I18n.tr("metronav.hud.map_key");
             int mkW = font.width(mapKey) + 8;
             int mkX = x0 + cardW - 6 - mkW;
             NavTheme.drawRoundedCard(ctx, mkX, nextY + 4, mkW, 13, NavTheme.bgCardInner(), NavTheme.borderSubtle());
@@ -353,8 +354,8 @@ public final class NavHud {
                 boolean metro = w.isMetro();
                 boolean drive = w.isDrive();
                 String label = metro
-                        ? (w.lineName != null && !w.lineName.isEmpty() ? w.lineName : "地铁")
-                        : (drive ? "车道" : "步行");
+                        ? (w.lineName != null && !w.lineName.isEmpty() ? w.lineName : I18n.tr("metronav.common.metro"))
+                        : I18n.tr(drive ? "metronav.common.drive" : "metronav.common.walk");
                 int col = metro ? (w.lineColor != 0 ? w.lineColor : 0x2563EB) : (drive ? 0x10B981 : 0x0284C7);
                 chips.add(new LegChip(w.legIndex, label, col, metro));
             }
@@ -363,7 +364,7 @@ public final class NavHud {
         if (chips.isEmpty()) {
             int curIdx = session.currentIndex();
             NavTheme.drawText(ctx, font,
-                    "节点 " + Math.min(curIdx + 1, Math.max(1, count)) + "/" + Math.max(1, count),
+                    I18n.tr("metronav.hud.node_progress", Math.min(curIdx + 1, Math.max(1, count)), Math.max(1, count)),
                     x, y + 2, NavTheme.textSecondary());
             return;
         }
@@ -450,8 +451,9 @@ public final class NavHud {
         int textX = sx + count * (slotW + gap) + 6;
         int availW = x + w - textX - 7;
         if (availW > 24) {
-            String topLbl = "第 " + (info.currentLane + 1) + "/" + count + " 车道"
-                    + (info.inRecommendedLane ? " · 车道正确" : " · 建议变道");
+            String topLbl = I18n.tr(
+                    info.inRecommendedLane ? "metronav.hud.lane_status_ok" : "metronav.hud.lane_status_change",
+                    info.currentLane + 1, count);
             NavTheme.drawText(ctx, font, NavTheme.truncate(font, topLbl, availW),
                     textX, y + 6, info.inRecommendedLane ? NavTheme.textGreen() : NavTheme.textAmber());
             NavTheme.drawText(ctx, font, NavTheme.truncate(font, info.hint, availW),
@@ -548,9 +550,9 @@ public final class NavHud {
         double a2 = Math.atan2(-(wp2.x - wp1.x), wp2.z - wp1.z);
         double diff = Math.toDegrees(Math.atan2(Math.sin(a2 - a1), Math.cos(a2 - a1)));
         if (diff > 35.0) {
-            return "前方 " + Math.round(d1) + "m 右转";
+            return I18n.tr("metronav.hud.turn_right_ahead", Math.round(d1));
         } else if (diff < -35.0) {
-            return "前方 " + Math.round(d1) + "m 左转";
+            return I18n.tr("metronav.hud.turn_left_ahead", Math.round(d1));
         }
         return "";
     }

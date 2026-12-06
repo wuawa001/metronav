@@ -3,6 +3,7 @@ package com.metronav.map;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.reflect.TypeToken;
+import com.metronav.I18n;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.scores.PlayerTeam;
 import net.minecraft.world.scores.Scoreboard;
@@ -43,6 +44,10 @@ public final class MapPlaceStore {
     public static final String[] PALETTE_NAMES = {
             "区域", "商圈", "公园", "市政", "社区"
     };
+
+    public static String categoryName(int idx) {
+        return I18n.tr("metronav.place.cat." + clampColor(idx));
+    }
 
     public static final class Place {
         public String id;

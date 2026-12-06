@@ -1,5 +1,6 @@
 package com.metronav.nav;
 
+import com.metronav.I18n;
 import com.metronav.MetroNavConfig;
 import net.minecraft.client.multiplayer.ClientLevel;
 
@@ -467,7 +468,7 @@ public final class RoutePlanner {
                         if (d1Pts.size() >= 2 && d1Dist >= 8.0) {
                             Leg l1 = new Leg();
                             l1.kind = DRIVE;
-                            l1.name = "驾车至 " + mc.origin.name;
+                            l1.name = I18n.tr("metronav.plan.drive_to", mc.origin.name);
                             l1.color = DRIVE_COLOR;
                             l1.speed = driveSpeed;
                             l1.points.addAll(d1Pts);
@@ -478,7 +479,7 @@ public final class RoutePlanner {
                         if (d2Pts.size() >= 2 && d2Dist >= 8.0) {
                             Leg l2 = new Leg();
                             l2.kind = lastWalk ? WALK : DRIVE;
-                            l2.name = lastWalk ? "步行至目的地" : "驾车至目的地";
+                            l2.name = I18n.tr(lastWalk ? "metronav.plan.walk_to_dest" : "metronav.plan.drive_to_dest");
                             l2.color = lastWalk ? WALK_COLOR : DRIVE_COLOR;
                             l2.speed = egressSpeed;
                             l2.points.addAll(d2Pts);
@@ -487,8 +488,8 @@ public final class RoutePlanner {
                         }
                         plan.estSeconds = metroTotalSec;
                         plan.totalDistance = mc.metro.totalDistance + d1Dist + d2Dist;
-                        plan.decisionNote = "驾车+地铁联运 " + NavText.duration(metroTotalSec)
-                                + " / 全程驾车 " + NavText.duration(driveSec);
+                        plan.decisionNote = I18n.tr("metronav.plan.drive_metro_note",
+                                NavText.duration(metroTotalSec), NavText.duration(driveSec));
                         return plan;
                     }
                 }
@@ -496,7 +497,7 @@ public final class RoutePlanner {
 
             Leg dl = new Leg();
             dl.kind = DRIVE;
-            dl.name = "车道导航";
+            dl.name = I18n.tr("metronav.nav.drive_title");
             dl.color = DRIVE_COLOR;
             dl.speed = driveSpeed;
             dl.points.addAll(drivePts);
@@ -505,8 +506,8 @@ public final class RoutePlanner {
             plan.estSeconds = driveSec;
             plan.totalDistance = driveDist;
             plan.decisionNote = plan.viaRoads
-                    ? (driveRoad.vehicle ? "车道级宽路规划 " : "道路避障规划 ") + NavText.distance(driveDist)
-                    : "目标超出已加载道路，接近后自动续算车道";
+                    ? I18n.tr(driveRoad.vehicle ? "metronav.plan.wide_road" : "metronav.plan.road_avoid", NavText.distance(driveDist))
+                    : I18n.tr("metronav.plan.beyond_loaded");
             return plan;
         }
 
@@ -538,28 +539,27 @@ public final class RoutePlanner {
         boolean useMetro = metro != null
                 && (metroTotalSec <= walkSec * 1.2 || (exactDestStation != null && metroTotalSec <= walkSec * 1.6));
 
+        String detourNote = plan.roadExtraMeters > 20
+                ? I18n.tr("metronav.plan.road_detour", Math.round(plan.roadExtraMeters)) : "";
         String roadNote = plan.viaRoads
-                ? "沿自动识别的路网 " + NavText.distance(walkDist)
-                  + (plan.roadExtraMeters > 20
-                        ? "（绕行，比直线多 " + Math.round(plan.roadExtraMeters) + " 米）" : "")
-                : "该区域没有可用路面，按直线估算";
+                ? I18n.tr("metronav.plan.road_auto", NavText.distance(walkDist), detourNote)
+                : I18n.tr("metronav.plan.road_straight");
         if (useMetro) {
-            plan.decisionNote = "地铁 " + NavText.duration(metroTotalSec) + " / 步行 " + NavText.duration(walkSec)
-                    + "（含候车 " + Math.round(cfg.boardingPenaltySeconds) + "s、换乘 "
-                    + Math.round(cfg.transferPenaltySeconds) + "s）"
-                    + (metro.walkTransferMeters > 1
-                        ? "，其中站外换乘步行 " + Math.round(metro.walkTransferMeters) + " 米" : "");
+            String walkXfer = metro.walkTransferMeters > 1
+                    ? I18n.tr("metronav.plan.walk_transfer_extra", Math.round(metro.walkTransferMeters)) : "";
+            plan.decisionNote = I18n.tr("metronav.plan.metro_vs_walk",
+                    NavText.duration(metroTotalSec), NavText.duration(walkSec),
+                    Math.round(cfg.boardingPenaltySeconds), Math.round(cfg.transferPenaltySeconds), walkXfer);
         } else if (originStation == null) {
-            plan.decisionNote = "600 格内没有车站，已按步行规划：" + roadNote;
+            plan.decisionNote = I18n.tr("metronav.plan.no_origin_station", roadNote);
         } else if (destStation == null) {
-            plan.decisionNote = "目的地 600 格内没有车站，已按步行规划：" + roadNote;
+            plan.decisionNote = I18n.tr("metronav.plan.no_dest_station", roadNote);
         } else if (metro == null) {
-            plan.decisionNote = "线网里没有 " + originStation.name + " → " + destStation.name
-                    + " 的可行乘车方案，已按步行规划：" + roadNote;
+            plan.decisionNote = I18n.tr("metronav.plan.no_metro_path", originStation.name, destStation.name, roadNote);
         } else {
-            plan.decisionNote = "地铁 " + NavText.duration(metroTotalSec) + " 比步行 " + NavText.duration(walkSec)
-                    + " 更慢（含候车 " + Math.round(cfg.boardingPenaltySeconds) + "s、换乘 "
-                    + Math.round(cfg.transferPenaltySeconds) + "s），已按步行规划：" + roadNote;
+            plan.decisionNote = I18n.tr("metronav.plan.metro_slower",
+                    NavText.duration(metroTotalSec), NavText.duration(walkSec),
+                    Math.round(cfg.boardingPenaltySeconds), Math.round(cfg.transferPenaltySeconds), roadNote);
         }
 
         if (useMetro && w1 != null && w2 != null) {
@@ -568,7 +568,7 @@ public final class RoutePlanner {
             if (w1.size() >= 2 && w1d >= 6.0) {
                 Leg wl = new Leg();
                 wl.kind = WALK;
-                wl.name = "步行至 " + originStation.name;
+                wl.name = I18n.tr("metronav.plan.walk_to", originStation.name);
                 wl.color = WALK_COLOR;
                 wl.speed = cfg.walkSpeedMps;
                 wl.points.addAll(w1);
@@ -579,7 +579,7 @@ public final class RoutePlanner {
             if (w2.size() >= 2 && w2d >= 6.0) {
                 Leg wl2 = new Leg();
                 wl2.kind = WALK;
-                wl2.name = "步行至目的地";
+                wl2.name = I18n.tr("metronav.plan.walk_to_dest");
                 wl2.color = WALK_COLOR;
                 wl2.speed = cfg.walkSpeedMps;
                 wl2.points.addAll(w2);
@@ -591,7 +591,7 @@ public final class RoutePlanner {
         } else {
             Leg wl = new Leg();
             wl.kind = WALK;
-            wl.name = "步行前往目的地";
+            wl.name = I18n.tr("metronav.plan.walk_towards_dest");
             wl.color = WALK_COLOR;
             wl.speed = cfg.walkSpeedMps;
             wl.points.addAll(walkPts);

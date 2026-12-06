@@ -1,5 +1,6 @@
 package com.metronav.gui;
 
+import com.metronav.I18n;
 import net.minecraft.Util;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
@@ -9,7 +10,7 @@ public class DownloadPromptScreen extends Screen {
     private static final String MTR_URL = "https://modrinth.com/mod/minecraft-transit-railway";
 
     public DownloadPromptScreen() {
-        super(Component.literal("需要 MTR 模组"));
+        super(Component.literal(I18n.tr("metronav.download.title")));
     }
 
     private int[] rectDownloadBtn() {
@@ -34,18 +35,18 @@ public class DownloadPromptScreen extends Screen {
         g.fillGradient(0, 0, this.width, this.height, NavTheme.screenBackdropTop(), NavTheme.screenBackdropBottom());
         int cx = this.width / 2;
         int cy = this.height / 2;
-        NavTheme.drawGlassPanel(g, cx - 150, cy - 68, 300, 138, NavTheme.borderBright(), NavTheme.SIGN_AMBER);
-        NavTheme.drawCenteredText(g, this.font, "未检测到 MTR 轨道交通模组", cx, cy - 54, NavTheme.textAmber());
-        NavTheme.drawCenteredText(g, this.font, "地铁导航需要 MTR (Minecraft Transit Railway) 4.0.5+", cx, cy - 38, NavTheme.textPrimary());
-        NavTheme.drawCenteredText(g, this.font, "下载后放入 mods 文件夹并重启游戏即可使用地铁导航", cx, cy - 24, NavTheme.textSecondary());
-        NavTheme.drawCenteredText(g, this.font, "（未安装 MTR 时仍可在地图中直接点选使用步行导航）", cx, cy - 10, NavTheme.textMuted());
+        NavTheme.drawGlassPanel(g, cx - 160, cy - 68, 320, 138, NavTheme.borderBright(), NavTheme.SIGN_AMBER);
+        NavTheme.drawCenteredText(g, this.font, NavTheme.truncate(this.font, I18n.tr("metronav.download.heading"), 304), cx, cy - 54, NavTheme.textAmber());
+        NavTheme.drawCenteredText(g, this.font, NavTheme.truncate(this.font, I18n.tr("metronav.download.line1"), 304), cx, cy - 38, NavTheme.textPrimary());
+        NavTheme.drawCenteredText(g, this.font, NavTheme.truncate(this.font, I18n.tr("metronav.download.line2"), 304), cx, cy - 24, NavTheme.textSecondary());
+        NavTheme.drawCenteredText(g, this.font, NavTheme.truncate(this.font, I18n.tr("metronav.download.line3"), 304), cx, cy - 10, NavTheme.textMuted());
 
         int[] rDl = rectDownloadBtn();
         int[] rCl = rectCloseBtn();
         NavTheme.drawGlassButton(g, this.font, rDl[0], rDl[1], rDl[2], rDl[3],
-                "打开 MTR 下载页（Modrinth）", hit(rDl, mouseX, mouseY), true, NavTheme.SIGN_BLUE);
+                I18n.tr("metronav.download.btn_open"), hit(rDl, mouseX, mouseY), true, NavTheme.SIGN_BLUE);
         NavTheme.drawGlassButton(g, this.font, rCl[0], rCl[1], rCl[2], rCl[3],
-                "关闭", hit(rCl, mouseX, mouseY), false, 0);
+                I18n.tr("metronav.download.btn_close"), hit(rCl, mouseX, mouseY), false, 0);
     }
 
     @Override

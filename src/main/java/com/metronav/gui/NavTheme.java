@@ -1,5 +1,6 @@
 package com.metronav.gui;
 
+import com.metronav.I18n;
 import com.metronav.MetroNavConfig;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
@@ -739,8 +740,7 @@ public final class NavTheme {
 
     public static String cardinalHeading(float yawDeg) {
         double norm = ((yawDeg % 360.0) + 360.0) % 360.0;
-        String[] dirs = {"南", "西南", "西", "西北", "北", "东北", "东", "东南"};
         int idx = ((int) Math.floor((norm + 22.5) / 45.0)) % 8;
-        return dirs[idx];
+        return I18n.tr("metronav.dir." + idx);
     }
 }

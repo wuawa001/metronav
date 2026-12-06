@@ -1,5 +1,6 @@
 package com.metronav.nav;
 
+import com.metronav.I18n;
 import com.metronav.MetroNavConfig;
 import com.metronav.map.MapCache;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -1983,18 +1984,18 @@ public final class RoadGraph {
         }
 
         boolean ok = (recMask & (1 << currentLane)) != 0;
-        String distPrefix = turnDist > 2.0 && turnDist < 120.0 ? ("前方 " + Math.round(turnDist) + "m ") : "";
+        String distPrefix = turnDist > 2.0 && turnDist < 120.0 ? I18n.tr("metronav.lane.ahead_prefix", Math.round(turnDist)) : "";
         String hint;
         if (upcomingTurn == LaneInfo.TURN_LEFT) {
-            hint = ok ? (distPrefix + "左转 · 保持左侧车道") : (distPrefix + "左转 · 请向左变道");
+            hint = I18n.tr(ok ? "metronav.lane.left_keep" : "metronav.lane.left_change", distPrefix);
         } else if (upcomingTurn == LaneInfo.TURN_RIGHT) {
-            hint = ok ? (distPrefix + "右转 · 保持右侧车道") : (distPrefix + "右转 · 请向右变道");
+            hint = I18n.tr(ok ? "metronav.lane.right_keep" : "metronav.lane.right_change", distPrefix);
         } else if (upcomingTurn == LaneInfo.TURN_UTURN) {
-            hint = ok ? (distPrefix + "掉头 · 保持最左车道") : (distPrefix + "掉头 · 请靠最左车道");
+            hint = I18n.tr(ok ? "metronav.lane.uturn_keep" : "metronav.lane.uturn_change", distPrefix);
         } else if (upcomingTurn == LaneInfo.TURN_ARRIVE) {
-            hint = ok ? (distPrefix + "到达 · 请靠右减速停车") : (distPrefix + "到达 · 请向右靠边");
+            hint = I18n.tr(ok ? "metronav.lane.arrive_keep" : "metronav.lane.arrive_change", distPrefix);
         } else {
-            hint = ok ? (laneCount + "车道 · 保持当前车道直行") : (laneCount + "车道 · 请并入中间直行车道");
+            hint = I18n.tr(ok ? "metronav.lane.straight_keep" : "metronav.lane.straight_change", laneCount);
         }
         return new LaneInfo(laneCount, currentLane, arrows, recMask, roadWidth, upcomingTurn, turnDist, hint);
     }

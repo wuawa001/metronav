@@ -1,5 +1,6 @@
 package com.metronav.nav;
 
+import com.metronav.I18n;
 import com.metronav.MetroNavConfig;
 import com.metronav.map.PersonalPlaceStore;
 import net.minecraft.client.Minecraft;
@@ -241,7 +242,7 @@ public class NavigationSession {
             return;
         }
         boolean destNamed = plan.destinationName != null && !plan.destinationName.isEmpty();
-        destinationName = destNamed ? plan.destinationName : "目的地";
+        destinationName = destNamed ? plan.destinationName : I18n.tr("metronav.common.destination");
         this.index = index;
         this.destStationId = plan.destStationId;
         // 终点以「规划时点下去的那个点」为准：legs 的最后一点有可能早一个站
@@ -300,24 +301,25 @@ public class NavigationSession {
                         }
                     }
                     if (isLastOfPlan) {
-                        action = "到达目的地 " + station;
+                        action = I18n.tr("metronav.nav.arrive_dest", station);
                     } else if (i == 0) {
                         String withDir = NavText.lineName(leg.name, leg.express) + directionSuffix(index, leg);
                         if (!isFirstOfPlan && lastLegWasMetro) {
                             transfer = true;
-                            action = "在 " + station + " 换乘 " + withDir;
+                            action = I18n.tr("metronav.nav.transfer_at", station, withDir);
                         } else {
-                            action = "在 " + station + " 上车 · 乘 " + withDir;
+                            action = I18n.tr("metronav.nav.board_at", station, withDir);
                         }
                     } else {
-                        action = "经过 " + station;
+                        action = I18n.tr("metronav.nav.pass_station", station);
                     }
                 } else if (leg.isDrive()) {
-                    lineName = "车道";
+                    lineName = I18n.tr("metronav.common.drive");
                     lineColor = RoutePlanner.DRIVE_COLOR;
                     if (next != null && next.isMetro()) {
                         title = leg.name;
-                        action = leg.name + "，换乘 " + NavText.lineName(next.name, next.express) + directionSuffix(index, next);
+                        action = I18n.tr("metronav.nav.drive_transfer", leg.name,
+                                NavText.lineName(next.name, next.express) + directionSuffix(index, next));
                         if (!next.stationIds.isEmpty()) {
                             RailwayIndex.StationNode sn = index.stations.get(next.stationIds.get(0));
                             if (sn != null) {
@@ -329,20 +331,21 @@ public class NavigationSession {
                             }
                         }
                     } else {
-                        title = destNamed ? destinationName : "车道导航";
-                        action = destNamed ? "驾车前往 " + destinationName : "沿推荐车道行驶";
+                        title = destNamed ? destinationName : I18n.tr("metronav.nav.drive_title");
+                        action = destNamed ? I18n.tr("metronav.nav.drive_to", destinationName) : I18n.tr("metronav.nav.drive_follow");
                     }
                 } else {
                     title = leg.name;
-                    lineName = "步行";
+                    lineName = I18n.tr("metronav.common.walk");
                     lineColor = RoutePlanner.WALK_COLOR;
                     // 最后一段步行：整段都要说「步行至目的地 X」。
                     // 以前只有最后一个路点带这句，其余路点显示光秃秃的「步行」，
                     // 玩家走进最后一段后 HUD 上半行就只剩两个字。
                     if (isLastLeg) {
-                        action = destNamed ? "步行至目的地 " + destinationName : "步行至目的地";
+                        action = destNamed ? I18n.tr("metronav.nav.walk_to_dest_named", destinationName) : I18n.tr("metronav.nav.walk_to_dest");
                     } else if (next != null && next.isMetro()) {
-                        action = leg.name + "，乘坐 " + NavText.lineName(next.name, next.express) + directionSuffix(index, next);
+                        action = I18n.tr("metronav.nav.walk_board", leg.name,
+                                NavText.lineName(next.name, next.express) + directionSuffix(index, next));
                         // As soon as the player enters the station's footprint, the walk leg
                         // is done and navigation advances (no need to reach the track).
                         if (!next.stationIds.isEmpty()) {
@@ -356,7 +359,7 @@ public class NavigationSession {
                             }
                         }
                     } else {
-                        action = "步行";
+                        action = I18n.tr("metronav.common.walk");
                     }
                 }
 
@@ -393,7 +396,7 @@ public class NavigationSession {
             brief.append(" ").append(lv.name);
         }
         if (!waypoints.isEmpty()) {
-            brief.append(" | 终点 ").append(destinationName).append(" d=")
+            brief.append(" | ").append(I18n.tr("metronav.common.end")).append(" ").append(destinationName).append(" d=")
                  .append(Math.round(Math.hypot(waypoints.get(waypoints.size() - 1).x - destX,
                          waypoints.get(waypoints.size() - 1).z - destZ)));
         }
@@ -468,12 +471,12 @@ public class NavigationSession {
         for (int i = 1; i < pts.size(); i++) {
             double[] p = pts.get(i);
             waypoints.add(new Waypoint(p[0], p[1], p[2], RoutePlanner.WALK, legs.size(), 4.0, speed,
-                    RoutePlanner.WALK_COLOR, "步行", destinationName,
-                    destinationName.isEmpty() ? "步行至目的地" : "步行至目的地 " + destinationName,
+                    RoutePlanner.WALK_COLOR, I18n.tr("metronav.common.walk"), destinationName,
+                    destinationName.isEmpty() ? I18n.tr("metronav.nav.walk_to_dest") : I18n.tr("metronav.nav.walk_to_dest_named", destinationName),
                     false, false, 0, 0, 0, 0));
             waypointStation.add(0L);
         }
-        legs.add(new LegView(RoutePlanner.WALK, "步行", RoutePlanner.WALK_COLOR));
+        legs.add(new LegView(RoutePlanner.WALK, I18n.tr("metronav.common.walk"), RoutePlanner.WALK_COLOR));
         debugLog("appendTail: endsAtWrongStation=" + endsAtWrongStation
                 + " lastStation=" + lastStation + " want=" + destStationId
                 + " gap=" + Math.round(gap) + " m, added " + (pts.size() - 1) + " walk points");
@@ -489,7 +492,7 @@ public class NavigationSession {
             return "";
         }
         if (rn.circular) {
-            return " 环线";
+            return I18n.tr("metronav.nav.dir_loop");
         }
         long board = leg.stationIds.get(0);
         long next = leg.stationIds.get(1);
@@ -503,7 +506,7 @@ public class NavigationSession {
         if (dest == null) {
             return "";
         }
-        return " 往 " + dest.name + " 方向";
+        return I18n.tr("metronav.nav.dir_toward", dest.name);
     }
 
     public void stop() {
@@ -729,26 +732,28 @@ public class NavigationSession {
         boolean atCur = !Double.isNaN(px) && toCur <= 24.0;
         if (hops <= 0 && atCur) {
             phase = TransitCue.Phase.ALIGHT;
-            text = "到站 " + here + "，请下车";
             if (transferLine != null) {
-                text += "，换乘 " + transferLine
-                        + (transferTerminus != null ? " 往 " + transferTerminus + " 方向" : "");
-                hint = "换乘 " + transferLine;
+                String dirPart = transferTerminus != null ? I18n.tr("metronav.nav.dir_toward", transferTerminus) : "";
+                text = I18n.tr("metronav.nav.cue_alight_transfer", here, transferLine, dirPart);
+                hint = I18n.tr("metronav.nav.cue_transfer_hint", transferLine);
+            } else {
+                text = I18n.tr("metronav.nav.cue_alight", here);
             }
         } else if (hops <= 0) {
             // 当前目标就是本段要下车的站：这时才说「准备下车 / 换乘」，
             // 站名必须是这一站（cur），不是它的下一站——否则在上一站就会念出换乘站的站名。
             phase = TransitCue.Phase.APPROACH;
-            text = "前方到站 " + here + "，请准备下车";
             if (transferLine != null) {
-                text += "，换乘 " + transferLine
-                        + (transferTerminus != null ? " 往 " + transferTerminus + " 方向" : "");
-                hint = "换乘 " + transferLine;
+                String dirPart = transferTerminus != null ? I18n.tr("metronav.nav.dir_toward", transferTerminus) : "";
+                text = I18n.tr("metronav.nav.cue_approach_transfer", here, transferLine, dirPart);
+                hint = I18n.tr("metronav.nav.cue_transfer_hint", transferLine);
+            } else {
+                text = I18n.tr("metronav.nav.cue_approach", here);
             }
         } else {
             phase = TransitCue.Phase.RIDE;
             // 当前目标站就是下一站；「还有几站」含它自己
-            text = "下一站 " + cur.title + " · 还有 " + (hops + 1) + " 站到 " + terminus;
+            text = I18n.tr("metronav.nav.cue_next_stops", cur.title, hops + 1, terminus);
         }
         return new TransitCue(phase, cur.lineName, next, terminus, hops, text, hint);
     }
@@ -862,10 +867,10 @@ public class NavigationSession {
         if (stopsLeft == 0 && (distToAlight <= arriveDist || insideArea(alightWp, px, pz))) {
             if (lastAlertState != arriveKey) {
                 lastAlertState = arriveKey;
-                alertTitle = isTransfer ? ("到达换乘站 · " + alightWp.title) : ("已到站 · " + alightWp.title);
+                alertTitle = I18n.tr(isTransfer ? "metronav.nav.alert_arrived_transfer" : "metronav.nav.alert_arrived", alightWp.title);
                 alertSub = isTransfer
-                        ? ("请立即下车换乘 " + nextLine)
-                        : ("请在此站下车前往 " + destinationName);
+                        ? I18n.tr("metronav.nav.alert_arrived_transfer_sub", nextLine)
+                        : I18n.tr("metronav.nav.alert_arrived_sub", destinationName);
                 alertColor = cur.lineColor;
                 alertUntilMs = now + 6000L;
                 try {
@@ -879,10 +884,10 @@ public class NavigationSession {
         if (stopsLeft == 1 || (stopsLeft == 0 && distToAlight <= 180.0)) {
             if (lastAlertState != preKey && lastAlertState != arriveKey) {
                 lastAlertState = preKey;
-                alertTitle = isTransfer ? ("下一站换乘 · " + alightWp.title) : ("即将到达 · " + alightWp.title);
+                alertTitle = I18n.tr(isTransfer ? "metronav.nav.alert_pre_transfer" : "metronav.nav.alert_pre", alightWp.title);
                 alertSub = isTransfer
-                        ? ("准备下车换乘 " + nextLine)
-                        : ("下一站请准备下车前往 " + destinationName);
+                        ? I18n.tr("metronav.nav.alert_pre_transfer_sub", nextLine)
+                        : I18n.tr("metronav.nav.alert_pre_sub", destinationName);
                 alertColor = cur.lineColor;
                 alertUntilMs = now + 6000L;
                 try {

@@ -1,5 +1,6 @@
 package com.metronav.gui;
 
+import com.metronav.I18n;
 import com.metronav.MetroNavConfig;
 import com.metronav.MtrBridge;
 import com.metronav.map.Map3DBuildings;
@@ -146,7 +147,7 @@ public class MapScreen extends Screen {
         }
 
         String name() {
-            if (this.personalKind == PERSONAL_SET_HOME) return "将当前位置设为「家」";
+            if (this.personalKind == PERSONAL_SET_HOME) return I18n.tr("metronav.map.search_set_home");
             if (this.personal != null) return this.personal.name;
             return this.station != null ? this.station.name : this.place.name;
         }
@@ -206,7 +207,7 @@ public class MapScreen extends Screen {
     }
 
     public MapScreen() {
-        super(Component.literal("MetroNav 地图导航"));
+        super(Component.literal(I18n.tr("metronav.map.title")));
         Minecraft client = Minecraft.getInstance();
         this.mapCache.checkWorldChange(client);
         if (client != null && client.player != null) {
@@ -229,10 +230,11 @@ public class MapScreen extends Screen {
             MapPlaceStore.get().sync(client, true);
         }
         if (xaero != null) {
-            this.statusText = "Xaero底图 (" + xaero.regionCount() + " 区域) | 车站 "
-                    + this.index.stations.size() + " / 线路 " + this.lineEntries.size();
+            this.statusText = I18n.tr("metronav.map.status_xaero",
+                    xaero.regionCount(), this.index.stations.size(), this.lineEntries.size());
         } else {
-            this.statusText = "车站 " + this.index.stations.size() + " / 线路 " + this.lineEntries.size();
+            this.statusText = I18n.tr("metronav.map.status_basic",
+                    this.index.stations.size(), this.lineEntries.size());
         }
     }
 
@@ -254,7 +256,7 @@ public class MapScreen extends Screen {
         for (RailwayIndex.RouteNode rn : this.index.routes.values()) {
             String display = NavText.lineName(rn.name, rn.express);
             if (display == null || display.isEmpty()) {
-                display = "线路#" + rn.id;
+                display = I18n.tr("metronav.common.line_fallback", rn.id);
             }
             String key = display + "|" + (rn.color & 0xFFFFFF);
             LineEntry entry = grouped.get(key);
@@ -330,7 +332,8 @@ public class MapScreen extends Screen {
 
     private int dockBottomY() { return this.height - 34; }
     private int btnCloseY() { return dockBottomY() - 22; }
-    private int btnThemeY() { return btnCloseY() - 25; }
+    private int btnLangY() { return btnCloseY() - 25; }
+    private int btnThemeY() { return btnLangY() - 25; }
     private int btnOverviewY() { return btnThemeY() - 25; }
     private int btnLocateY() { return btnOverviewY() - 25; }
     private int zoomGroupY() { return btnLocateY() - 52; } // 47px tall + 5px gap
@@ -518,10 +521,13 @@ public class MapScreen extends Screen {
         List<SearchItem> candidates = new ArrayList<>();
         if (!q.isEmpty()) {
             if (home != null) {
-                int hs = Math.min(
-                        PinyinMatcher.matches("家", q) ? PinyinMatcher.score("家", q) : 99,
-                        PinyinMatcher.matches("回家 " + home.name, q) ? PinyinMatcher.score("回家 " + home.name, q) : 99
-                );
+                int hs = 99;
+                for (String alias : new String[]{"家", "回家 " + home.name, "home", "自宅", I18n.tr("metronav.personal.home")}) {
+                    if (PinyinMatcher.matches(alias, q)) {
+                        int sc = PinyinMatcher.score(alias, q);
+                        if (sc >= 0 && sc < hs) hs = sc;
+                    }
+                }
                 int ns = PinyinMatcher.score(home.name, q);
                 if (ns >= 0 && ns < hs) hs = ns;
                 if (hs < 99) {
@@ -605,9 +611,9 @@ public class MapScreen extends Screen {
         if (item.personalKind == PERSONAL_SET_HOME) {
             Minecraft client = Minecraft.getInstance();
             if (client != null && client.player != null) {
-                PersonalPlaceStore.get().setHome(client, "我的家",
+                PersonalPlaceStore.get().setHome(client, I18n.tr("metronav.personal.my_home"),
                         client.player.getX(), client.player.getY(), client.player.getZ(), 0L);
-                this.statusText = "已将当前位置设为「家」";
+                this.statusText = I18n.tr("metronav.map.status.home_set");
                 updateSearchMatches();
             }
             return;
@@ -648,7 +654,7 @@ public class MapScreen extends Screen {
             double dist = Math.hypot(entry.x - client.player.getX(), entry.z - client.player.getZ());
             if (dist < 4.0) {
                 this.previewPlan = null;
-                this.statusText = "您已在「" + entry.name + "」附近";
+                this.statusText = I18n.tr("metronav.map.status.near_personal", entry.name);
                 return;
             }
             this.previewPlan = RoutePlanner.planMixed(
@@ -661,15 +667,15 @@ public class MapScreen extends Screen {
                 if (startImmediately) {
                     startPreviewNavigation();
                 } else {
-                    int mins = Math.max(1, (int) Math.ceil(this.previewPlan.estSeconds / 60.0));
-                    this.statusText = "已选中 " + entry.name + " | 约 " + mins + " 分钟 · " + NavText.distance(this.previewPlan.totalDistance) + "（点击「开始导航」）";
+                    this.statusText = I18n.tr("metronav.map.status.selected_plan",
+                            entry.name, NavText.duration(this.previewPlan.estSeconds), NavText.distance(this.previewPlan.totalDistance));
                 }
             } else {
-                this.statusText = "已定位至 " + entry.name;
+                this.statusText = I18n.tr("metronav.map.status.located", entry.name);
             }
         } else {
             this.destPos = new double[]{entry.x, entry.y, entry.z};
-            this.statusText = "已定位至 " + entry.name;
+            this.statusText = I18n.tr("metronav.map.status.located", entry.name);
         }
     }
 
@@ -698,7 +704,7 @@ public class MapScreen extends Screen {
             double dist = Math.hypot(pl.x - client.player.getX(), pl.z - client.player.getZ());
             if (dist < 4.0) {
                 this.previewPlan = null;
-                this.statusText = "已定位至地标 " + pl.name + "（您就在附近）";
+                this.statusText = I18n.tr("metronav.map.status.near_place", pl.name);
                 return;
             }
             this.previewPlan = RoutePlanner.planMixed(
@@ -708,14 +714,14 @@ public class MapScreen extends Screen {
             );
             if (this.previewPlan != null && !this.previewPlan.legs.isEmpty()) {
                 this.previewPlan.destinationName = pl.name;
-                int mins = Math.max(1, (int) Math.ceil(this.previewPlan.estSeconds / 60.0));
-                this.statusText = "已选中地标 " + pl.name + " | 约 " + mins + " 分钟 · " + NavText.distance(this.previewPlan.totalDistance) + "（点击「开始导航」）";
+                this.statusText = I18n.tr("metronav.map.status.selected_place",
+                        pl.name, NavText.duration(this.previewPlan.estSeconds), NavText.distance(this.previewPlan.totalDistance));
             } else {
-                this.statusText = "已定位至地标 " + pl.name;
+                this.statusText = I18n.tr("metronav.map.status.located_place", pl.name);
             }
         } else {
             this.destPos = new double[]{pl.x, 64.0, pl.z};
-            this.statusText = "已定位至地标 " + pl.name;
+            this.statusText = I18n.tr("metronav.map.status.located_place", pl.name);
         }
     }
 
@@ -745,7 +751,7 @@ public class MapScreen extends Screen {
             double dist = Math.hypot(st.x - client.player.getX(), st.z - client.player.getZ());
             if (dist < 4.0) {
                 this.previewPlan = null;
-                this.statusText = "已定位至 " + st.name + "（您就在该站附近）";
+                this.statusText = I18n.tr("metronav.map.status.near_station", st.name);
                 return;
             }
             this.previewPlan = RoutePlanner.planMixed(
@@ -757,13 +763,13 @@ public class MapScreen extends Screen {
                 if (this.previewPlan.destinationName == null || this.previewPlan.destinationName.isEmpty()) {
                     this.previewPlan.destinationName = st.name;
                 }
-                int mins = Math.max(1, (int) Math.ceil(this.previewPlan.estSeconds / 60.0));
-                this.statusText = "已选中 " + st.name + " | 约 " + mins + " 分钟 · " + NavText.distance(this.previewPlan.totalDistance) + "（点击「开始导航」）";
+                this.statusText = I18n.tr("metronav.map.status.selected_plan",
+                        st.name, NavText.duration(this.previewPlan.estSeconds), NavText.distance(this.previewPlan.totalDistance));
             } else {
-                this.statusText = "已定位至 " + st.name + "（暂无可达路线）";
+                this.statusText = I18n.tr("metronav.map.status.located_no_route", st.name);
             }
         } else {
-            this.statusText = "已定位至 " + st.name;
+            this.statusText = I18n.tr("metronav.map.status.located", st.name);
         }
     }
 
@@ -772,9 +778,9 @@ public class MapScreen extends Screen {
         if (p == null || p.unreachable || p.legs.isEmpty()) return;
         NavigationSession.get().startMixed(this.index, p);
         this.previewStarted = true;
-        int mins = Math.max(1, (int) Math.ceil(p.estSeconds / 60.0));
-        this.statusText = "已开始导航 -> " + (p.destinationName != null ? p.destinationName : "目的地")
-                + " | 约 " + mins + " 分钟 | " + Math.round(p.totalDistance) + "m";
+        this.statusText = I18n.tr("metronav.map.status.started",
+                p.destinationName != null ? p.destinationName : I18n.tr("metronav.common.destination"),
+                NavText.duration(p.estSeconds), Math.round(p.totalDistance));
     }
 
     private void clearDestination() {
@@ -786,7 +792,7 @@ public class MapScreen extends Screen {
         this.segmentPlan = null;
         this.segmentMode = false;
         NavigationSession.get().stop();
-        this.statusText = "已清除导航与标记";
+        this.statusText = I18n.tr("metronav.map.status.cleared");
     }
 
     private void manualRefresh() {
@@ -802,7 +808,7 @@ public class MapScreen extends Screen {
             this.mapCache.update(client);
         }
         updateSearchMatches();
-        this.statusText = "数据已刷新 | 车站 " + this.index.stations.size() + " / 线路 " + this.lineEntries.size();
+        this.statusText = I18n.tr("metronav.map.status.refreshed", this.index.stations.size(), this.lineEntries.size());
     }
 
     private void toggleFollowPlayer() {
@@ -817,7 +823,7 @@ public class MapScreen extends Screen {
         this.velX = 0.0;
         this.velZ = 0.0;
         clampView();
-        this.statusText = this.follow ? "已开启视角跟随玩家" : "已定位于当前位置";
+        this.statusText = I18n.tr(this.follow ? "metronav.map.status.follow_on" : "metronav.map.status.follow_off");
     }
 
     @Override
@@ -1014,7 +1020,7 @@ public class MapScreen extends Screen {
                 drawAllNetworkRoutes(ctx);
             } else {
                 drawMapGrid(ctx);
-                NavTheme.drawCenteredText(ctx, this.font, "地图加载中...", cx, cy - 8, NavTheme.textPrimary());
+                NavTheme.drawCenteredText(ctx, this.font, I18n.tr("metronav.map.loading"), cx, cy - 8, NavTheme.textPrimary());
             }
 
             // Active / Preview / Segment Routes
@@ -1139,18 +1145,25 @@ public class MapScreen extends Screen {
         return MapPlaceStore.get().canEdit(Minecraft.getInstance());
     }
 
+    private int pillWidth(String lbl, int pad, int minW) {
+        int tw = this.font != null ? this.font.width(lbl) : lbl.length() * 6;
+        return Math.max(minW, tw + pad);
+    }
+
     private int[] toolbarPillBounds(int index) {
         int x = toolbarStartX();
         int y = searchBarY();
         int h = searchBarH();
-        int w0 = 44; // 车站
+        int w0 = pillWidth(I18n.tr("metronav.map.btn.stations"), 24, 44);
         int filterCount = this.filteredLineKeys.size();
-        int w1 = filterCount > 0 ? 58 : 44; // 线路
-        int w2 = 44; // 分段
-        int w3 = 48; // 车道/步行
+        String lineLbl = filterCount > 0 ? I18n.tr("metronav.map.btn.lines_count", filterCount) : I18n.tr("metronav.map.btn.lines");
+        int w1 = pillWidth(lineLbl, 24, filterCount > 0 ? 54 : 44);
+        int w2 = pillWidth(I18n.tr("metronav.map.btn.segment"), 24, 44);
+        String modeLbl = I18n.tr(MetroNavConfig.get().driveMode ? "metronav.map.btn.drive" : "metronav.map.btn.walk");
+        int w3 = pillWidth(modeLbl, 14, 44);
         boolean showPlaceBtn = canEditPlaces();
-        int w4 = showPlaceBtn ? 44 : 0; // 管理员地名标注
-        int w5 = 24; // 刷新
+        int w4 = showPlaceBtn ? pillWidth(I18n.tr("metronav.map.btn.places"), 14, 44) : 0;
+        int w5 = 24;
         int x1 = x + w0 + 4;
         int x2 = x1 + w1 + 4;
         int x3 = x2 + w2 + 4;
@@ -1224,7 +1237,7 @@ public class MapScreen extends Screen {
             this.searchBox.setX(bx);
             this.searchBox.setY(by);
             this.searchBox.setWidth(bw);
-            renderCleanEditBox(ctx, this.searchBox, bx, by, bw, "搜索车站、线路或地名...", mouseX, mouseY, delta);
+            renderCleanEditBox(ctx, this.searchBox, bx, by, bw, I18n.tr("metronav.map.search_placeholder"), mouseX, mouseY, delta);
         }
 
         // Clear X button inside search bar when non-empty
@@ -1248,7 +1261,7 @@ public class MapScreen extends Screen {
             NavTheme.drawGlassButton(ctx, this.font, r0[0], r0[1], r0[2], r0[3], "", hov, false, 0);
             int ic = hov ? NavTheme.textAccent() : NavTheme.textPrimary();
             NavTheme.drawIconList(ctx, r0[0] + 10, r0[1] + 12, ic);
-            NavTheme.drawText(ctx, this.font, "车站", r0[0] + 19, r0[1] + 8, hov ? NavTheme.textPrimary() : NavTheme.textSecondary());
+            NavTheme.drawText(ctx, this.font, I18n.tr("metronav.map.btn.stations"), r0[0] + 19, r0[1] + 8, hov ? NavTheme.textPrimary() : NavTheme.textSecondary());
         }
 
         // Pill 1: Line Legend & Filter (线路)
@@ -1257,7 +1270,7 @@ public class MapScreen extends Screen {
             boolean hov = hitRect(r1, mouseX, mouseY);
             int fc = this.filteredLineKeys.size();
             boolean active = this.lineFilterOpen || fc > 0;
-            String lbl = fc > 0 ? "线路(" + fc + ")" : "线路";
+            String lbl = fc > 0 ? I18n.tr("metronav.map.btn.lines_count", fc) : I18n.tr("metronav.map.btn.lines");
             NavTheme.drawGlassButton(ctx, this.font, r1[0], r1[1], r1[2], r1[3], "", hov, active, NavTheme.SIGN_BLUE);
             int ic = active ? 0xFFFFFFFF : (hov ? NavTheme.textAccent() : NavTheme.textPrimary());
             NavTheme.drawIconLayers(ctx, r1[0] + 10, r1[1] + 12, ic);
@@ -1275,10 +1288,11 @@ public class MapScreen extends Screen {
             NavTheme.drawGlassButton(ctx, this.font, r2[0], r2[1], r2[2], r2[3], "", hov, this.segmentMode, NavTheme.SIGN_AMBER);
             int ic = this.segmentMode ? NavTheme.idealTextColor(NavTheme.SIGN_AMBER) : (hov ? NavTheme.textAmber() : NavTheme.textPrimary());
             NavTheme.drawIconPin(ctx, r2[0] + 10, r2[1] + 12, ic);
+            String segLbl = I18n.tr("metronav.map.btn.segment");
             if (this.segmentMode) {
-                NavTheme.drawTextOnColor(ctx, this.font, "分段", r2[0] + 18, r2[1] + 8, NavTheme.SIGN_AMBER);
+                NavTheme.drawTextOnColor(ctx, this.font, segLbl, r2[0] + 18, r2[1] + 8, NavTheme.SIGN_AMBER);
             } else {
-                NavTheme.drawText(ctx, this.font, "分段", r2[0] + 18, r2[1] + 8, hov ? NavTheme.textPrimary() : NavTheme.textSecondary());
+                NavTheme.drawText(ctx, this.font, segLbl, r2[0] + 18, r2[1] + 8, hov ? NavTheme.textPrimary() : NavTheme.textSecondary());
             }
         }
 
@@ -1288,7 +1302,7 @@ public class MapScreen extends Screen {
             boolean hov = hitRect(r3, mouseX, mouseY);
             boolean drive = MetroNavConfig.get().driveMode;
             NavTheme.drawGlassButton(ctx, this.font, r3[0], r3[1], r3[2], r3[3],
-                    drive ? "车道" : "步行", hov, drive, NavTheme.SIGN_GREEN);
+                    I18n.tr(drive ? "metronav.map.btn.drive" : "metronav.map.btn.walk"), hov, drive, NavTheme.SIGN_GREEN);
         }
 
         // Pill 5 (Admin only): Place Label Edit Mode (地名)
@@ -1296,7 +1310,7 @@ public class MapScreen extends Screen {
         if (r5 != null && r5[0] + r5[2] <= maxPillRight) {
             boolean hov = hitRect(r5, mouseX, mouseY);
             NavTheme.drawGlassButton(ctx, this.font, r5[0], r5[1], r5[2], r5[3],
-                    "地名", hov, this.placeEditMode, NavTheme.SIGN_BLUE);
+                    I18n.tr("metronav.map.btn.places"), hov, this.placeEditMode, NavTheme.SIGN_BLUE);
         }
 
         // Pill 4: Refresh Icon Button
@@ -1341,22 +1355,22 @@ public class MapScreen extends Screen {
                 ctx.fill(sx + 11, ry + 9, sx + 16, ry + 14, dotCol);
 
                 if (item.personalKind == PERSONAL_SET_HOME) {
-                    NavTheme.drawText(ctx, this.font, "将当前位置设为「家」", sx + 22, ry + 4,
+                    NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, I18n.tr("metronav.map.search_set_home"), sw - 30), sx + 22, ry + 4,
                             hov ? NavTheme.textAccent() : NavTheme.textPrimary());
-                    NavTheme.drawText(ctx, this.font, "设置后可在搜索栏一键回家", sx + 22, ry + 14, NavTheme.textMuted());
+                    NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, I18n.tr("metronav.map.search_set_home_sub"), sw - 30), sx + 22, ry + 14, NavTheme.textMuted());
                 } else {
                     PersonalPlaceStore.Entry pe = item.personal;
                     double dist = Math.hypot(pe.x - px, pe.z - pz);
                     String distStr = NavText.distance(dist);
                     int dw = this.font.width(distStr);
-                    String title = item.personalKind == PERSONAL_HOME ? ("家 · " + pe.name) : pe.name;
+                    String title = item.personalKind == PERSONAL_HOME ? I18n.tr("metronav.map.search_home_title", pe.name) : pe.name;
                     NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, title, sw - dw - 34),
                             sx + 22, ry + 4, hov ? NavTheme.textAccent() : NavTheme.textPrimary());
                     NavTheme.drawText(ctx, this.font, distStr, sx + sw - 8 - dw, ry + 4, NavTheme.textGreen());
-                    String tag = item.personalKind == PERSONAL_HOME ? "一键回家"
-                            : (item.personalKind == PERSONAL_FAV ? "收藏地点" : "最近去过");
+                    String tag = I18n.tr(item.personalKind == PERSONAL_HOME ? "metronav.map.search_tag_home"
+                            : (item.personalKind == PERSONAL_FAV ? "metronav.map.search_tag_fav" : "metronav.map.search_tag_recent"));
                     NavTheme.drawText(ctx, this.font,
-                            tag + " · (" + Math.round(pe.x) + ", " + Math.round(pe.z) + ")",
+                            NavTheme.truncate(this.font, tag + " · (" + Math.round(pe.x) + ", " + Math.round(pe.z) + ")", sw - 30),
                             sx + 22, ry + 14, NavTheme.textMuted());
                 }
                 continue;
@@ -1376,8 +1390,9 @@ public class MapScreen extends Screen {
                 NavTheme.drawText(ctx, this.font, name, sx + 22, ry + 4,
                         hov ? NavTheme.textAccent() : NavTheme.textPrimary());
                 NavTheme.drawText(ctx, this.font, distStr, sx + sw - 8 - dw, ry + 4, NavTheme.textGreen());
-                String cat = MapPlaceStore.PALETTE_NAMES[MapPlaceStore.clampColor(pl.colorIndex)];
-                NavTheme.drawText(ctx, this.font, "地名 · " + cat + " (" + pl.x + ", " + pl.z + ")",
+                String cat = MapPlaceStore.categoryName(pl.colorIndex);
+                NavTheme.drawText(ctx, this.font,
+                        NavTheme.truncate(this.font, I18n.tr("metronav.map.search_place_sub", cat, pl.x, pl.z), sw - 30),
                         sx + 22, ry + 14, NavTheme.textMuted());
                 continue;
             }
@@ -1414,7 +1429,7 @@ public class MapScreen extends Screen {
                     shown++;
                 }
             } else {
-                NavTheme.drawText(ctx, this.font, "点击定位并规划路线", sx + 22, ry + 14, NavTheme.textMuted());
+                NavTheme.drawText(ctx, this.font, I18n.tr("metronav.map.search_click_plan"), sx + 22, ry + 14, NavTheme.textMuted());
             }
         }
     }
@@ -1455,17 +1470,18 @@ public class MapScreen extends Screen {
         this.rectFilterPanel = new int[]{panelX, panelY, panelW, panelH};
         NavTheme.drawGlassPanel(ctx, panelX, panelY, panelW, panelH, NavTheme.borderBright(), NavTheme.SIGN_BLUE);
 
-        String title = "线路筛选 (" + itemCount + ")";
+        String title = I18n.tr("metronav.map.filter.title", itemCount);
         NavTheme.drawText(ctx, this.font, title, panelX + 8, panelY + 9, NavTheme.textPrimary());
 
         // Reset "全部" pill button when filtering
         if (!this.filteredLineKeys.isEmpty()) {
-            int rw = 36;
+            String allLbl = I18n.tr("metronav.map.filter.all");
+            int rw = Math.max(36, this.font.width(allLbl) + 12);
             int rx = panelX + panelW - rw - 6;
             int ry = panelY + 6;
             this.rectFilterResetBtn = new int[]{rx, ry, rw, 15};
             boolean hov = hitRect(this.rectFilterResetBtn, mouseX, mouseY);
-            NavTheme.drawGlassButton(ctx, this.font, rx, ry, rw, 15, "全部", hov, true, NavTheme.SIGN_BLUE);
+            NavTheme.drawGlassButton(ctx, this.font, rx, ry, rw, 15, allLbl, hov, true, NavTheme.SIGN_BLUE);
         } else {
             this.rectFilterResetBtn = null;
         }
@@ -1473,7 +1489,7 @@ public class MapScreen extends Screen {
         ctx.fill(panelX + 8, panelY + 24, panelX + panelW - 8, panelY + 25, NavTheme.divider());
 
         if (itemCount == 0) {
-            NavTheme.drawText(ctx, this.font, "暂无 MTR 线路数据", panelX + 10, panelY + 32, NavTheme.textMuted());
+            NavTheme.drawText(ctx, this.font, I18n.tr("metronav.map.filter.empty"), panelX + 10, panelY + 32, NavTheme.textMuted());
             return;
         }
 
@@ -1507,14 +1523,15 @@ public class MapScreen extends Screen {
             NavTheme.drawPillBadge(ctx, this.font, pillLabel, panelX + 15, ry + 4, le.color, selected, pillAlpha);
 
             // Right station count
-            String cntStr = le.stationIds.size() + "站";
+            String cntStr = I18n.tr("metronav.common.stops_short", le.stationIds.size());
             int cw = this.font.width(cntStr);
             NavTheme.drawText(ctx, this.font, cntStr, panelX + panelW - 8 - cw, ry + 6,
                     selected ? NavTheme.textPrimary() : NavTheme.textMuted());
         }
 
         if (itemCount > maxVisible) {
-            String scrollHint = "滚轮翻页 " + (this.lineFilterScroll + 1) + "-" + Math.min(itemCount, this.lineFilterScroll + visibleRows) + "/" + itemCount;
+            String scrollHint = I18n.tr("metronav.map.filter.scroll",
+                    this.lineFilterScroll + 1, Math.min(itemCount, this.lineFilterScroll + visibleRows), itemCount);
             NavTheme.drawCenteredText(ctx, this.font, scrollHint, panelX + panelW / 2, panelY + panelH - 11, NavTheme.textMuted());
         }
     }
@@ -1535,7 +1552,7 @@ public class MapScreen extends Screen {
         boolean on3d = MetroNavConfig.get().map3dBuildings;
         NavTheme.drawGlassButton(ctx, this.font, bx, b3y, bw, 22, "3D", hov3d, on3d, NavTheme.SIGN_BLUE);
         if (hov3d) {
-            tooltip = on3d ? "3D 建筑: 开（放大可见）" : "3D 建筑: 关（点击开启）";
+            tooltip = I18n.tr(on3d ? "metronav.map.dock.3d_on" : "metronav.map.dock.3d_off");
             tipY = b3y + 3;
         }
 
@@ -1546,12 +1563,12 @@ public class MapScreen extends Screen {
         boolean hovMinus = mouseX >= bx && mouseX < bx + bw && mouseY >= zy + 24 && mouseY < zy + 47;
         if (hovPlus) {
             NavTheme.fillRoundedRect(ctx, bx + 2, zy + 2, bw - 4, 20, NavTheme.bgButtonHover());
-            tooltip = "放大地图";
+            tooltip = I18n.tr("metronav.map.dock.zoom_in");
             tipY = zy + 4;
         }
         if (hovMinus) {
             NavTheme.fillRoundedRect(ctx, bx + 2, zy + 25, bw - 4, 20, NavTheme.bgButtonHover());
-            tooltip = "缩小地图";
+            tooltip = I18n.tr("metronav.map.dock.zoom_out");
             tipY = zy + 27;
         }
         ctx.fill(bx + 4, zy + 23, bx + bw - 4, zy + 24, NavTheme.divider());
@@ -1564,14 +1581,14 @@ public class MapScreen extends Screen {
         NavTheme.drawGlassButton(ctx, this.font, bx, ly, bw, 22, "", hovLoc, this.follow, NavTheme.SIGN_BLUE);
         NavTheme.drawIconLocate(ctx, bx + bw / 2, ly + 11,
                 this.follow ? 0xFFFFFFFF : (hovLoc ? NavTheme.textAccent() : NavTheme.textPrimary()));
-        if (hovLoc) { tooltip = this.follow ? "跟随中（点击取消）" : "定位到玩家"; tipY = ly + 3; }
+        if (hovLoc) { tooltip = I18n.tr(this.follow ? "metronav.map.dock.follow_on" : "metronav.map.dock.locate"); tipY = ly + 3; }
 
         // 3. Fit Overview Button
         int oy = btnOverviewY();
         boolean hovOv = mouseX >= bx && mouseX < bx + bw && mouseY >= oy && mouseY < oy + 22;
         NavTheme.drawGlassButton(ctx, this.font, bx, oy, bw, 22, "", hovOv, false, 0);
         NavTheme.drawIconOverview(ctx, bx + bw / 2, oy + 11, hovOv ? NavTheme.textAccent() : NavTheme.textPrimary());
-        if (hovOv) { tooltip = "全图概览"; tipY = oy + 3; }
+        if (hovOv) { tooltip = I18n.tr("metronav.map.dock.overview"); tipY = oy + 3; }
 
         // 4. Dark / Light Theme Toggle Button
         int ty = btnThemeY();
@@ -1580,14 +1597,24 @@ public class MapScreen extends Screen {
         NavTheme.drawGlassButton(ctx, this.font, bx, ty, bw, 22, "", hovTheme, false, 0);
         NavTheme.drawIconTheme(ctx, bx + bw / 2, ty + 11, light,
                 hovTheme ? NavTheme.textAmber() : (light ? 0xFF334155 : 0xFFFBBF24));
-        if (hovTheme) { tooltip = light ? "切换深色毛玻璃" : "切换浅色毛玻璃"; tipY = ty + 3; }
+        if (hovTheme) { tooltip = I18n.tr(light ? "metronav.map.dock.theme_dark" : "metronav.map.dock.theme_light"); tipY = ty + 3; }
+
+        // 4.5. Language Switcher Button
+        int lgy = btnLangY();
+        boolean hovLang = mouseX >= bx && mouseX < bx + bw && mouseY >= lgy && mouseY < lgy + 22;
+        NavTheme.drawGlassButton(ctx, this.font, bx, lgy, bw, 22,
+                I18n.shortBadge(), hovLang, I18n.isManualOverride(), NavTheme.SIGN_BLUE);
+        if (hovLang) {
+            tooltip = I18n.tr("metronav.lang.tooltip", I18n.currentModeDisplay());
+            tipY = lgy + 3;
+        }
 
         // 5. Close Map Button
         int cy = btnCloseY();
         boolean hovClose = mouseX >= bx && mouseX < bx + bw && mouseY >= cy && mouseY < cy + 22;
         NavTheme.drawGlassButton(ctx, this.font, bx, cy, bw, 22, "", hovClose, hovClose, NavTheme.SIGN_RED);
         NavTheme.drawIconClose(ctx, bx + bw / 2, cy + 11, hovClose ? 0xFFFFFFFF : NavTheme.textSecondary());
-        if (hovClose) { tooltip = "关闭地图 (ESC)"; tipY = cy + 3; }
+        if (hovClose) { tooltip = I18n.tr("metronav.map.dock.close"); tipY = cy + 3; }
 
         // Floating tooltip to the left of hovered dock button
         if (tooltip != null) {
@@ -1927,20 +1954,20 @@ public class MapScreen extends Screen {
                 raw
         );
         if (saved == null) {
-            this.statusText = "请输入地名后再保存";
+            this.statusText = I18n.tr("metronav.map.place.err_empty");
             return;
         }
         boolean synced = MapPlaceStore.get().isServerSynced();
-        this.statusText = (this.placeEditId != null ? "已更新地名: " : "已添加地名: ") + saved
-                + " (" + this.placeEditWorldX + ", " + this.placeEditWorldZ + ")"
-                + (synced ? " [已同步全服]" : " [本地已保存]");
+        String syncTag = I18n.tr(synced ? "metronav.map.place.synced" : "metronav.map.place.saved_local");
+        this.statusText = I18n.tr(this.placeEditId != null ? "metronav.map.place.updated" : "metronav.map.place.added",
+                saved, this.placeEditWorldX, this.placeEditWorldZ, syncTag);
         this.lastPlaceCount = MapPlaceStore.get().all().size();
         updateSearchMatches();
         closePlaceEditor();
     }
 
     private void drawPlaceEditorPopup(GuiGraphics ctx, int mouseX, int mouseY, float delta) {
-        int pw = 216;
+        int pw = 228;
         int ph = 104;
         int ex = this.placeEditorScreenX;
         int ey = this.placeEditorScreenY;
@@ -1948,8 +1975,8 @@ public class MapScreen extends Screen {
 
         NavTheme.drawGlassPanel(ctx, ex, ey, pw, ph, NavTheme.borderBright(), 0);
 
-        String title = (this.placeEditId != null ? "编辑地名" : "添加地名")
-                + " (" + this.placeEditWorldX + ", " + this.placeEditWorldZ + ")";
+        String title = I18n.tr(this.placeEditId != null ? "metronav.map.place.title_edit" : "metronav.map.place.title_add",
+                this.placeEditWorldX, this.placeEditWorldZ);
         NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, title, pw - 22), ex + 10, ey + 9, NavTheme.textPrimary());
 
         // Input field box
@@ -1964,7 +1991,7 @@ public class MapScreen extends Screen {
             this.placeNameBox.setX(ix + 5);
             this.placeNameBox.setY(iy + 6);
             this.placeNameBox.setWidth(iw - 10);
-            renderCleanEditBox(ctx, this.placeNameBox, ix + 5, iy + 6, iw - 10, "输入地名，回车保存...", mouseX, mouseY, delta);
+            renderCleanEditBox(ctx, this.placeNameBox, ix + 5, iy + 6, iw - 10, I18n.tr("metronav.map.place.input_hint"), mouseX, mouseY, delta);
         }
 
         // 5 Color category selector pills
@@ -1978,30 +2005,30 @@ public class MapScreen extends Screen {
             boolean hov = hitRect(cr, mouseX, mouseY);
             int col = MapPlaceStore.PALETTE[i];
             NavTheme.drawGlassButton(ctx, this.font, cx, cy, cw, 18,
-                    MapPlaceStore.PALETTE_NAMES[i], hov, sel, col);
+                    MapPlaceStore.categoryName(i), hov, sel, col);
         }
 
         // Bottom action buttons: 保存 / 删除(编辑时) / 取消
         int by = ey + 77;
         int bh = 20;
         if (this.placeEditId != null) {
-            this.rectPlaceSaveBtn = new int[]{ex + 10, by, 72, bh};
-            this.rectPlaceDeleteBtn = new int[]{ex + 86, by, 56, bh};
-            this.rectPlaceCancelBtn = new int[]{ex + 146, by, 60, bh};
-            NavTheme.drawGlassButton(ctx, this.font, 0 + this.rectPlaceSaveBtn[0], by, 72, bh,
-                    "保存", hitRect(this.rectPlaceSaveBtn, mouseX, mouseY), true, NavTheme.SIGN_GREEN);
-            NavTheme.drawGlassButton(ctx, this.font, this.rectPlaceDeleteBtn[0], by, 56, bh,
-                    "删除", hitRect(this.rectPlaceDeleteBtn, mouseX, mouseY), true, NavTheme.SIGN_RED);
-            NavTheme.drawGlassButton(ctx, this.font, this.rectPlaceCancelBtn[0], by, 60, bh,
-                    "取消", hitRect(this.rectPlaceCancelBtn, mouseX, mouseY), false, 0);
+            this.rectPlaceSaveBtn = new int[]{ex + 10, by, 76, bh};
+            this.rectPlaceDeleteBtn = new int[]{ex + 90, by, 62, bh};
+            this.rectPlaceCancelBtn = new int[]{ex + 156, by, 62, bh};
+            NavTheme.drawGlassButton(ctx, this.font, this.rectPlaceSaveBtn[0], by, 76, bh,
+                    I18n.tr("metronav.map.place.btn_save"), hitRect(this.rectPlaceSaveBtn, mouseX, mouseY), true, NavTheme.SIGN_GREEN);
+            NavTheme.drawGlassButton(ctx, this.font, this.rectPlaceDeleteBtn[0], by, 62, bh,
+                    I18n.tr("metronav.map.place.btn_delete"), hitRect(this.rectPlaceDeleteBtn, mouseX, mouseY), true, NavTheme.SIGN_RED);
+            NavTheme.drawGlassButton(ctx, this.font, this.rectPlaceCancelBtn[0], by, 62, bh,
+                    I18n.tr("metronav.map.place.btn_cancel"), hitRect(this.rectPlaceCancelBtn, mouseX, mouseY), false, 0);
         } else {
-            this.rectPlaceSaveBtn = new int[]{ex + 10, by, 122, bh};
+            this.rectPlaceSaveBtn = new int[]{ex + 10, by, 132, bh};
             this.rectPlaceDeleteBtn = null;
-            this.rectPlaceCancelBtn = new int[]{ex + 138, by, 68, bh};
-            NavTheme.drawGlassButton(ctx, this.font, this.rectPlaceSaveBtn[0], by, 122, bh,
-                    "保存地名 (回车)", hitRect(this.rectPlaceSaveBtn, mouseX, mouseY), true, NavTheme.SIGN_GREEN);
-            NavTheme.drawGlassButton(ctx, this.font, this.rectPlaceCancelBtn[0], by, 68, bh,
-                    "取消", hitRect(this.rectPlaceCancelBtn, mouseX, mouseY), false, 0);
+            this.rectPlaceCancelBtn = new int[]{ex + 148, by, 70, bh};
+            NavTheme.drawGlassButton(ctx, this.font, this.rectPlaceSaveBtn[0], by, 132, bh,
+                    I18n.tr("metronav.map.place.btn_save_enter"), hitRect(this.rectPlaceSaveBtn, mouseX, mouseY), true, NavTheme.SIGN_GREEN);
+            NavTheme.drawGlassButton(ctx, this.font, this.rectPlaceCancelBtn[0], by, 70, bh,
+                    I18n.tr("metronav.map.place.btn_cancel"), hitRect(this.rectPlaceCancelBtn, mouseX, mouseY), false, 0);
         }
     }
 
@@ -2065,7 +2092,7 @@ public class MapScreen extends Screen {
     private void drawDestination(GuiGraphics ctx) {
         double dx;
         double dz;
-        String label = "目的地";
+        String label = I18n.tr("metronav.common.destination");
         if (this.destPos != null) {
             dx = this.destPos[0];
             dz = this.destPos[2];
@@ -2103,7 +2130,7 @@ public class MapScreen extends Screen {
         ctx.fill(x - 4, y - 4, x + 5, y + 5, 0xFFFFFFFF);
         ctx.fill(x - 2, y - 2, x + 3, y + 3, 0xFFDC2626);
 
-        String tag = "终点 · " + label;
+        String tag = I18n.tr("metronav.map.dest.tag", label);
         int tw = this.font.width(tag);
         int px = x + 9;
         int py = y - 15;
@@ -2180,11 +2207,11 @@ public class MapScreen extends Screen {
             int accentCol = isLive ? NavTheme.SIGN_GREEN : (this.segmentMode ? NavTheme.SIGN_AMBER : NavTheme.SIGN_BLUE);
             NavTheme.drawGlassPanel(ctx, cardX, cardY, cardW, cardH, NavTheme.borderBright(), accentCol);
 
-            String statusBadge = isLive ? "实时导航" : (this.segmentMode ? "多段规划" : "路线预览");
+            String statusBadge = I18n.tr(isLive ? "metronav.map.card.live" : (this.segmentMode ? "metronav.map.card.segment" : "metronav.map.card.preview"));
             int bw = NavTheme.drawPillBadge(ctx, this.font, statusBadge, cardX + 8, cardY + 8, accentCol);
 
             String destTitle = activePlan.destinationName != null && !activePlan.destinationName.isEmpty()
-                    ? activePlan.destinationName : (sessionActive ? session.destinationName() : "目标点");
+                    ? activePlan.destinationName : (sessionActive ? session.destinationName() : I18n.tr("metronav.common.target_point"));
             NavTheme.drawText(ctx, this.font,
                     NavTheme.truncate(this.font, destTitle, cardW - bw - 20),
                     cardX + 12 + bw, cardY + 10, NavTheme.textPrimary());
@@ -2192,8 +2219,9 @@ public class MapScreen extends Screen {
             double remSec = isLive ? session.remainingSeconds(px, py, pz) : activePlan.estSeconds;
             double remDist = isLive ? session.remainingDistance(px, pz) : activePlan.totalDistance;
             int transfers = Math.max(0, countMetroLegs(activePlan) - 1);
-            String kpiLine1 = NavText.duration(remSec) + " · 预计 " + NavTheme.formatEtaClock(remSec) + " 到达";
-            String kpiLine2 = "全程 " + NavText.distance(remDist) + " · " + (transfers == 0 ? "直达免换乘" : "换乘 " + transfers + " 次");
+            String kpiLine1 = I18n.tr("metronav.map.card.kpi1", NavText.duration(remSec), NavTheme.formatEtaClock(remSec));
+            String xferText = transfers == 0 ? I18n.tr("metronav.common.direct") : I18n.tr("metronav.common.transfers", transfers);
+            String kpiLine2 = I18n.tr("metronav.map.card.kpi2", NavText.distance(remDist), xferText);
             NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, kpiLine1, cardW - 16), cardX + 8, cardY + 25, NavTheme.textGreen());
             NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, kpiLine2, cardW - 16), cardX + 8, cardY + 37, NavTheme.textSecondary());
 
@@ -2210,24 +2238,24 @@ public class MapScreen extends Screen {
                     String lName = NavText.lineName(leg.name, leg.express);
                     int pw = NavTheme.drawPillBadge(ctx, this.font, lName, cardX + 19, ly, leg.color);
                     int stops = Math.max(1, leg.points.size() - 1);
-                    String s0 = leg.stationNames.isEmpty() ? "起点" : leg.stationNames.get(0);
-                    String s1 = leg.stationNames.size() < 2 ? "终点" : leg.stationNames.get(leg.stationNames.size() - 1);
+                    String s0 = leg.stationNames.isEmpty() ? I18n.tr("metronav.common.origin") : leg.stationNames.get(0);
+                    String s1 = leg.stationNames.size() < 2 ? I18n.tr("metronav.common.end") : leg.stationNames.get(leg.stationNames.size() - 1);
                     String desc = s0 + " -> " + s1;
                     NavTheme.drawText(ctx, this.font,
                             NavTheme.truncate(this.font, desc, cardW - pw - 28),
                             cardX + 23 + pw, ly + 2, NavTheme.textPrimary());
                     NavTheme.drawText(ctx, this.font,
-                            "乘 " + stops + " 站 · " + Math.round(leg.distance) + "m",
+                            I18n.tr("metronav.common.ride_stops", stops, Math.round(leg.distance)),
                             cardX + 20, ly + 12, NavTheme.textMuted());
                 } else if (leg.isDrive()) {
-                    int pw = NavTheme.drawPillBadge(ctx, this.font, "车道", cardX + 19, ly, 0x10B981);
-                    String dDesc = "驾车车道引导 · " + Math.round(leg.distance) + "m";
+                    int pw = NavTheme.drawPillBadge(ctx, this.font, I18n.tr("metronav.common.drive"), cardX + 19, ly, 0x10B981);
+                    String dDesc = I18n.tr("metronav.map.card.drive_desc", Math.round(leg.distance));
                     NavTheme.drawText(ctx, this.font,
                             NavTheme.truncate(this.font, dDesc, cardW - pw - 28),
                             cardX + 23 + pw, ly + 2, NavTheme.textPrimary());
                 } else {
-                    int pw = NavTheme.drawPillBadge(ctx, this.font, "步行", cardX + 19, ly, 0x0284C7);
-                    String wDesc = (leg.name != null && !leg.name.isEmpty() ? leg.name : "步行接驳")
+                    int pw = NavTheme.drawPillBadge(ctx, this.font, I18n.tr("metronav.common.walk"), cardX + 19, ly, 0x0284C7);
+                    String wDesc = (leg.name != null && !leg.name.isEmpty() ? leg.name : I18n.tr("metronav.map.card.walk_access"))
                             + " · " + Math.round(leg.distance) + "m";
                     NavTheme.drawText(ctx, this.font,
                             NavTheme.truncate(this.font, wDesc, cardW - pw - 28),
@@ -2237,7 +2265,7 @@ public class MapScreen extends Screen {
             }
             if (activePlan.legs.size() > maxLegs) {
                 NavTheme.drawText(ctx, this.font,
-                        "... 其余 " + (activePlan.legs.size() - maxLegs) + " 段行程",
+                        I18n.tr("metronav.map.card.more_legs", activePlan.legs.size() - maxLegs),
                         cardX + 18, ly, NavTheme.textMuted());
                 ly += 13;
             }
@@ -2247,7 +2275,7 @@ public class MapScreen extends Screen {
                 if (ro != null && ly + 22 <= cardY + cardH - actionRowH) {
                     ctx.fill(cardX + 8, ly + 1, cardX + cardW - 8, ly + 2, NavTheme.divider());
                     NavTheme.drawText(ctx, this.font,
-                            NavTheme.truncate(this.font, "当前: " + ro.instruction, cardW - 16),
+                            NavTheme.truncate(this.font, I18n.tr("metronav.map.card.current", ro.instruction), cardW - 16),
                             cardX + 8, ly + 5, NavTheme.textAmber());
                     NavTheme.drawProgressBar(ctx, cardX + 8, ly + 17, cardW - 16, 4, ro.progress, ro.lineColor);
                 }
@@ -2255,38 +2283,42 @@ public class MapScreen extends Screen {
 
             // Bottom Action Buttons inside card: [开始/停止导航] [收藏] [设家] [清除]
             int btnY = cardY + cardH - 22;
-            int smallW = 34;
-            int clearW = 34;
+            boolean isFav = this.destPos != null && PersonalPlaceStore.get().isFavorite(
+                    client, activePlan.destinationName, this.destPos[0], this.destPos[2]);
+            String favLbl = I18n.tr(isFav ? "metronav.map.card.btn_saved" : "metronav.map.card.btn_save");
+            String homeLbl = I18n.tr("metronav.map.card.btn_home");
+            String clearLbl = I18n.tr("metronav.map.card.btn_clear");
+            int favW = Math.max(32, this.font.width(favLbl) + 8);
+            int homeW = Math.max(32, this.font.width(homeLbl) + 8);
+            int clearW = Math.max(32, this.font.width(clearLbl) + 8);
             int gap = 4;
-            int mainW = cardW - 16 - smallW * 2 - clearW - gap * 3;
+            int mainW = Math.max(44, cardW - 16 - favW - homeW - clearW - gap * 3);
             int xStart = cardX + 8;
             int xFav = xStart + mainW + gap;
-            int xHome = xFav + smallW + gap;
-            int xClear = xHome + smallW + gap;
+            int xHome = xFav + favW + gap;
+            int xClear = xHome + homeW + gap;
             this.rectStartBtn = new int[]{xStart, btnY, mainW, 17};
-            this.rectFavBtn = new int[]{xFav, btnY, smallW, 17};
-            this.rectHomeBtn = new int[]{xHome, btnY, smallW, 17};
+            this.rectFavBtn = new int[]{xFav, btnY, favW, 17};
+            this.rectHomeBtn = new int[]{xHome, btnY, homeW, 17};
             this.rectClearBtn = new int[]{xClear, btnY, clearW, 17};
 
             boolean hovMain = hitRect(this.rectStartBtn, mouseX, mouseY);
             boolean hovFav = hitRect(this.rectFavBtn, mouseX, mouseY);
             boolean hovHome = hitRect(this.rectHomeBtn, mouseX, mouseY);
             boolean hovClear = hitRect(this.rectClearBtn, mouseX, mouseY);
-            boolean isFav = this.destPos != null && PersonalPlaceStore.get().isFavorite(
-                    client, activePlan.destinationName, this.destPos[0], this.destPos[2]);
             if (!isLive) {
                 NavTheme.drawGlassButton(ctx, this.font, xStart, btnY, mainW, 17,
-                        "开始导航", hovMain, true, NavTheme.SIGN_GREEN);
+                        I18n.tr("metronav.map.card.btn_start"), hovMain, true, NavTheme.SIGN_GREEN);
             } else {
                 NavTheme.drawGlassButton(ctx, this.font, xStart, btnY, mainW, 17,
-                        "停止导航", hovMain, true, NavTheme.SIGN_RED);
+                        I18n.tr("metronav.map.card.btn_stop"), hovMain, true, NavTheme.SIGN_RED);
             }
-            NavTheme.drawGlassButton(ctx, this.font, xFav, btnY, smallW, 17,
-                    isFav ? "已藏" : "收藏", hovFav, isFav, NavTheme.SIGN_AMBER);
-            NavTheme.drawGlassButton(ctx, this.font, xHome, btnY, smallW, 17,
-                    "设家", hovHome, false, 0);
+            NavTheme.drawGlassButton(ctx, this.font, xFav, btnY, favW, 17,
+                    favLbl, hovFav, isFav, NavTheme.SIGN_AMBER);
+            NavTheme.drawGlassButton(ctx, this.font, xHome, btnY, homeW, 17,
+                    homeLbl, hovHome, false, 0);
             NavTheme.drawGlassButton(ctx, this.font, xClear, btnY, clearW, 17,
-                    "清除", hovClear, false, 0);
+                    clearLbl, hovClear, false, 0);
         } else if (sessionActive) {
             NavReadout ro = NavReadout.of(session, px, py, pz);
             if (ro == null) {
@@ -2301,13 +2333,13 @@ public class MapScreen extends Screen {
             this.rectItineraryCard = new int[]{cardX, cardY, cardW, cardH};
             NavTheme.drawGlassPanel(ctx, cardX, cardY, cardW, cardH, NavTheme.borderBright(), NavTheme.SIGN_GREEN);
 
-            int bw = NavTheme.drawPillBadge(ctx, this.font, "实时导航", cardX + 8, cardY + 8, NavTheme.SIGN_GREEN);
+            int bw = NavTheme.drawPillBadge(ctx, this.font, I18n.tr("metronav.map.card.live"), cardX + 8, cardY + 8, NavTheme.SIGN_GREEN);
             NavTheme.drawText(ctx, this.font,
                     NavTheme.truncate(this.font, session.destinationName(), cardW - bw - 20),
                     cardX + 12 + bw, cardY + 10, NavTheme.textPrimary());
 
             double remSec = session.remainingSeconds(px, py, pz);
-            String etaLine = NavText.duration(remSec) + " · " + NavTheme.formatEtaClock(remSec) + " 到达 · 剩 " + ro.distanceLabel;
+            String etaLine = I18n.tr("metronav.map.card.live_eta", NavText.duration(remSec), NavTheme.formatEtaClock(remSec), ro.distanceLabel);
             NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, etaLine, cardW - 16),
                     cardX + 8, cardY + 26, NavTheme.textGreen());
             NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, ro.instruction, cardW - 16),
@@ -2323,7 +2355,7 @@ public class MapScreen extends Screen {
             this.rectClearBtn = null;
             boolean hovStop = hitRect(this.rectStartBtn, mouseX, mouseY);
             NavTheme.drawGlassButton(ctx, this.font, cardX + 8, btnY, cardW - 16, 17,
-                    "停止导航", hovStop, true, NavTheme.SIGN_RED);
+                    I18n.tr("metronav.map.card.btn_stop"), hovStop, true, NavTheme.SIGN_RED);
         }
     }
 
@@ -2341,9 +2373,9 @@ public class MapScreen extends Screen {
         String coordStr = String.format(Locale.ROOT, "(%d, %d)", Math.round(worldMouseX), Math.round(worldMouseZ));
         String syncHint = ServerMapSync.get().getSyncHint();
         String syncTag = (syncHint != null && !syncHint.isEmpty()) ? (syncHint + " | ") : "";
-        String filterTag = this.filteredLineKeys.isEmpty() ? "" : ("已筛选 " + this.filteredLineKeys.size() + " 条线路 | ");
+        String filterTag = this.filteredLineKeys.isEmpty() ? "" : I18n.tr("metronav.map.bottom.filter_tag", this.filteredLineKeys.size());
         String msg = (this.statusText == null || this.statusText.isEmpty())
-                ? "左键点选终点自动导航 · 拖拽平移 · 滚轮缩放"
+                ? I18n.tr("metronav.map.bottom.default_hint")
                 : this.statusText;
         String full = syncTag + filterTag + msg + " | " + coordStr;
         String trimmed = NavTheme.truncate(this.font, full, Math.max(120, this.width - 155));
@@ -2378,7 +2410,7 @@ public class MapScreen extends Screen {
                 NavTheme.truncate(this.font, st.name, cardW - 16),
                 cx + 8, cy + 8, NavTheme.textPrimary());
         NavTheme.drawText(ctx, this.font,
-                "距您 " + NavText.distance(dist) + " · 左键直接导航",
+                NavTheme.truncate(this.font, I18n.tr("metronav.map.hover.dist_nav", NavText.distance(dist)), cardW - 16),
                 cx + 8, cy + 20, NavTheme.textGreen());
 
         if (!stationLines.isEmpty()) {
@@ -2552,7 +2584,7 @@ public class MapScreen extends Screen {
         }
         if (keyCode == 256 && this.placeEditMode) {
             this.placeEditMode = false;
-            this.statusText = "已退出地名标注模式";
+            this.statusText = I18n.tr("metronav.map.status.exit_place_mode");
             return true;
         }
         if (keyCode == 256 && this.lineFilterOpen) {
@@ -2600,7 +2632,8 @@ public class MapScreen extends Screen {
                     if (this.rectPlaceDeleteBtn != null && hitRect(this.rectPlaceDeleteBtn, mouseX, mouseY)) {
                         String delId = this.placeEditId;
                         if (MapPlaceStore.get().deletePlace(Minecraft.getInstance(), delId)) {
-                            this.statusText = "已删除地名" + (MapPlaceStore.get().isServerSynced() ? " [已同步全服]" : "");
+                            this.statusText = I18n.tr("metronav.map.place.deleted",
+                                    MapPlaceStore.get().isServerSynced() ? I18n.tr("metronav.map.place.synced") : "");
                             this.lastPlaceCount = MapPlaceStore.get().all().size();
                             updateSearchMatches();
                         }
@@ -2693,7 +2726,7 @@ public class MapScreen extends Screen {
                 MetroNavConfig cfg = MetroNavConfig.get();
                 cfg.driveMode = !cfg.driveMode;
                 MetroNavConfig.save();
-                this.statusText = cfg.driveMode ? "已切换为车道级驾车导航模式" : "已切换为地铁与步行导航模式";
+                this.statusText = I18n.tr(cfg.driveMode ? "metronav.map.status.mode_drive" : "metronav.map.status.mode_transit");
                 if (this.destPos != null) {
                     Minecraft client = Minecraft.getInstance();
                     if (client.player != null && client.level != null) {
@@ -2714,10 +2747,10 @@ public class MapScreen extends Screen {
                 this.placeEditMode = !this.placeEditMode;
                 if (this.placeEditMode) {
                     this.segmentMode = false;
-                    this.statusText = "地名模式: 左键地图任意处写地名 · 点击已有地名编辑/删除 · ESC退出";
+                    this.statusText = I18n.tr("metronav.map.status.enter_place_mode");
                 } else {
                     closePlaceEditor();
-                    this.statusText = "已退出地名标注模式";
+                    this.statusText = I18n.tr("metronav.map.status.exit_place_mode");
                 }
                 return true;
             }
@@ -2731,7 +2764,7 @@ public class MapScreen extends Screen {
             if (this.lineFilterOpen && this.rectFilterPanel != null && hitRect(this.rectFilterPanel, mouseX, mouseY)) {
                 if (this.rectFilterResetBtn != null && hitRect(this.rectFilterResetBtn, mouseX, mouseY)) {
                     this.filteredLineKeys.clear();
-                    this.statusText = "已恢复显示全部线路";
+                    this.statusText = I18n.tr("metronav.map.status.filter_reset");
                     return true;
                 }
                 int listY = this.rectFilterPanel[1] + 28;
@@ -2748,8 +2781,8 @@ public class MapScreen extends Screen {
                             this.filteredLineKeys.add(le.key);
                         }
                         this.statusText = this.filteredLineKeys.isEmpty()
-                                ? "已显示全部线路"
-                                : "线路筛选: 已高亮 " + this.filteredLineKeys.size() + " 条线路";
+                                ? I18n.tr("metronav.map.status.filter_all")
+                                : I18n.tr("metronav.map.status.filter_count", this.filteredLineKeys.size());
                         return true;
                     }
                 }
@@ -2764,7 +2797,7 @@ public class MapScreen extends Screen {
                 MetroNavConfig cfg = MetroNavConfig.get();
                 cfg.map3dBuildings = !cfg.map3dBuildings;
                 MetroNavConfig.save();
-                this.statusText = cfg.map3dBuildings ? "已开启 3D 地图建筑效果（放大地图可见立体体块）" : "已关闭 3D 地图建筑效果";
+                this.statusText = I18n.tr(cfg.map3dBuildings ? "metronav.map.status.3d_on" : "metronav.map.status.3d_off");
                 return true;
             }
             int zy = zoomGroupY();
@@ -2789,7 +2822,15 @@ public class MapScreen extends Screen {
             int ty = btnThemeY();
             if (mouseX >= bx && mouseX < bx + bw && mouseY >= ty && mouseY < ty + 22) {
                 NavTheme.toggleTheme();
-                this.statusText = NavTheme.isLight() ? "已切换为晴朗浅色毛玻璃主题" : "已切换为深邃夜间毛玻璃主题";
+                this.statusText = I18n.tr(NavTheme.isLight() ? "metronav.map.status.theme_light" : "metronav.map.status.theme_dark");
+                return true;
+            }
+            int lgy = btnLangY();
+            if (mouseX >= bx && mouseX < bx + bw && mouseY >= lgy && mouseY < lgy + 22) {
+                I18n.cycleLanguage();
+                rebuildLineEntries();
+                updateSearchMatches();
+                this.statusText = I18n.tr("metronav.lang.switched", I18n.currentModeDisplay());
                 return true;
             }
             int cy = btnCloseY();
@@ -2807,7 +2848,7 @@ public class MapScreen extends Screen {
                 } else {
                     NavigationSession.get().stop();
                     this.previewStarted = false;
-                    this.statusText = "已停止当前导航";
+                    this.statusText = I18n.tr("metronav.map.status.stopped");
                 }
                 return true;
             }
@@ -2816,11 +2857,11 @@ public class MapScreen extends Screen {
                 if (this.destPos != null) {
                     String name = (activePlan != null && activePlan.destinationName != null && !activePlan.destinationName.isEmpty())
                             ? activePlan.destinationName
-                            : String.format(Locale.ROOT, "标点(%d,%d)", Math.round(this.destPos[0]), Math.round(this.destPos[2]));
+                            : I18n.tr("metronav.common.pin_coords", Math.round(this.destPos[0]), Math.round(this.destPos[2]));
                     long sid = this.destStationId != null ? this.destStationId : 0L;
                     boolean added = PersonalPlaceStore.get().toggleFavorite(
                             Minecraft.getInstance(), name, this.destPos[0], this.destPos[1], this.destPos[2], sid);
-                    this.statusText = added ? ("已收藏地点: " + name) : ("已取消收藏: " + name);
+                    this.statusText = I18n.tr(added ? "metronav.map.status.fav_added" : "metronav.map.status.fav_removed", name);
                     updateSearchMatches();
                 }
                 return true;
@@ -2829,11 +2870,11 @@ public class MapScreen extends Screen {
                 RoutePlanner.Plan activePlan = this.segmentPlan != null ? this.segmentPlan : this.previewPlan;
                 if (this.destPos != null) {
                     String name = (activePlan != null && activePlan.destinationName != null && !activePlan.destinationName.isEmpty())
-                            ? activePlan.destinationName : "我的家";
+                            ? activePlan.destinationName : I18n.tr("metronav.personal.my_home");
                     long sid = this.destStationId != null ? this.destStationId : 0L;
                     PersonalPlaceStore.get().setHome(
                             Minecraft.getInstance(), name, this.destPos[0], this.destPos[1], this.destPos[2], sid);
-                    this.statusText = "已将「" + name + "」设为家（点搜索栏可一键回家）";
+                    this.statusText = I18n.tr("metronav.map.status.home_set_named", name);
                     updateSearchMatches();
                 }
                 return true;
@@ -2873,7 +2914,7 @@ public class MapScreen extends Screen {
                     openPlaceEditor(hitPl, hitPl.x, hitPl.z, mouseX, mouseY);
                 } else {
                     this.placeEditMode = false;
-                    this.statusText = "已退出地名标注模式";
+                    this.statusText = I18n.tr("metronav.map.status.exit_place_mode");
                 }
                 return true;
             }
@@ -2984,7 +3025,7 @@ public class MapScreen extends Screen {
             }
             if (leg.stationNames.isEmpty() && !leg.points.isEmpty()) {
                 double[] end = leg.points.get(leg.points.size() - 1);
-                sb.append("到(").append(Math.round(end[0])).append(",").append(Math.round(end[2])).append(")");
+                sb.append(I18n.tr("metronav.map.plan_chain_to", Math.round(end[0]), Math.round(end[2])));
             }
         }
         return sb.toString();
@@ -3027,7 +3068,7 @@ public class MapScreen extends Screen {
         double dx = tx - client.player.getX();
         double dz = tz - client.player.getZ();
         if (Math.hypot(dx, dz) < 3.0) {
-            this.statusText = "目标就在当前位置附近";
+            this.statusText = I18n.tr("metronav.map.status.near_target");
             return;
         }
         this.destPos = new double[]{tx, ty, tz};
@@ -3042,14 +3083,14 @@ public class MapScreen extends Screen {
             }
             NavigationSession.get().startMixed(this.index, this.previewPlan);
             this.previewStarted = true;
-            int mins = Math.max(1, (int) Math.ceil(this.previewPlan.estSeconds / 60.0));
-            this.statusText = "已开始导航 -> " + (name != null ? name : "目标点")
-                    + " | 约 " + mins + " 分钟 | " + Math.round(this.previewPlan.totalDistance) + "m"
+            this.statusText = I18n.tr("metronav.map.status.started",
+                    name != null ? name : I18n.tr("metronav.common.target_point"),
+                    NavText.duration(this.previewPlan.estSeconds), Math.round(this.previewPlan.totalDistance))
                     + (this.previewPlan.decisionNote.isEmpty() ? "" : " | " + this.previewPlan.decisionNote)
                     + planChain(this.previewPlan);
         } else {
             this.previewStarted = false;
-            this.statusText = "无法规划路线";
+            this.statusText = I18n.tr("metronav.map.status.plan_failed");
         }
     }
 
@@ -3058,11 +3099,11 @@ public class MapScreen extends Screen {
         if (this.segmentMode) {
             this.placeEditMode = false;
             closePlaceEditor();
-            this.statusText = "分段标点已开启：左键依次添加途经点，右键撤销上一点";
+            this.statusText = I18n.tr("metronav.map.status.seg_on");
         } else if (this.waypoints.isEmpty()) {
-            this.statusText = "分段标点已关闭";
+            this.statusText = I18n.tr("metronav.map.status.seg_off");
         } else {
-            this.statusText = "分段标点已关闭（已保留 " + this.waypoints.size() + " 个点，右键可清除）";
+            this.statusText = I18n.tr("metronav.map.status.seg_off_kept", this.waypoints.size());
         }
     }
 
@@ -3087,23 +3128,22 @@ public class MapScreen extends Screen {
             tx = wx;
             tz = wz;
             ty = WalkPlanner.surfaceY(client.level, wx, wz, client.player.getY());
-            name = "自定义点";
+            name = I18n.tr("metronav.common.custom_point");
         }
         double[] prev = this.waypoints.isEmpty()
                 ? new double[]{client.player.getX(), client.player.getY(), client.player.getZ()}
                 : this.waypoints.get(this.waypoints.size() - 1);
         if (Math.hypot(tx - prev[0], tz - prev[2]) < 3.0) {
-            this.statusText = "该点与上一点重合，已忽略";
+            this.statusText = I18n.tr("metronav.map.status.seg_dup");
             return;
         }
         this.waypoints.add(new double[]{tx, ty, tz});
         planSegments();
-        this.statusText = "已添加第 " + this.waypoints.size() + " 段 -> " + name
-                + (this.segmentPlan != null
-                ? " | 总里程 " + Math.round(this.segmentPlan.totalDistance) + "m | 约 "
-                  + Math.max(1, (int) Math.ceil(this.segmentPlan.estSeconds / 60.0)) + " 分钟"
-                  + planChain(this.segmentPlan)
-                : " | 路径规划中...");
+        this.statusText = this.segmentPlan != null
+                ? I18n.tr("metronav.map.status.seg_added",
+                        this.waypoints.size(), name, Math.round(this.segmentPlan.totalDistance), NavText.duration(this.segmentPlan.estSeconds))
+                        + planChain(this.segmentPlan)
+                : I18n.tr("metronav.map.status.seg_planning", this.waypoints.size(), name);
     }
 
     private void undoWaypoint() {
@@ -3113,11 +3153,11 @@ public class MapScreen extends Screen {
         if (this.waypoints.isEmpty()) {
             this.segmentPlan = null;
             this.previewStarted = false;
-            this.statusText = "已清空所有途经点";
+            this.statusText = I18n.tr("metronav.map.status.seg_cleared");
             return;
         }
         planSegments();
-        this.statusText = "已撤销，剩 " + this.waypoints.size() + " 段";
+        this.statusText = I18n.tr("metronav.map.status.seg_undone", this.waypoints.size());
     }
 
     private void planSegments() {
@@ -3146,7 +3186,7 @@ public class MapScreen extends Screen {
         if (this.segmentPlan != null) {
             this.segmentPlan.unreachable = false;
             int n = this.waypoints.size();
-            this.segmentPlan.destinationName = "第 " + n + " 段终点";
+            this.segmentPlan.destinationName = I18n.tr("metronav.map.status.seg_dest", n);
             NavigationSession.get().startMixed(this.index, this.segmentPlan);
             this.previewStarted = true;
         }

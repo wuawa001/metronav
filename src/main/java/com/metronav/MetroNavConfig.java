@@ -33,6 +33,8 @@ public class MetroNavConfig {
     public double driveArrivalRadius = 6.0;
     /** 交互地图 3D 建筑立体渲染开关（默认开启）。 */
     public boolean map3dBuildings = true;
+    /** 界面语言：auto = 自动跟随系统/游戏语言，或手动指定 zh_cn / zh_tw / en_us / ja_jp。 */
+    public String language = "auto";
     /** 地铁到站提前一站预警与音效提示开关（默认开启）。 */
     public boolean arrivalAlertEnabled = true;
     /** 保持字段默认 0，确保 Gson 读取无此字段的旧版 metronav.json 时能识别并迁移。 */
@@ -79,6 +81,7 @@ public class MetroNavConfig {
         roadSpacing = clampInt(roadSpacing, 1, 4);
         transferMaxBlocks = clamp(transferMaxBlocks, 0.0, 1000.0, 0.0);
         roadMaxNodes = clampInt(roadMaxNodes, 1000, 200000);
+        language = I18n.normalizeConfig(language);
     }
 
     public static void load() {

@@ -8,6 +8,7 @@ import org.mtr.core.data.RoutePlatformData;
 import org.mtr.core.data.Station;
 import org.mtr.core.data.TransportMode;
 
+import com.metronav.I18n;
 import com.metronav.MetroNavConfig;
 
 import java.util.ArrayList;
@@ -142,7 +143,8 @@ public class RailwayIndex {
                 if (routeName == null || routeName.isEmpty()) {
                     continue;
                 }
-                boolean express = routeName.contains("快车");
+                boolean express = routeName.contains("快车") || routeName.contains("快車") || routeName.contains("快速")
+                        || routeName.toLowerCase(java.util.Locale.ROOT).contains("express");
                 if (!express) {
                     try {
                         String code = route.getRouteNumber();
@@ -209,7 +211,7 @@ public class RailwayIndex {
                         double sx = pt != null ? pt[0] : 0;
                         double sy = pt != null ? pt[1] : 64;
                         double sz = pt != null ? pt[2] : 0;
-                        index.stations.put(sid, new StationNode(sid, "站" + (sid % 1000), 0x9E9E9E,
+                        index.stations.put(sid, new StationNode(sid, I18n.tr("metronav.common.station_placeholder", sid % 1000), 0x9E9E9E,
                                 sx, sy, sz, sx - 30, sz - 30, sx + 30, sz + 30));
                     }
                     index.routesAtStation.computeIfAbsent(sid, k -> new LinkedHashSet<>()).add(rn.id);

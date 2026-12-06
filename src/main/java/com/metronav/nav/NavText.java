@@ -1,5 +1,8 @@
 package com.metronav.nav;
 
+import com.metronav.I18n;
+import java.util.Locale;
+
 public final class NavText {
     private NavText() {}
 
@@ -28,45 +31,53 @@ public final class NavText {
         return main;
     }
 
-    /** Appends a "快车" tag when the route is an express service and the name lacks it. */
+    /** Appends an express tag when the route is an express service and the name lacks it. */
     public static String lineName(String raw, boolean express) {
         String n = lineName(raw);
-        if (express && !n.contains("快车")) {
-            n += "快车";
+        if (express && !n.contains("快车") && !n.contains("快車") && !n.contains("快速")
+                && !n.toLowerCase(Locale.ROOT).contains("express")) {
+            n += I18n.tr("metronav.common.express_tag");
         }
         return n;
     }
 
-    /** 车站名补「站」字：MTR 里的名字有「市政府」也有「市政府站」，统一成后者。 */
+    /** Formats a station name with the active locale's station suffix when missing. */
     public static String station(String name) {
         if (name == null || name.isEmpty()) {
-            return "车站";
+            return I18n.tr("metronav.common.station_generic");
         }
-        return name.endsWith("站") ? name : name + "站";
+        String lang = I18n.activeLang();
+        if (I18n.LANG_ZH_CN.equals(lang) || I18n.LANG_ZH_TW.equals(lang)) {
+            return name.endsWith("站") ? name : name + "站";
+        }
+        if (I18n.LANG_JA_JP.equals(lang)) {
+            return (name.endsWith("駅") || name.endsWith("站")) ? name : name + "駅";
+        }
+        return (name.endsWith("Station") || name.endsWith("Stn") || name.endsWith("站")) ? name : name + " Station";
     }
 
-    /** 距离文案：不到 1 公里用整数米，超过用两位小数公里（避免 HUD 出现 4783 这种数字）。 */
+    /** Distance label: meters below 1 km, two-decimal km above 1 km. */
     public static String distance(double blocks) {
         if (Double.isNaN(blocks) || blocks < 0) {
             return "--";
         }
         if (blocks >= 1000.0) {
-            return String.format(java.util.Locale.ROOT, "%.2f 公里", blocks / 1000.0);
+            return I18n.tr("metronav.common.km", blocks / 1000.0);
         }
-        return Math.round(blocks) + " 米";
+        return I18n.tr("metronav.common.m", Math.round(blocks));
     }
 
-    /** 时长文案：不足 1 分钟按 1 分钟（HUD 上写「约 0 分钟」没有意义）。 */
+    /** Duration label: rounds sub-minute durations appropriately. */
     public static String duration(double seconds) {
         if (Double.isNaN(seconds) || seconds <= 0) {
-            return "不到 1 分钟";
+            return I18n.tr("metronav.common.dur_lt1");
         }
         long total = Math.max(0L, Math.round(seconds));
         long h = total / 3600L;
         long m = (total % 3600L) / 60L;
         if (h > 0L) {
-            return m > 0L ? h + " 小时 " + m + " 分钟" : h + " 小时";
+            return m > 0L ? I18n.tr("metronav.common.dur_hm", h, m) : I18n.tr("metronav.common.dur_h", h);
         }
-        return Math.max(1L, m) + " 分钟";
+        return I18n.tr("metronav.common.dur_m", Math.max(1L, m));
     }
 }
