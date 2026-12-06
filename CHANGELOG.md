@@ -1,6 +1,6 @@
 # Changelog
 
-> 注意：历史版本（`v1.7.9-v38` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v40](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v40)**（Fabric & Forge｜MC 1.20.1 / 1.20.4）。
+> 注意：历史版本（`v1.7.9-v39` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v40](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v40)**（Fabric & Forge｜MC 1.20.1 / 1.20.4）。
 
 ## [1.7.9-v40] — 拼音首字母模糊搜站、一键回家/收藏夹与地铁到站提醒（Fabric & Forge｜MC 1.20.1 / 1.20.4）
 
