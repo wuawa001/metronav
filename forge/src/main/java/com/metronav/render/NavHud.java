@@ -308,7 +308,32 @@ public final class NavHud {
             if (teleX > x0 + 10 + font.width(etaText)) {
                 NavTheme.drawText(ctx, font, midTele, teleX, nextY + 7, NavTheme.textSecondary());
             }
+
+            // -----------------------------------------------------------------
+            // 5. Top-Center Frosted-Glass Metro Arrival Alert Banner
+            // -----------------------------------------------------------------
+            if (session.hasActiveAlert()) {
+                drawArrivalAlertBanner(ctx, font, session, client.getWindow().getGuiScaledWidth());
+            }
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static void drawArrivalAlertBanner(GuiGraphics ctx, Font font, NavigationSession session, int screenW) {
+        String title = session.alertTitle();
+        String sub = session.alertSub();
+        if (title == null || title.isEmpty()) return;
+        int tw = font.width(title);
+        int sw = sub != null ? font.width(sub) : 0;
+        int bw = Math.max(210, Math.min(340, Math.max(tw, sw) + 34));
+        int bh = (sub != null && !sub.isEmpty()) ? 36 : 24;
+        int bx = (screenW - bw) / 2;
+        int by = 12;
+        int accent = session.alertColor() != 0 ? session.alertColor() : NavTheme.SIGN_AMBER;
+        NavTheme.drawGlassPanel(ctx, bx, by, bw, bh, NavTheme.borderBright(), accent);
+        NavTheme.drawText(ctx, font, NavTheme.truncate(font, title, bw - 24), bx + 14, by + 6, NavTheme.textAmber());
+        if (sub != null && !sub.isEmpty()) {
+            NavTheme.drawText(ctx, font, NavTheme.truncate(font, sub, bw - 24), bx + 14, by + 20, NavTheme.textPrimary());
         }
     }
 

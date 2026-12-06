@@ -1,7 +1,9 @@
 package com.metronav.nav;
 
 import com.metronav.MetroNavConfig;
+import com.metronav.map.PersonalPlaceStore;
 import net.minecraft.client.Minecraft;
+import net.minecraft.sounds.SoundEvents;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -218,6 +220,12 @@ public class NavigationSession {
     /** 步行实时避障续算状态：不刷屏、不重置整条路线，只原地刷新当前步行段。 */
     private int lastWalkReplanTick = -100000;
     private double lastWalkReplanX = Double.NaN, lastWalkReplanZ = Double.NaN;
+    // 地铁到站/换乘提前一站预警与屏幕横幅状态
+    private int lastAlertState = -1;
+    private String alertTitle = null;
+    private String alertSub = null;
+    private int alertColor = 0;
+    private long alertUntilMs = 0L;
     private int blockedTicks = 0;
     private int elevMismatchTicks = 0;
     private int lastWalkLegChecked = -1;
@@ -402,9 +410,17 @@ public class NavigationSession {
         lastWalkReplanTick = -100000;
         lastWalkReplanX = Double.NaN;
         lastWalkReplanZ = Double.NaN;
+        lastAlertState = -1;
+        alertTitle = null;
+        alertSub = null;
+        alertUntilMs = 0L;
         recomputeChain();
         totalDistance = plan.totalDistance;
         estSeconds = plan.estSeconds;
+        try {
+            PersonalPlaceStore.get().recordRecent(Minecraft.getInstance(), destinationName, destX, destY, destZ, destStationId);
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -506,6 +522,30 @@ public class NavigationSession {
         lastWalkReplanTick = -100000;
         lastWalkReplanX = Double.NaN;
         lastWalkReplanZ = Double.NaN;
+        lastAlertState = -1;
+        alertTitle = null;
+        alertSub = null;
+        alertUntilMs = 0L;
+    }
+
+    public boolean hasActiveAlert() {
+        return active && alertTitle != null && System.currentTimeMillis() < alertUntilMs;
+    }
+
+    public String alertTitle() {
+        return alertTitle;
+    }
+
+    public String alertSub() {
+        return alertSub;
+    }
+
+    public int alertColor() {
+        return alertColor;
+    }
+
+    public long alertRemainingMs() {
+        return Math.max(0L, alertUntilMs - System.currentTimeMillis());
     }
 
     private void recomputeChain() {
@@ -785,9 +825,71 @@ public class NavigationSession {
             return;
         }
         skipIfWalkingAway(px, pz);
+        updateMetroArrivalAlert(client, px, pz);
         updateOffRoute(px, pz);
         maybeRefreshWalkAvoidance(client, px, py, pz);
         maybeReplan(client, px, pz);
+    }
+
+    /** 地铁提前一站预警 + 到达下车/换乘站提示音与屏幕横幅，防止挂机坐过站。 */
+    private void updateMetroArrivalAlert(Minecraft client, double px, double pz) {
+        if (!MetroNavConfig.get().arrivalAlertEnabled || nextIndex >= waypoints.size()) {
+            return;
+        }
+        Waypoint cur = waypoints.get(nextIndex);
+        if (!cur.isMetro()) {
+            return;
+        }
+        int legId = cur.legIndex;
+        int alightIdx = nextIndex;
+        while (alightIdx + 1 < waypoints.size() && waypoints.get(alightIdx + 1).legIndex == legId) {
+            alightIdx++;
+        }
+        Waypoint alightWp = waypoints.get(alightIdx);
+        int stopsLeft = alightIdx - nextIndex;
+        double distToAlight = alightWp.distanceTo(px, pz);
+
+        Waypoint nextLegWp = (alightIdx + 1 < waypoints.size()) ? waypoints.get(alightIdx + 1) : null;
+        boolean isTransfer = nextLegWp != null && nextLegWp.isMetro();
+        String nextLine = isTransfer ? nextLegWp.lineName : null;
+
+        int preKey = legId * 10 + 1;
+        int arriveKey = legId * 10 + 2;
+        long now = System.currentTimeMillis();
+
+        // 1. 到达下车站/换乘站附近：高音叮咚 + 立刻下车横幅
+        double arriveDist = Math.max(58.0, alightWp.radius + 16.0);
+        if (stopsLeft == 0 && (distToAlight <= arriveDist || insideArea(alightWp, px, pz))) {
+            if (lastAlertState != arriveKey) {
+                lastAlertState = arriveKey;
+                alertTitle = isTransfer ? ("到达换乘站 · " + alightWp.title) : ("已到站 · " + alightWp.title);
+                alertSub = isTransfer
+                        ? ("请立即下车换乘 " + nextLine)
+                        : ("请在此站下车前往 " + destinationName);
+                alertColor = cur.lineColor;
+                alertUntilMs = now + 6000L;
+                try {
+                    client.player.playSound(SoundEvents.NOTE_BLOCK_BELL.value(), 1.0F, 1.50F);
+                } catch (Throwable ignored) {}
+            }
+            return;
+        }
+
+        // 2. 提前一站预警（还剩 1 站下车，或 1 站直达且距下车站 <= 180m）
+        if (stopsLeft == 1 || (stopsLeft == 0 && distToAlight <= 180.0)) {
+            if (lastAlertState != preKey && lastAlertState != arriveKey) {
+                lastAlertState = preKey;
+                alertTitle = isTransfer ? ("下一站换乘 · " + alightWp.title) : ("即将到达 · " + alightWp.title);
+                alertSub = isTransfer
+                        ? ("准备下车换乘 " + nextLine)
+                        : ("下一站请准备下车前往 " + destinationName);
+                alertColor = cur.lineColor;
+                alertUntilMs = now + 6000L;
+                try {
+                    client.player.playSound(SoundEvents.NOTE_BLOCK_BELL.value(), 0.9F, 1.18F);
+                } catch (Throwable ignored) {}
+            }
+        }
     }
 
     /**

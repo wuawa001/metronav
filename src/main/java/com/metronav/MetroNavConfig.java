@@ -33,6 +33,8 @@ public class MetroNavConfig {
     public double driveArrivalRadius = 6.0;
     /** 交互地图 3D 建筑立体渲染开关（默认开启）。 */
     public boolean map3dBuildings = true;
+    /** 地铁到站提前一站预警与音效提示开关（默认开启）。 */
+    public boolean arrivalAlertEnabled = true;
     /** 保持字段默认 0，确保 Gson 读取无此字段的旧版 metronav.json 时能识别并迁移。 */
     public int configVersion = 0;
     public double transferMaxBlocks = 0.0;

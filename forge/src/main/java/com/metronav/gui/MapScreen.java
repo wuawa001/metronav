@@ -5,12 +5,14 @@ import com.metronav.MtrBridge;
 import com.metronav.map.Map3DBuildings;
 import com.metronav.map.MapCache;
 import com.metronav.map.MapPlaceStore;
+import com.metronav.map.PersonalPlaceStore;
 import com.metronav.map.ServerMapSync;
 import com.metronav.map.XaeroLiveBridge;
 import com.metronav.map.XaeroMapSource;
 import com.metronav.nav.NavReadout;
 import com.metronav.nav.NavText;
 import com.metronav.nav.NavigationSession;
+import com.metronav.nav.PinyinMatcher;
 import com.metronav.nav.RailwayIndex;
 import com.metronav.nav.RoutePlanner;
 import com.metronav.nav.WalkPlanner;
@@ -106,30 +108,57 @@ public class MapScreen extends Screen {
     private MapPlaceStore.Place hoveredPlace = null;
     private int lastPlaceCount = -1;
 
+    private static final int PERSONAL_NONE = 0;
+    private static final int PERSONAL_HOME = 1;
+    private static final int PERSONAL_SET_HOME = 2;
+    private static final int PERSONAL_FAV = 3;
+    private static final int PERSONAL_RECENT = 4;
+
     private static final class SearchItem {
         final RailwayIndex.StationNode station;
         final MapPlaceStore.Place place;
+        final PersonalPlaceStore.Entry personal;
+        final int personalKind;
+        final int matchScore;
 
-        SearchItem(RailwayIndex.StationNode station) {
+        SearchItem(RailwayIndex.StationNode station, int matchScore) {
             this.station = station;
             this.place = null;
+            this.personal = null;
+            this.personalKind = PERSONAL_NONE;
+            this.matchScore = matchScore;
         }
 
-        SearchItem(MapPlaceStore.Place place) {
+        SearchItem(MapPlaceStore.Place place, int matchScore) {
             this.station = null;
             this.place = place;
+            this.personal = null;
+            this.personalKind = PERSONAL_NONE;
+            this.matchScore = matchScore;
+        }
+
+        SearchItem(PersonalPlaceStore.Entry personal, int personalKind, int matchScore) {
+            this.station = null;
+            this.place = null;
+            this.personal = personal;
+            this.personalKind = personalKind;
+            this.matchScore = matchScore;
         }
 
         String name() {
+            if (this.personalKind == PERSONAL_SET_HOME) return "将当前位置设为「家」";
+            if (this.personal != null) return this.personal.name;
             return this.station != null ? this.station.name : this.place.name;
         }
 
         double x() {
-            return this.station != null ? this.station.x : this.place.x;
+            if (this.personal != null) return this.personal.x;
+            return this.station != null ? this.station.x : (this.place != null ? this.place.x : 0.0);
         }
 
         double z() {
-            return this.station != null ? this.station.z : this.place.z;
+            if (this.personal != null) return this.personal.z;
+            return this.station != null ? this.station.z : (this.place != null ? this.place.z : 0.0);
         }
     }
 
@@ -155,6 +184,8 @@ public class MapScreen extends Screen {
 
     // Cached dynamic button bounds for hit-testing (updated every frame in render)
     private int[] rectStartBtn = null;
+    private int[] rectFavBtn = null;
+    private int[] rectHomeBtn = null;
     private int[] rectClearBtn = null;
     private int[] rectFilterPanel = null;
     private int[] rectFilterResetBtn = null;
@@ -456,66 +487,189 @@ public class MapScreen extends Screen {
         double px = (client != null && client.player != null) ? client.player.getX() : this.viewCX;
         double pz = (client != null && client.player != null) ? client.player.getZ() : this.viewCZ;
 
+        PersonalPlaceStore personalStore = PersonalPlaceStore.get();
+        PersonalPlaceStore.Entry home = personalStore.getHome(client);
+        List<PersonalPlaceStore.Entry> favs = personalStore.getFavorites(client);
+        List<PersonalPlaceStore.Entry> recents = personalStore.getRecents(client);
+
+        if (q.isEmpty()) {
+            // 空查询时置顶展示：一键回家 / 设家 -> 收藏夹 -> 最近去过 -> 附近车站与地名
+            if (home != null) {
+                this.searchMatches.add(new SearchItem(home, PERSONAL_HOME, 0));
+            } else if (client != null && client.player != null) {
+                this.searchMatches.add(new SearchItem(null, PERSONAL_SET_HOME, 0));
+            }
+            for (int i = 0; i < favs.size() && this.searchMatches.size() < 4; i++) {
+                this.searchMatches.add(new SearchItem(favs.get(i), PERSONAL_FAV, 0));
+            }
+            for (int i = 0; i < recents.size() && this.searchMatches.size() < 6; i++) {
+                PersonalPlaceStore.Entry r = recents.get(i);
+                if (home != null && Math.hypot(r.x - home.x, r.z - home.z) <= 18.0) continue;
+                boolean dupFav = false;
+                for (PersonalPlaceStore.Entry f : favs) {
+                    if (Math.hypot(r.x - f.x, r.z - f.z) <= 18.0) { dupFav = true; break; }
+                }
+                if (!dupFav) {
+                    this.searchMatches.add(new SearchItem(r, PERSONAL_RECENT, 0));
+                }
+            }
+        }
+
         List<SearchItem> candidates = new ArrayList<>();
+        if (!q.isEmpty()) {
+            if (home != null) {
+                int hs = Math.min(
+                        PinyinMatcher.matches("家", q) ? PinyinMatcher.score("家", q) : 99,
+                        PinyinMatcher.matches("回家 " + home.name, q) ? PinyinMatcher.score("回家 " + home.name, q) : 99
+                );
+                int ns = PinyinMatcher.score(home.name, q);
+                if (ns >= 0 && ns < hs) hs = ns;
+                if (hs < 99) {
+                    candidates.add(new SearchItem(home, PERSONAL_HOME, hs));
+                }
+            }
+            for (PersonalPlaceStore.Entry f : favs) {
+                int fs = PinyinMatcher.score(f.name, q);
+                if (fs >= 0) {
+                    candidates.add(new SearchItem(f, PERSONAL_FAV, fs));
+                }
+            }
+            for (PersonalPlaceStore.Entry r : recents) {
+                int rs = PinyinMatcher.score(r.name, q);
+                if (rs >= 0) {
+                    candidates.add(new SearchItem(r, PERSONAL_RECENT, rs));
+                }
+            }
+        }
         if (this.index != null && !this.index.stations.isEmpty()) {
             for (RailwayIndex.StationNode st : this.index.stations.values()) {
                 if (q.isEmpty()) {
-                    candidates.add(new SearchItem(st));
-                } else if (st.name.toLowerCase(Locale.ROOT).contains(q) || stationMatchesRouteQuery(st, q)) {
-                    candidates.add(new SearchItem(st));
+                    candidates.add(new SearchItem(st, 0));
+                } else {
+                    int s = PinyinMatcher.score(st.name, q);
+                    int rs = stationRouteMatchScore(st, q);
+                    int best = (s >= 0 && rs >= 0) ? Math.min(s, rs) : (s >= 0 ? s : rs);
+                    if (best >= 0) {
+                        candidates.add(new SearchItem(st, best));
+                    }
                 }
             }
         }
         for (MapPlaceStore.Place pl : MapPlaceStore.get().all()) {
-            if (q.isEmpty() || pl.name.toLowerCase(Locale.ROOT).contains(q)) {
-                candidates.add(new SearchItem(pl));
+            if (q.isEmpty()) {
+                candidates.add(new SearchItem(pl, 0));
+            } else {
+                int ps = PinyinMatcher.score(pl.name, q);
+                if (ps >= 0) {
+                    candidates.add(new SearchItem(pl, ps));
+                }
             }
         }
         candidates.sort((a, b) -> {
             if (!q.isEmpty()) {
-                int pa = matchPriority(a.name(), q);
-                int pb = matchPriority(b.name(), q);
-                if (pa != pb) return Integer.compare(pa, pb);
+                if (a.matchScore != b.matchScore) return Integer.compare(a.matchScore, b.matchScore);
+                int ka = a.personalKind == PERSONAL_HOME ? 0 : (a.personalKind == PERSONAL_FAV ? 1 : 2);
+                int kb = b.personalKind == PERSONAL_HOME ? 0 : (b.personalKind == PERSONAL_FAV ? 1 : 2);
+                if (ka != kb) return Integer.compare(ka, kb);
             }
             double da = Math.hypot(a.x() - px, a.z() - pz);
             double db = Math.hypot(b.x() - px, b.z() - pz);
             return Double.compare(da, db);
         });
-        int limit = Math.min(7, candidates.size());
-        for (int i = 0; i < limit; i++) {
-            this.searchMatches.add(candidates.get(i));
+        for (SearchItem item : candidates) {
+            if (this.searchMatches.size() >= 7) break;
+            this.searchMatches.add(item);
         }
     }
 
-    private int matchPriority(String name, String q) {
-        String low = name == null ? "" : name.toLowerCase(Locale.ROOT);
-        if (low.equals(q)) return 0;
-        if (low.startsWith(q)) return 1;
-        if (low.contains(q)) return 2;
-        return 3;
-    }
-
-    private boolean stationMatchesRouteQuery(RailwayIndex.StationNode st, String q) {
+    private int stationRouteMatchScore(RailwayIndex.StationNode st, String q) {
         Set<Long> rIds = this.index.routesAtStation.get(st.id);
-        if (rIds == null) return false;
+        if (rIds == null) return -1;
+        int best = -1;
         for (Long rid : rIds) {
             RailwayIndex.RouteNode rn = this.index.routes.get(rid);
             if (rn != null) {
-                String clean = NavText.lineName(rn.name, rn.express).toLowerCase(Locale.ROOT);
-                if (clean.contains(q) || (rn.name != null && rn.name.toLowerCase(Locale.ROOT).contains(q))) {
-                    return true;
+                int s1 = PinyinMatcher.score(NavText.lineName(rn.name, rn.express), q);
+                int s2 = PinyinMatcher.score(rn.name, q);
+                int s = (s1 >= 0 && s2 >= 0) ? Math.min(s1, s2) : (s1 >= 0 ? s1 : s2);
+                if (s >= 0 && (best < 0 || s < best)) {
+                    best = s;
                 }
             }
         }
-        return false;
+        return best;
     }
 
     private void selectSearchItem(SearchItem item) {
         if (item == null) return;
+        if (item.personalKind == PERSONAL_SET_HOME) {
+            Minecraft client = Minecraft.getInstance();
+            if (client != null && client.player != null) {
+                PersonalPlaceStore.get().setHome(client, "我的家",
+                        client.player.getX(), client.player.getY(), client.player.getZ(), 0L);
+                this.statusText = "已将当前位置设为「家」";
+                updateSearchMatches();
+            }
+            return;
+        }
+        if (item.personal != null) {
+            selectPersonalFromSearch(item.personal, item.personalKind == PERSONAL_HOME);
+            return;
+        }
         if (item.station != null) {
             selectStationFromSearch(item.station);
         } else if (item.place != null) {
             selectPlaceFromSearch(item.place);
+        }
+    }
+
+    private void selectPersonalFromSearch(PersonalPlaceStore.Entry entry, boolean startImmediately) {
+        if (entry == null) return;
+        this.searchOpen = false;
+        if (this.searchBox != null) {
+            this.searchBox.setFocused(false);
+        }
+        this.setFocused(null);
+
+        this.follow = false;
+        this.targetCX = entry.x;
+        this.targetCZ = entry.z;
+        this.targetZoom = Math.max(this.targetZoom, 0.72);
+        this.velX = 0.0;
+        this.velZ = 0.0;
+        clampView();
+
+        Minecraft client = Minecraft.getInstance();
+        this.destStationId = entry.stationId != 0L ? entry.stationId : null;
+        this.previewStarted = false;
+        if (client != null && client.player != null && client.level != null) {
+            double ty = WalkPlanner.surfaceY(client.level, entry.x, entry.z, entry.y);
+            this.destPos = new double[]{entry.x, ty, entry.z};
+            double dist = Math.hypot(entry.x - client.player.getX(), entry.z - client.player.getZ());
+            if (dist < 4.0) {
+                this.previewPlan = null;
+                this.statusText = "您已在「" + entry.name + "」附近";
+                return;
+            }
+            this.previewPlan = RoutePlanner.planMixed(
+                    this.index, client.level,
+                    client.player.getX(), client.player.getY(), client.player.getZ(),
+                    entry.x, ty, entry.z, MetroNavConfig.get()
+            );
+            if (this.previewPlan != null && !this.previewPlan.legs.isEmpty()) {
+                this.previewPlan.destinationName = entry.name;
+                if (startImmediately) {
+                    startPreviewNavigation();
+                } else {
+                    int mins = Math.max(1, (int) Math.ceil(this.previewPlan.estSeconds / 60.0));
+                    this.statusText = "已选中 " + entry.name + " | 约 " + mins + " 分钟 · " + NavText.distance(this.previewPlan.totalDistance) + "（点击「开始导航」）";
+                }
+            } else {
+                this.statusText = "已定位至 " + entry.name;
+            }
+        } else {
+            this.destPos = new double[]{entry.x, entry.y, entry.z};
+            this.statusText = "已定位至 " + entry.name;
         }
     }
 
@@ -1177,6 +1331,35 @@ public class MapScreen extends Screen {
             }
             if (i > 0) {
                 ctx.fill(sx + 10, ry, sx + sw - 10, ry + 1, NavTheme.divider());
+            }
+
+            if (item.personalKind != PERSONAL_NONE) {
+                int dotCol = item.personalKind == PERSONAL_HOME ? 0xFFF59E0B
+                        : (item.personalKind == PERSONAL_SET_HOME ? 0xFF10B981
+                        : (item.personalKind == PERSONAL_FAV ? 0xFFFBBF24 : 0xFF38BDF8));
+                ctx.fill(sx + 10, ry + 8, sx + 17, ry + 15, NavTheme.isLight() ? 0xFFFFFFFF : 0xFF0F172A);
+                ctx.fill(sx + 11, ry + 9, sx + 16, ry + 14, dotCol);
+
+                if (item.personalKind == PERSONAL_SET_HOME) {
+                    NavTheme.drawText(ctx, this.font, "将当前位置设为「家」", sx + 22, ry + 4,
+                            hov ? NavTheme.textAccent() : NavTheme.textPrimary());
+                    NavTheme.drawText(ctx, this.font, "设置后可在搜索栏一键回家", sx + 22, ry + 14, NavTheme.textMuted());
+                } else {
+                    PersonalPlaceStore.Entry pe = item.personal;
+                    double dist = Math.hypot(pe.x - px, pe.z - pz);
+                    String distStr = NavText.distance(dist);
+                    int dw = this.font.width(distStr);
+                    String title = item.personalKind == PERSONAL_HOME ? ("家 · " + pe.name) : pe.name;
+                    NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, title, sw - dw - 34),
+                            sx + 22, ry + 4, hov ? NavTheme.textAccent() : NavTheme.textPrimary());
+                    NavTheme.drawText(ctx, this.font, distStr, sx + sw - 8 - dw, ry + 4, NavTheme.textGreen());
+                    String tag = item.personalKind == PERSONAL_HOME ? "一键回家"
+                            : (item.personalKind == PERSONAL_FAV ? "收藏地点" : "最近去过");
+                    NavTheme.drawText(ctx, this.font,
+                            tag + " · (" + Math.round(pe.x) + ", " + Math.round(pe.z) + ")",
+                            sx + 22, ry + 14, NavTheme.textMuted());
+                }
+                continue;
             }
 
             if (item.place != null) {
@@ -1970,6 +2153,8 @@ public class MapScreen extends Screen {
         if (activePlan == null && !sessionActive) {
             this.rectItineraryCard = null;
             this.rectStartBtn = null;
+            this.rectFavBtn = null;
+            this.rectHomeBtn = null;
             this.rectClearBtn = null;
             return;
         }
@@ -2068,29 +2253,47 @@ public class MapScreen extends Screen {
                 }
             }
 
-            // Bottom Action Buttons inside card
+            // Bottom Action Buttons inside card: [开始/停止导航] [收藏] [设家] [清除]
             int btnY = cardY + cardH - 22;
-            int clearW = 48;
-            int mainW = cardW - 22 - clearW;
-            this.rectStartBtn = new int[]{cardX + 8, btnY, mainW, 17};
-            this.rectClearBtn = new int[]{cardX + 14 + mainW, btnY, clearW, 17};
+            int smallW = 34;
+            int clearW = 34;
+            int gap = 4;
+            int mainW = cardW - 16 - smallW * 2 - clearW - gap * 3;
+            int xStart = cardX + 8;
+            int xFav = xStart + mainW + gap;
+            int xHome = xFav + smallW + gap;
+            int xClear = xHome + smallW + gap;
+            this.rectStartBtn = new int[]{xStart, btnY, mainW, 17};
+            this.rectFavBtn = new int[]{xFav, btnY, smallW, 17};
+            this.rectHomeBtn = new int[]{xHome, btnY, smallW, 17};
+            this.rectClearBtn = new int[]{xClear, btnY, clearW, 17};
 
             boolean hovMain = hitRect(this.rectStartBtn, mouseX, mouseY);
+            boolean hovFav = hitRect(this.rectFavBtn, mouseX, mouseY);
+            boolean hovHome = hitRect(this.rectHomeBtn, mouseX, mouseY);
             boolean hovClear = hitRect(this.rectClearBtn, mouseX, mouseY);
+            boolean isFav = this.destPos != null && PersonalPlaceStore.get().isFavorite(
+                    client, activePlan.destinationName, this.destPos[0], this.destPos[2]);
             if (!isLive) {
-                NavTheme.drawGlassButton(ctx, this.font, this.rectStartBtn[0], btnY, mainW, 17,
+                NavTheme.drawGlassButton(ctx, this.font, xStart, btnY, mainW, 17,
                         "开始导航", hovMain, true, NavTheme.SIGN_GREEN);
             } else {
-                NavTheme.drawGlassButton(ctx, this.font, this.rectStartBtn[0], btnY, mainW, 17,
+                NavTheme.drawGlassButton(ctx, this.font, xStart, btnY, mainW, 17,
                         "停止导航", hovMain, true, NavTheme.SIGN_RED);
             }
-            NavTheme.drawGlassButton(ctx, this.font, this.rectClearBtn[0], btnY, clearW, 17,
+            NavTheme.drawGlassButton(ctx, this.font, xFav, btnY, smallW, 17,
+                    isFav ? "已藏" : "收藏", hovFav, isFav, NavTheme.SIGN_AMBER);
+            NavTheme.drawGlassButton(ctx, this.font, xHome, btnY, smallW, 17,
+                    "设家", hovHome, false, 0);
+            NavTheme.drawGlassButton(ctx, this.font, xClear, btnY, clearW, 17,
                     "清除", hovClear, false, 0);
         } else if (sessionActive) {
             NavReadout ro = NavReadout.of(session, px, py, pz);
             if (ro == null) {
                 this.rectItineraryCard = null;
                 this.rectStartBtn = null;
+                this.rectFavBtn = null;
+                this.rectHomeBtn = null;
                 this.rectClearBtn = null;
                 return;
             }
@@ -2605,6 +2808,33 @@ public class MapScreen extends Screen {
                     NavigationSession.get().stop();
                     this.previewStarted = false;
                     this.statusText = "已停止当前导航";
+                }
+                return true;
+            }
+            if (this.rectFavBtn != null && hitRect(this.rectFavBtn, mouseX, mouseY)) {
+                RoutePlanner.Plan activePlan = this.segmentPlan != null ? this.segmentPlan : this.previewPlan;
+                if (this.destPos != null) {
+                    String name = (activePlan != null && activePlan.destinationName != null && !activePlan.destinationName.isEmpty())
+                            ? activePlan.destinationName
+                            : String.format(Locale.ROOT, "标点(%d,%d)", Math.round(this.destPos[0]), Math.round(this.destPos[2]));
+                    long sid = this.destStationId != null ? this.destStationId : 0L;
+                    boolean added = PersonalPlaceStore.get().toggleFavorite(
+                            Minecraft.getInstance(), name, this.destPos[0], this.destPos[1], this.destPos[2], sid);
+                    this.statusText = added ? ("已收藏地点: " + name) : ("已取消收藏: " + name);
+                    updateSearchMatches();
+                }
+                return true;
+            }
+            if (this.rectHomeBtn != null && hitRect(this.rectHomeBtn, mouseX, mouseY)) {
+                RoutePlanner.Plan activePlan = this.segmentPlan != null ? this.segmentPlan : this.previewPlan;
+                if (this.destPos != null) {
+                    String name = (activePlan != null && activePlan.destinationName != null && !activePlan.destinationName.isEmpty())
+                            ? activePlan.destinationName : "我的家";
+                    long sid = this.destStationId != null ? this.destStationId : 0L;
+                    PersonalPlaceStore.get().setHome(
+                            Minecraft.getInstance(), name, this.destPos[0], this.destPos[1], this.destPos[2], sid);
+                    this.statusText = "已将「" + name + "」设为家（点搜索栏可一键回家）";
+                    updateSearchMatches();
                 }
                 return true;
             }
