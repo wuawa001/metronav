@@ -629,6 +629,8 @@ public final class ServerMapSync {
                 }
                 if (totalLen < 16 || totalLen > MAX_REGION_BYTES) {
                     this.inFlight.remove(rKey);
+                    requeueIfAllowed(st.entry);
+                    pumpRequests(System.currentTimeMillis());
                     return;
                 }
                 assembled = new byte[totalLen];
@@ -656,8 +658,8 @@ public final class ServerMapSync {
         }
         CRC32 crc = new CRC32();
         crc.update(data);
-        if ((int) crc.getValue() != expectedCrc) {
-            // 校验失败则重新排队（最多重试 MAX_RETRIES 次）
+        if ((entry.size > 0 && data.length != entry.size) || (int) crc.getValue() != expectedCrc) {
+            // 长度或 CRC32 校验失败则重新排队（最多重试 MAX_RETRIES 次）
             requeueIfAllowed(entry);
             return;
         }

@@ -14,6 +14,7 @@ public final class MtrBridge {
     private MtrBridge() {}
 
     private static long lastRequestTime = 0;
+    private static long lastReflectWarnTime = 0;
     private static boolean expectingDashboardClose = false;
 
     public static boolean available() {
@@ -85,7 +86,12 @@ public final class MtrBridge {
                     Class.forName("org.mtr.mapping.registry.PacketHandler"));
             send.invoke(registry, packet);
             expectingDashboardClose = true;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            long now = System.currentTimeMillis();
+            if (now - lastReflectWarnTime > 60000L) {
+                lastReflectWarnTime = now;
+                System.out.println("[MetroNav] MTR dashboard sync reflection failed: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+            }
         }
     }
 
@@ -96,6 +102,8 @@ public final class MtrBridge {
         }
         if (mc.screen != null && mc.screen.getClass().getName().contains("DashboardScreen")) {
             mc.setScreen(null);
+            expectingDashboardClose = false;
+            return;
         }
         if (System.currentTimeMillis() - lastRequestTime > 5000) {
             expectingDashboardClose = false;

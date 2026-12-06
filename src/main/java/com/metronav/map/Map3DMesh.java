@@ -121,7 +121,7 @@ public final class Map3DMesh {
             return;
         }
         RegionEntry old = REGIONS.put(key(rx, rz), new RegionEntry(fine, downsample(fine)));
-        if (old != null && (old.fineVbo != null || old.coarseVbo != null)) {
+        if (old != null) {
             RenderSystem.recordRenderCall(() -> closeVbos(old));
         }
     }

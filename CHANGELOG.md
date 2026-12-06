@@ -1,6 +1,28 @@
 # Changelog
 
-> 注意：历史版本（`v1.7.9-v36` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v38](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v38)**（Fabric & Forge｜MC 1.20.1 / 1.20.4）。
+> 注意：历史版本（`v1.7.9-v36` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v39](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v39)**（Fabric & Forge｜MC 1.20.1 / 1.20.4）。
+
+## [1.7.9-v39] — 稳定性、并发安全、交互细节与服务端防刷全面加固（Fabric & Forge｜MC 1.20.1 / 1.20.4）
+
+- **导航会话与崩溃修复**：
+  - 修复 `NavigationSession.tick()` 在判空 `client.player` 之前写调试日志导致的退服/切世界必现 NPE 崩溃（W1）；
+  - 将 `logs/metronav-debug.log` 改为后台异步写盘并按 2 MB 自动轮转（O12）；
+  - 接入 `appendTailToDestination()` 兜底并清理已废弃的 `updateTravelled / advanceMetroByChainage / syncToNearestStation` 死代码（W2 / W3）；
+  - `RailwayIndex` 缺表车站占位节点改为复用 `stationPoints` 真实站台坐标，不再退回 `(0, 64, 0)`（WS3）；
+  - `MetroNavConfig` 加载后统一钳制全部数值字段并在异常时备份原文件，保存改为临时文件原子替换（W4 / O6）；`MapPlaceStore` 本地地名同步改为原子写与先解析后替换（S3）。
+- **地图底图、同步、3D 网格与渲染加固**：
+  - 修复非 Xaero 兜底模式下切世界未重置 `registered / baseTex` 导致的底图冻结（O1）；
+  - 为 `MapCache.regionTiles` 与 `XaeroRegionReader.REGION_HEIGHTS` 增加 640 区域宽松 LRU 上限（远超全城 178 区域，既保持全城概览常驻又防极端跑图 OOM）（O2 / O3）；
+  - `XaeroRegionReader` 高度单槽缓存改为不可变 `volatile` 对象消除跨线程竞态，并对 `.xwmc` 解压流增加 16 MB 安全上限（WS1 / O4）；
+  - `ServerMapSync` 补全组装长度越界重试与 `entry.size` 校验（S1）；`Map3DMesh.ingest` 无条件向渲染线程投递旧 VBO 释放（S2）；`NavWorldRenderer` 全程用 `try/finally` 保护 GL 状态、`BufferBuilder` 与 `PoseStack`（S4）。
+- **界面交互与 HUD 细节修复**：
+  - `MtrBridge` 关掉自动弹出的仪表盘后立即清标志，避免 5 秒内误关玩家手动打开的仪表盘，并对反射失败输出限频日志（O5）；
+  - `MapScreen` 左键拦截罗盘与底部状态条防穿透，右键在 UI 浮层上不再误清空导航，窗口 resize 保留正在输入的地名文本，纯横向滚轮不再误缩地图（O7 / O8 / O9 / O10）；
+  - `NavHud` 导航结束重置速度采样并在瞬移/传送后抑制天文数字速度（O11）。
+- **配套服务端插件升级至 `opPNciTY-MapLabels 1.2.1`**：
+  - 为 `0x01` 清单、`0x02` 区域、`0x03` 实时增量补齐每玩家限流队列、并发上限（每玩家最多 3 路异步读盘）与冷却/水位去重，并将 `0x01/0x03` 编码与排序移至异步线程（P1 / P2 / P3）；
+  - `saveDirtyLiveWorlds` 加写盘锁且失败时恢复脏标记，防止定时任务与 `onDisable()` 竞态丢数据（P4）；
+  - 清理已卸载世界的脏区块表（P5）、修复 NMS `MapColor` 反射初始化并发竞态、移除异步线程对 `Player.isOnline()` 的直接调用，并加固 `loadLiveFile` 大小上限与 `labels.yml` 非法 ID 校验。
 
 ## [1.7.9-v38] — 全服建筑与道路变更实时同步（2D 底图 / 3D 建筑 / 避障高度联动）（Fabric & Forge｜MC 1.20.1 / 1.20.4）
 

@@ -271,6 +271,10 @@ public final class XaeroMapSource {
         this.cache.put(key(rx, rz), UPLOADED_MARKER);
     }
 
+    public void evictUploaded(int rx, int rz) {
+        this.cache.remove(key(rx, rz));
+    }
+
     public boolean isConfirmedEmpty(int rx, int rz) {
         int[] px = this.cache.get(key(rx, rz));
         return px != null && px.length == 0;

@@ -85,6 +85,10 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     private static final int CHUNK_SIZE = 20000;
     private static final int MAX_REGION_BYTES = 4 * 1024 * 1024;
     private static final int MAX_QUEUE_PER_PLAYER = 96;
+    private static final int MAX_IN_FLIGHT_PER_PLAYER = 3;
+    private static final long MANIFEST_COOLDOWN_MS = 2000L;
+    private static final long LIVE_SYNC_COOLDOWN_MS = 3000L;
+    private static final long MAX_LIVE_FILE_BYTES = 32L * 1024L * 1024L;
     private static final int BYTES_PER_TICK_PLAYER = 42000;  // ~840 KB/s per player
     private static final int BYTES_PER_TICK_GLOBAL = 240000; // ~4.8 MB/s server cap
 
@@ -96,6 +100,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
 
     private final Map<String, Map<String, Place>> byWorld = new ConcurrentHashMap<>();
     private final Object ioLock = new Object();
+    private final Object liveIoLock = new Object();
     private File dataFile;
 
     // 静态 .xwmc 底图索引
@@ -103,6 +108,10 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     private volatile Map<String, Map<Long, RegionEntry>> mapCatalog = Collections.emptyMap();
     private final Map<UUID, Queue<byte[]>> sendQueues = new ConcurrentHashMap<>();
     private final Map<UUID, Set<Long>> readingInFlight = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> lastManifestReqMs = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> lastLiveReqMs = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> liveSyncWatermarkMs = new ConcurrentHashMap<>();
+    private final Set<UUID> liveSyncInFlight = ConcurrentHashMap.newKeySet();
 
     // 实时增量区块状态
     private File liveRoot;
@@ -111,11 +120,12 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     private final Set<String> liveDirtyDiskWorlds = ConcurrentHashMap.newKeySet();
 
     // Mohist/NMS MapColor 一次性缓存反射
+    private static final Object NMS_INIT_LOCK = new Object();
     private static final Map<String, Integer> BLOCK_COLOR_CACHE = new ConcurrentHashMap<>();
     private static volatile boolean nmsReflectChecked = false;
-    private static Method craftGetStateMethod = null;
-    private static Field nmsMapColorField = null;
-    private static Field nmsMapColorColField = null;
+    private static volatile Method craftGetStateMethod = null;
+    private static volatile Field nmsMapColorField = null;
+    private static volatile Field nmsMapColorColField = null;
 
     public static final class Place {
         public final String id;
@@ -224,6 +234,10 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         } catch (Throwable ignored) {}
         this.sendQueues.clear();
         this.readingInFlight.clear();
+        this.lastManifestReqMs.clear();
+        this.lastLiveReqMs.clear();
+        this.liveSyncWatermarkMs.clear();
+        this.liveSyncInFlight.clear();
         this.dirtyChunksByWorld.clear();
     }
 
@@ -302,12 +316,17 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         long now = System.currentTimeMillis();
         int budget = LIVE_SNAPSHOTS_PER_HALF_SEC;
 
-        for (Map.Entry<String, Map<Long, Long>> we : this.dirtyChunksByWorld.entrySet()) {
-            if (budget <= 0) break;
+        Iterator<Map.Entry<String, Map<Long, Long>>> weIt = this.dirtyChunksByWorld.entrySet().iterator();
+        while (weIt.hasNext() && budget > 0) {
+            Map.Entry<String, Map<Long, Long>> we = weIt.next();
             String wName = we.getKey();
             World w = Bukkit.getWorld(wName);
             Map<Long, Long> dirty = we.getValue();
-            if (w == null || dirty.isEmpty()) continue;
+            if (w == null) {
+                weIt.remove();
+                continue;
+            }
+            if (dirty.isEmpty()) continue;
 
             int minY = w.getMinHeight();
             int maxY = w.getMaxHeight();
@@ -483,42 +502,49 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         if (bd == null) return 0;
         try {
             if (!nmsReflectChecked) {
-                nmsReflectChecked = true;
-                Class<?> c = bd.getClass();
-                for (Method m : c.getMethods()) {
-                    if ("getState".equals(m.getName()) && m.getParameterCount() == 0) {
-                        craftGetStateMethod = m;
-                        break;
-                    }
-                }
-                if (craftGetStateMethod != null) {
-                    Object state = craftGetStateMethod.invoke(bd);
-                    if (state != null) {
-                        for (Class<?> sc = state.getClass(); sc != null && nmsMapColorField == null; sc = sc.getSuperclass()) {
-                            for (Field f : sc.getDeclaredFields()) {
-                                if (f.getType().getSimpleName().endsWith("MapColor")
-                                        || f.getType().getName().contains("MapColor")) {
-                                    f.setAccessible(true);
-                                    nmsMapColorField = f;
+                synchronized (NMS_INIT_LOCK) {
+                    if (!nmsReflectChecked) {
+                        try {
+                            Class<?> c = bd.getClass();
+                            for (Method m : c.getMethods()) {
+                                if ("getState".equals(m.getName()) && m.getParameterCount() == 0) {
+                                    craftGetStateMethod = m;
                                     break;
                                 }
                             }
-                        }
-                        if (nmsMapColorField != null) {
-                            Object mc = nmsMapColorField.get(state);
-                            if (mc != null) {
-                                for (Field f : mc.getClass().getDeclaredFields()) {
-                                    if (f.getType() == int.class && ("col".equals(f.getName())
-                                            || f.getName().startsWith("f_") || nmsMapColorColField == null)) {
-                                        f.setAccessible(true);
-                                        int v = f.getInt(mc);
-                                        if ("col".equals(f.getName()) || (v > 0x010101 && v <= 0xFFFFFF)) {
-                                            nmsMapColorColField = f;
-                                            if ("col".equals(f.getName())) break;
+                            if (craftGetStateMethod != null) {
+                                Object state = craftGetStateMethod.invoke(bd);
+                                if (state != null) {
+                                    for (Class<?> sc = state.getClass(); sc != null && nmsMapColorField == null; sc = sc.getSuperclass()) {
+                                        for (Field f : sc.getDeclaredFields()) {
+                                            if (f.getType().getSimpleName().endsWith("MapColor")
+                                                    || f.getType().getName().contains("MapColor")) {
+                                                f.setAccessible(true);
+                                                nmsMapColorField = f;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if (nmsMapColorField != null) {
+                                        Object mc = nmsMapColorField.get(state);
+                                        if (mc != null) {
+                                            for (Field f : mc.getClass().getDeclaredFields()) {
+                                                if (f.getType() == int.class && ("col".equals(f.getName())
+                                                        || f.getName().startsWith("f_") || nmsMapColorColField == null)) {
+                                                    f.setAccessible(true);
+                                                    int v = f.getInt(mc);
+                                                    if ("col".equals(f.getName()) || (v > 0x010101 && v <= 0xFFFFFF)) {
+                                                        nmsMapColorColField = f;
+                                                        if ("col".equals(f.getName())) break;
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
+                        } finally {
+                            nmsReflectChecked = true;
                         }
                     }
                 }
@@ -645,6 +671,8 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     static Map<Long, LiveChunkEntry> loadLiveFile(File f) {
         Map<Long, LiveChunkEntry> out = new ConcurrentHashMap<>();
         if (f == null || !f.isFile()) return out;
+        long lenBytes = f.length();
+        if (lenBytes <= 0L || lenBytes > MAX_LIVE_FILE_BYTES) return out;
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(Files.readAllBytes(f.toPath())))) {
             int magic = in.readInt();
             int ver = in.readUnsignedShort();
@@ -668,38 +696,42 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     }
 
     private void saveDirtyLiveWorlds() {
-        if (this.liveDirtyDiskWorlds.isEmpty() || this.liveRoot == null) return;
-        List<String> worlds = new ArrayList<>(this.liveDirtyDiskWorlds);
-        this.liveDirtyDiskWorlds.removeAll(worlds);
-        for (String wName : worlds) {
-            Map<Long, LiveChunkEntry> map = this.liveByWorld.get(wName);
-            if (map == null) continue;
-            try {
-                if (!this.liveRoot.exists()) this.liveRoot.mkdirs();
-                File target = new File(this.liveRoot, wName + ".mnd");
-                File tmp = new File(this.liveRoot, wName + ".mnd.tmp");
-                List<LiveChunkEntry> snap = new ArrayList<>(map.values());
-                ByteArrayOutputStream baos = new ByteArrayOutputStream(16 + snap.size() * 640);
-                DataOutputStream out = new DataOutputStream(baos);
-                out.writeInt(LIVE_MAGIC);
-                out.writeShort(1);
-                out.writeInt(snap.size());
-                for (LiveChunkEntry e : snap) {
-                    out.writeInt(e.cx);
-                    out.writeInt(e.cz);
-                    out.writeLong(e.updatedAtMs);
-                    out.writeShort(e.compressed.length);
-                    out.write(e.compressed);
-                }
-                out.flush();
-                Files.write(tmp.toPath(), baos.toByteArray());
+        synchronized (this.liveIoLock) {
+            if (this.liveDirtyDiskWorlds.isEmpty() || this.liveRoot == null) return;
+            List<String> worlds = new ArrayList<>(this.liveDirtyDiskWorlds);
+            for (String wName : worlds) {
+                if (!this.liveDirtyDiskWorlds.remove(wName)) continue;
+                Map<Long, LiveChunkEntry> map = this.liveByWorld.get(wName);
+                if (map == null) continue;
                 try {
-                    Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                } catch (Throwable ignored) {
-                    Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    if (!this.liveRoot.exists()) this.liveRoot.mkdirs();
+                    File target = new File(this.liveRoot, wName + ".mnd");
+                    File tmp = new File(this.liveRoot, wName + ".mnd.tmp");
+                    List<LiveChunkEntry> snap = new ArrayList<>(map.values());
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream(16 + snap.size() * 640);
+                    DataOutputStream out = new DataOutputStream(baos);
+                    out.writeInt(LIVE_MAGIC);
+                    out.writeShort(1);
+                    out.writeInt(snap.size());
+                    for (LiveChunkEntry e : snap) {
+                        out.writeInt(e.cx);
+                        out.writeInt(e.cz);
+                        out.writeLong(e.updatedAtMs);
+                        out.writeShort(e.compressed.length);
+                        out.write(e.compressed);
+                    }
+                    out.flush();
+                    Files.write(tmp.toPath(), baos.toByteArray());
+                    try {
+                        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                    } catch (Throwable ignored) {
+                        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    }
+                } catch (Throwable t) {
+                    // 写盘失败恢复脏标记，待下个周期或关服重试，避免静默丢数据
+                    this.liveDirtyDiskWorlds.add(wName);
+                    this.getLogger().warning("保存实时地图增量失败 (" + wName + "): " + t.getMessage());
                 }
-            } catch (Throwable t) {
-                this.getLogger().warning("保存实时地图增量失败 (" + wName + "): " + t.getMessage());
             }
         }
     }
@@ -875,17 +907,35 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     }
 
     private void sendManifestTo(Player p) {
+        sendManifestTo(p, true);
+    }
+
+    private void sendManifestTo(Player p, boolean bypassCooldown) {
         if (p == null || !p.isOnline() || p.getWorld() == null) return;
+        UUID uid = p.getUniqueId();
+        long now = System.currentTimeMillis();
+        if (!bypassCooldown) {
+            Long prev = this.lastManifestReqMs.get(uid);
+            if (prev != null && now - prev < MANIFEST_COOLDOWN_MS) {
+                return;
+            }
+        }
+        this.lastManifestReqMs.put(uid, now);
         String wName = p.getWorld().getName();
         Map<Long, RegionEntry> cat = this.resolveCatalogForWorld(p.getWorld());
-        try {
-            List<byte[]> pkts = encodeManifestPackets(wName, cat);
-            for (byte[] pkt : pkts) {
-                p.sendPluginMessage(this, MAP_CHANNEL, pkt);
+        this.sendQueues.computeIfAbsent(uid, k -> new ConcurrentLinkedQueue<>());
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            if (!this.sendQueues.containsKey(uid)) return;
+            try {
+                List<byte[]> pkts = encodeManifestPackets(wName, cat);
+                for (byte[] pkt : pkts) {
+                    if (!this.sendQueues.containsKey(uid)) break;
+                    enqueuePacket(uid, pkt);
+                }
+            } catch (Throwable t) {
+                this.getLogger().warning("发送地图清单失败 (" + uid + "): " + t.getMessage());
             }
-        } catch (Throwable t) {
-            this.getLogger().warning("发送地图清单失败 (" + p.getName() + "): " + t.getMessage());
-        }
+        });
     }
 
     @Override
@@ -897,7 +947,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(message))) {
             byte type = in.readByte();
             if (type == PKT_MANIFEST) {
-                this.sendManifestTo(player);
+                this.sendManifestTo(player, false);
             } else if (type == PKT_REGION && message.length >= 5) {
                 int rx = in.readShort();
                 int rz = in.readShort();
@@ -912,31 +962,51 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     private void handleLiveSyncRequest(Player player, long sinceTs) {
         World w = player.getWorld();
         if (w == null) return;
-        Map<Long, LiveChunkEntry> map = this.liveByWorld.get(w.getName());
-        if (map == null || map.isEmpty()) return;
-
+        UUID uid = player.getUniqueId();
+        long now = System.currentTimeMillis();
+        Long prev = this.lastLiveReqMs.get(uid);
+        if (prev != null && now - prev < LIVE_SYNC_COOLDOWN_MS) {
+            return;
+        }
+        if (!this.liveSyncInFlight.add(uid)) {
+            return;
+        }
+        this.lastLiveReqMs.put(uid, now);
+        long effectiveSince = Math.max(sinceTs, this.liveSyncWatermarkMs.getOrDefault(uid, 0L));
+        String wName = w.getName();
         int pcx = player.getLocation().getBlockX() >> 4;
         int pcz = player.getLocation().getBlockZ() >> 4;
-        List<LiveChunkEntry> list = new ArrayList<>();
-        for (LiveChunkEntry e : map.values()) {
-            if (e.updatedAtMs > sinceTs) {
-                list.add(e);
-            }
-        }
-        if (list.isEmpty()) return;
-        list.sort((a, b) -> {
-            long da = (long) (a.cx - pcx) * (a.cx - pcx) + (long) (a.cz - pcz) * (a.cz - pcz);
-            long db = (long) (b.cx - pcx) * (b.cx - pcx) + (long) (b.cz - pcz) * (b.cz - pcz);
-            return Long.compare(da, db);
-        });
+        this.sendQueues.computeIfAbsent(uid, k -> new ConcurrentLinkedQueue<>());
 
-        UUID uid = player.getUniqueId();
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-            for (LiveChunkEntry e : list) {
-                if (!player.isOnline()) break;
-                try {
-                    enqueuePacket(uid, encodeLiveChunkPacket(e));
-                } catch (IOException ignored) {}
+            try {
+                Map<Long, LiveChunkEntry> map = this.liveByWorld.get(wName);
+                if (map == null || map.isEmpty()) return;
+                List<LiveChunkEntry> list = new ArrayList<>();
+                long maxSentTs = effectiveSince;
+                for (LiveChunkEntry e : map.values()) {
+                    if (e.updatedAtMs > effectiveSince) {
+                        list.add(e);
+                        if (e.updatedAtMs > maxSentTs) maxSentTs = e.updatedAtMs;
+                    }
+                }
+                if (list.isEmpty()) return;
+                list.sort((a, b) -> {
+                    long da = (long) (a.cx - pcx) * (a.cx - pcx) + (long) (a.cz - pcz) * (a.cz - pcz);
+                    long db = (long) (b.cx - pcx) * (b.cx - pcx) + (long) (b.cz - pcz) * (b.cz - pcz);
+                    return Long.compare(da, db);
+                });
+                for (LiveChunkEntry e : list) {
+                    if (!this.sendQueues.containsKey(uid)) break;
+                    try {
+                        enqueuePacket(uid, encodeLiveChunkPacket(e));
+                    } catch (IOException ignored) {}
+                }
+                if (this.sendQueues.containsKey(uid)) {
+                    this.liveSyncWatermarkMs.put(uid, maxSentTs);
+                }
+            } finally {
+                this.liveSyncInFlight.remove(uid);
             }
         });
     }
@@ -954,18 +1024,21 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
             return;
         }
         Set<Long> inFlight = this.readingInFlight.computeIfAbsent(uid, k -> ConcurrentHashMap.newKeySet());
-        if (!inFlight.add(rKey)) {
-            return;
+        synchronized (inFlight) {
+            if (inFlight.size() >= MAX_IN_FLIGHT_PER_PLAYER || !inFlight.add(rKey)) {
+                return;
+            }
         }
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             try {
+                if (!this.sendQueues.containsKey(uid)) return;
                 byte[] data = Files.readAllBytes(entry.file.toPath());
                 if (data.length < 16 || data.length > MAX_REGION_BYTES) return;
                 CRC32 crc = new CRC32();
                 crc.update(data);
                 int actualCrc = (int) crc.getValue();
                 List<byte[]> chunks = encodeRegionChunks(rx, rz, actualCrc, data);
-                if (player.isOnline() && q.size() < MAX_QUEUE_PER_PLAYER + chunks.size()) {
+                if (this.sendQueues.containsKey(uid) && q.size() < MAX_QUEUE_PER_PLAYER) {
                     q.addAll(chunks);
                 }
             } catch (Throwable ignored) {
@@ -1015,6 +1088,10 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         UUID uid = e.getPlayer().getUniqueId();
         this.sendQueues.remove(uid);
         this.readingInFlight.remove(uid);
+        this.lastManifestReqMs.remove(uid);
+        this.lastLiveReqMs.remove(uid);
+        this.liveSyncWatermarkMs.remove(uid);
+        this.liveSyncInFlight.remove(uid);
     }
 
     // ==================== 现有地名标注逻辑（完全保持兼容） ====================
@@ -1062,8 +1139,12 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     @EventHandler
     public void onWorldChange(PlayerChangedWorldEvent e) {
         Player p = e.getPlayer();
-        Queue<byte[]> q = this.sendQueues.get(p.getUniqueId());
+        UUID uid = p.getUniqueId();
+        Queue<byte[]> q = this.sendQueues.get(uid);
         if (q != null) q.clear();
+        this.lastManifestReqMs.remove(uid);
+        this.lastLiveReqMs.remove(uid);
+        this.liveSyncWatermarkMs.remove(uid);
         Bukkit.getScheduler().runTaskLater(this, () -> {
             if (p.isOnline()) {
                 this.syncPlayer(p);
@@ -1112,12 +1193,14 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         for (Place pl : labels.values()) {
             String tn = TEAM_PREFIX + pl.id;
             if (tn.length() > 16) continue;
-            Team t = sb.getTeam(tn);
-            if (t == null) t = sb.registerNewTeam(tn);
-            String val = pl.payload();
-            if (!val.equals(t.getDisplayName())) {
-                t.setDisplayName(val);
-            }
+            try {
+                Team t = sb.getTeam(tn);
+                if (t == null) t = sb.registerNewTeam(tn);
+                String val = pl.payload();
+                if (!val.equals(t.getDisplayName())) {
+                    t.setDisplayName(val);
+                }
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -1132,6 +1215,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
             if (ws == null) continue;
             Map<String, Place> m = this.worldMap(wName);
             for (String id : ws.getKeys(false)) {
+                if (id == null || !id.matches("[A-Za-z0-9_.-]{1,11}")) continue;
                 ConfigurationSection ps = ws.getConfigurationSection(id);
                 if (ps == null) continue;
                 String name = sanitizeName(ps.getString("name", ""));

@@ -11,6 +11,7 @@ import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -305,23 +306,28 @@ public final class MapPlaceStore {
     }
 
     private void loadLocal(Minecraft client, String key) {
-        this.places.clear();
         try {
             Path file = localFile(client, key);
             if (!Files.exists(file)) {
+                this.places.clear();
                 return;
             }
             List<Place> list = GSON.fromJson(Files.readString(file, StandardCharsets.UTF_8), LIST_TYPE);
+            List<Place> parsed = new ArrayList<>();
             if (list != null) {
                 for (Place p : list) {
                     if (p != null && p.name != null && !p.name.trim().isEmpty()) {
-                        if (p.id == null || p.id.isEmpty()) {
-                            p.id = nextLocalId();
-                        }
                         p.colorIndex = clampColor(p.colorIndex);
-                        this.places.add(p);
+                        parsed.add(p);
                     }
                 }
+            }
+            this.places.clear();
+            for (Place p : parsed) {
+                if (p.id == null || p.id.isEmpty()) {
+                    p.id = nextLocalId();
+                }
+                this.places.add(p);
             }
         } catch (Throwable ignored) {
         }
@@ -334,7 +340,13 @@ public final class MapPlaceStore {
         try {
             Path file = localFile(client, this.loadedLocalKey);
             Files.createDirectories(file.getParent());
-            Files.writeString(file, GSON.toJson(this.places), StandardCharsets.UTF_8);
+            Path tmp = file.resolveSibling(file.getFileName().toString() + ".tmp");
+            Files.writeString(tmp, GSON.toJson(this.places), StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (Throwable ignored) {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (Throwable ignored) {
         }
     }

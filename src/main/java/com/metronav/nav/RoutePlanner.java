@@ -515,9 +515,10 @@ public final class RoutePlanner {
         plan.viaRoads = walkRoad != null;
         double walkDist = WalkPlanner.pathLength(walkPts);
         plan.roadExtraMeters = walkDist0(walkDist, px, pz, dx, dz, walkRoad);
-        double walkSec = walkDist / cfg.walkSpeedMps;
+        double walkSpeed = Math.max(0.5, cfg.walkSpeedMps);
+        double walkSec = walkDist / walkSpeed;
 
-        MetroCandidate mc = bestMetroCandidate(index, px, pz, dx, dz, cfg.walkSpeedMps, cfg);
+        MetroCandidate mc = bestMetroCandidate(index, px, pz, dx, dz, walkSpeed, cfg);
         RailwayIndex.StationNode originStation = mc != null ? mc.origin : (index != null ? index.nearest(px, py, pz, 600) : null);
         RailwayIndex.StationNode destStation = mc != null ? mc.dest : (index != null ? index.nearest(dx, dy, dz, 600) : null);
 
@@ -530,7 +531,7 @@ public final class RoutePlanner {
             w2 = WalkPlanner.path(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz);
             double w1d = WalkPlanner.pathLength(w1);
             double w2d = WalkPlanner.pathLength(w2);
-            metroTotalSec = mc.metro.estSeconds + (w1d + w2d) / cfg.walkSpeedMps;
+            metroTotalSec = mc.metro.estSeconds + (w1d + w2d) / walkSpeed;
             metro = mc.metro;
         }
 

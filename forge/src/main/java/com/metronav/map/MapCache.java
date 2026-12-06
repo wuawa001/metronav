@@ -51,7 +51,9 @@ public class MapCache {
         }
     }
 
-    private final Map<Long, RegionTile> regionTiles = new LinkedHashMap<>();
+    private static final int MAX_REGION_TILES = 640;
+
+    private final Map<Long, RegionTile> regionTiles = new LinkedHashMap<>(256, 0.75f, true);
     private final Set<Long> xaeroApplied = new HashSet<>();
     private final Map<Long, Long> dirty3dRegions = new HashMap<>();
     private long lastSampleTileKey = Long.MIN_VALUE;
@@ -156,6 +158,30 @@ public class MapCache {
             this.lastSampleTileKey = Long.MIN_VALUE;
             this.lastSampleTile = null;
             this.dirty3dRegions.clear();
+            if (this.registered) {
+                try {
+                    if (client.getTextureManager() != null) {
+                        client.getTextureManager().release(BASE_LOC);
+                        client.getTextureManager().release(OVERLAY_LOC);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                if (this.baseTex != null) this.baseTex.close();
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (this.overlayTex != null) this.overlayTex.close();
+            } catch (Throwable ignored) {
+            }
+            this.baseTex = null;
+            this.overlayTex = null;
+            this.base = null;
+            this.overlay = null;
+            this.registered = false;
+            this.baseDirty = false;
+            this.overlayDirty = false;
             this.cache.clear();
             this.pending.clear();
             Map3DBuildings.resetForLevel(System.identityHashCode(client.level));
@@ -212,6 +238,7 @@ public class MapCache {
             client.getTextureManager().register(loc, tex);
             tile = new RegionTile(rx, rz, loc, img, tex);
             this.regionTiles.put(k, tile);
+            evictExcessRegionTiles(client);
             this.regionSet = true;
         }
         int gx0 = (cx & 31) << 4;
@@ -466,6 +493,7 @@ public class MapCache {
             }
             client.getTextureManager().register(loc, tex);
             this.regionTiles.put(k, new RegionTile(rx, rz, loc, img, tex));
+            evictExcessRegionTiles(client);
             if (k == this.lastSampleTileKey) {
                 this.lastSampleTileKey = Long.MIN_VALUE;
                 this.lastSampleTile = null;
@@ -473,6 +501,40 @@ public class MapCache {
             this.xaeroApplied.add(k);
             this.xaero.markUploaded(rx, rz);
             remaining--;
+        }
+    }
+
+    /** 超出宽松上限（640 区域，远高于全城 178 区域）时按 LRU 淘汰最久未访问的瓦片并释放显存。 */
+    private void evictExcessRegionTiles(Minecraft client) {
+        if (this.regionTiles.size() <= MAX_REGION_TILES) {
+            return;
+        }
+        java.util.Iterator<Map.Entry<Long, RegionTile>> it = this.regionTiles.entrySet().iterator();
+        while (this.regionTiles.size() > MAX_REGION_TILES && it.hasNext()) {
+            Map.Entry<Long, RegionTile> e = it.next();
+            long ek = e.getKey();
+            RegionTile old = e.getValue();
+            it.remove();
+            this.xaeroApplied.remove(ek);
+            if (this.xaero != null && old != null) {
+                this.xaero.evictUploaded(old.rx, old.rz);
+            }
+            if (ek == this.lastSampleTileKey) {
+                this.lastSampleTileKey = Long.MIN_VALUE;
+                this.lastSampleTile = null;
+            }
+            if (old != null) {
+                try {
+                    if (client != null && client.getTextureManager() != null && old.loc != null) {
+                        client.getTextureManager().release(old.loc);
+                    }
+                } catch (Throwable ignored) {
+                }
+                try {
+                    if (old.tex != null) old.tex.close();
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 

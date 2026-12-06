@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 
 public class MetroNavConfig {
     public boolean hudEnabled = true;
@@ -52,9 +53,36 @@ public class MetroNavConfig {
         return INSTANCE;
     }
 
+    private static double clamp(double v, double min, double max, double def) {
+        if (!Double.isFinite(v)) return def;
+        return Math.max(min, Math.min(max, v));
+    }
+
+    private static int clampInt(int v, int min, int max) {
+        return Math.max(min, Math.min(max, v));
+    }
+
+    private void sanitize() {
+        arrivalRadius = clamp(arrivalRadius, 2.0, 200.0, 40.0);
+        walkArrivalRadius = clamp(walkArrivalRadius, 1.0, 50.0, 4.0);
+        driveArrivalRadius = clamp(driveArrivalRadius, 1.5, 60.0, 6.0);
+        walkSpeedMps = clamp(walkSpeedMps, 0.5, 50.0, 4.3);
+        metroSpeedMps = clamp(metroSpeedMps, 1.0, 120.0, 15.0);
+        driveSpeedMps = clamp(driveSpeedMps, 1.0, 80.0, 12.0);
+        transferPenaltySeconds = clamp(transferPenaltySeconds, 0.0, 3600.0, 150.0);
+        boardingPenaltySeconds = clamp(boardingPenaltySeconds, 0.0, 3600.0, 45.0);
+        dwellSeconds = clamp(dwellSeconds, 0.0, 600.0, 20.0);
+        offRouteWarnBlocks = clamp(offRouteWarnBlocks, 4.0, 500.0, 24.0);
+        offRouteWarnTicks = clampInt(offRouteWarnTicks, 1, 600);
+        roadSpacing = clampInt(roadSpacing, 1, 4);
+        transferMaxBlocks = clamp(transferMaxBlocks, 0.0, 1000.0, 0.0);
+        roadMaxNodes = clampInt(roadMaxNodes, 1000, 200000);
+    }
+
     public static void load() {
+        Path path = null;
         try {
-            Path path = FabricLoader.getInstance().getConfigDir().resolve("metronav.json");
+            path = FabricLoader.getInstance().getConfigDir().resolve("metronav.json");
             if (Files.exists(path)) {
                 MetroNavConfig loaded = GSON.fromJson(Files.readString(path, StandardCharsets.UTF_8), MetroNavConfig.class);
                 if (loaded != null) {
@@ -67,13 +95,21 @@ public class MetroNavConfig {
                         loaded.configVersion = 2;
                         migrated = true;
                     }
+                    loaded.sanitize();
                     INSTANCE = loaded;
                     if (migrated) {
                         save();
                     }
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            System.out.println("[MetroNav] Failed to load metronav.json (" + e.getMessage() + "), backing up and using defaults.");
+            if (path != null && Files.exists(path)) {
+                try {
+                    Files.copy(path, path.resolveSibling("metronav.json.bak"), StandardCopyOption.REPLACE_EXISTING);
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 
@@ -81,7 +117,13 @@ public class MetroNavConfig {
         try {
             Path path = FabricLoader.getInstance().getConfigDir().resolve("metronav.json");
             Files.createDirectories(path.getParent());
-            Files.writeString(path, GSON.toJson(INSTANCE), StandardCharsets.UTF_8);
+            Path tmp = path.resolveSibling("metronav.json.tmp");
+            Files.writeString(tmp, GSON.toJson(INSTANCE), StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (Throwable ignored) {
+                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException ignored) {
         }
     }

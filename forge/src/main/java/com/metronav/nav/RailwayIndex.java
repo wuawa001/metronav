@@ -204,10 +204,13 @@ public class RailwayIndex {
                 for (int i = 0; i < rn.stationIds.size(); i++) {
                     long sid = rn.stationIds.get(i);
                     if (!index.stations.containsKey(sid)) {
-                        // 线路里出现的车站若不在 stations 表（MTR 数据不同步），补一个占位节点，
-                        // 否则这条边会被丢掉，导致"游戏里能坐地铁、导航说不可达"。
+                        // 线路里出现的车站若不在 stations 表（MTR 数据不同步），复用已算出的站台真实坐标补占位节点
+                        double[] pt = i < rn.stationPoints.size() ? rn.stationPoints.get(i) : null;
+                        double sx = pt != null ? pt[0] : 0;
+                        double sy = pt != null ? pt[1] : 64;
+                        double sz = pt != null ? pt[2] : 0;
                         index.stations.put(sid, new StationNode(sid, "站" + (sid % 1000), 0x9E9E9E,
-                                0, 64, 0, -30, -30, 30, 30));
+                                sx, sy, sz, sx - 30, sz - 30, sx + 30, sz + 30));
                     }
                     index.routesAtStation.computeIfAbsent(sid, k -> new LinkedHashSet<>()).add(rn.id);
                     index.stationRouteIndices

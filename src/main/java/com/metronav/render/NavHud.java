@@ -59,6 +59,10 @@ public final class NavHud {
             MapCache.get().backgroundTick(Minecraft.getInstance());
             NavigationSession session = NavigationSession.get();
             if (session == null || !session.isActive()) {
+                prevPlayerX = Double.NaN;
+                prevPlayerZ = Double.NaN;
+                prevSampleMs = 0L;
+                smoothSpeedMps = 0.0;
                 return;
             }
             if (!MetroNavConfig.get().hudEnabled) {
@@ -475,8 +479,13 @@ public final class NavHud {
             if (dt >= 100L && dt <= 2000L) {
                 double dist = Math.hypot(px - prevPlayerX, pz - prevPlayerZ);
                 double instMps = dist / (dt / 1000.0);
-                smoothSpeedMps = smoothSpeedMps * 0.65 + instMps * 0.35;
-                if (smoothSpeedMps < 0.05) smoothSpeedMps = 0.0;
+                // 瞬移 / 传送门跨图单帧位移过大时直接重置采样基准，避免 HUD 显示天文速度
+                if (instMps > 120.0) {
+                    smoothSpeedMps = 0.0;
+                } else {
+                    smoothSpeedMps = smoothSpeedMps * 0.65 + Math.min(80.0, instMps) * 0.35;
+                    if (smoothSpeedMps < 0.05) smoothSpeedMps = 0.0;
+                }
                 prevPlayerX = px;
                 prevPlayerZ = pz;
                 prevSampleMs = now;

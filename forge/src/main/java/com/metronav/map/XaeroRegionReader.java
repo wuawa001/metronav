@@ -3,9 +3,12 @@ package com.metronav.map;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -23,28 +26,46 @@ public final class XaeroRegionReader {
     private static final int AIR_COLOR = 0;
     private static final int GRASS_COLOR = -16777216 | (54 << 16) | (110 << 8) | 82;
     private static final int WATER_COLOR = -16777216 | (118 << 16) | (111 << 8) | 63;
+    private static final int MAX_HEIGHT_REGIONS = 640;
+    private static final int MAX_CACHE_UNCOMPRESSED_BYTES = 16 * 1024 * 1024;
     private static final Map<String, Integer> NAME_COLOR_CACHE = new ConcurrentHashMap<>();
-    private static final Map<Long, short[]> REGION_HEIGHTS = new ConcurrentHashMap<>();
-    private static long lastHeightKey = Long.MIN_VALUE;
-    private static short[] lastHeightArr = null;
+    private static final Map<Long, short[]> REGION_HEIGHTS = Collections.synchronizedMap(
+            new LinkedHashMap<Long, short[]>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Long, short[]> eldest) {
+                    return size() > MAX_HEIGHT_REGIONS;
+                }
+            }
+    );
+
+    private static final class HeightCache {
+        final long key;
+        final short[] arr;
+
+        HeightCache(long key, short[] arr) {
+            this.key = key;
+            this.arr = arr;
+        }
+    }
+
+    private static volatile HeightCache lastHeightCache = null;
 
     public static void clearHeights() {
         REGION_HEIGHTS.clear();
-        lastHeightKey = Long.MIN_VALUE;
-        lastHeightArr = null;
+        lastHeightCache = null;
     }
 
     /** 查询 Xaero 缓存区域中任意方块坐标的精确地表高度（无数据时返回 Integer.MIN_VALUE）。 */
     public static int sampleHeight(int x, int z) {
         long k = (((long) (x >> 9)) << 32) ^ ((z >> 9) & 0xffffffffL);
-        short[] h = (k == lastHeightKey) ? lastHeightArr : null;
+        HeightCache c = lastHeightCache;
+        short[] h = (c != null && c.key == k) ? c.arr : null;
         if (h == null) {
             h = REGION_HEIGHTS.get(k);
             if (h == null) {
                 return Integer.MIN_VALUE;
             }
-            lastHeightKey = k;
-            lastHeightArr = h;
+            lastHeightCache = new HeightCache(k, h);
         }
         short v = h[((z & 511) << 9) | (x & 511)];
         return v == Short.MIN_VALUE ? Integer.MIN_VALUE : (int) v;
@@ -62,11 +83,15 @@ public final class XaeroRegionReader {
         int rx = cx >> 5;
         int rz = cz >> 5;
         long k = regionKey(rx, rz);
-        short[] h = REGION_HEIGHTS.computeIfAbsent(k, ignored -> {
-            short[] arr = new short[262144];
-            java.util.Arrays.fill(arr, Short.MIN_VALUE);
-            return arr;
-        });
+        short[] h;
+        synchronized (REGION_HEIGHTS) {
+            h = REGION_HEIGHTS.get(k);
+            if (h == null) {
+                h = new short[262144];
+                java.util.Arrays.fill(h, Short.MIN_VALUE);
+                REGION_HEIGHTS.put(k, h);
+            }
+        }
         int gx0 = (cx & 31) << 4;
         int gz0 = (cz & 31) << 4;
         for (int lz = 0; lz < 16; lz++) {
@@ -74,8 +99,9 @@ public final class XaeroRegionReader {
             int srcBase = lz << 4;
             System.arraycopy(h256, srcBase, h, rowBase, 16);
         }
-        if (k == lastHeightKey) {
-            lastHeightArr = h;
+        HeightCache c = lastHeightCache;
+        if (c != null && c.key == k && c.arr != h) {
+            lastHeightCache = new HeightCache(k, h);
         }
         return h;
     }
@@ -146,8 +172,13 @@ public final class XaeroRegionReader {
     private static byte[] readAll(InputStream in) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream(1048576);
         byte[] buf = new byte[16384];
+        int total = 0;
         int n;
         while ((n = in.read(buf)) >= 0) {
+            total += n;
+            if (total > MAX_CACHE_UNCOMPRESSED_BYTES) {
+                throw new IOException("Xaero cache entry exceeds " + MAX_CACHE_UNCOMPRESSED_BYTES + " bytes");
+            }
             out.write(buf, 0, n);
         }
         return out.toByteArray();

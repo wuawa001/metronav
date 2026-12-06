@@ -3,11 +3,31 @@ package com.metronav.nav;
 import com.metronav.MetroNavConfig;
 import net.minecraft.client.Minecraft;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 public class NavigationSession {
     private static final NavigationSession INSTANCE = new NavigationSession();
+    private static final long MAX_LOG_BYTES = 2L * 1024L * 1024L;
+    private static final ExecutorService LOG_EXEC = new ThreadPoolExecutor(
+            1, 1, 60L, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(128),
+            r -> {
+                Thread t = new Thread(r, "metronav-debuglog");
+                t.setDaemon(true);
+                return t;
+            },
+            new ThreadPoolExecutor.DiscardPolicy()
+    );
     private int debugTick = 0;
 
     /** 仅写入日志文件 logs/metronav-debug.log，不再向玩家聊天框刷屏输出诊断数据。 */
@@ -15,14 +35,32 @@ public class NavigationSession {
         debugLog(msg);
     }
 
-    /** 把诊断信息写到游戏目录 logs/metronav-debug.log */
+    /** 异步写入 logs/metronav-debug.log 并按 2MB 上限轮转，避免阻塞渲染主线程与日志无限膨胀。 */
     static void debugLog(String msg) {
+        final String line = System.currentTimeMillis() + " " + msg + System.lineSeparator();
+        final Path logPath;
         try {
-            java.nio.file.Path p = net.minecraft.client.Minecraft.getInstance().gameDirectory.toPath()
-                    .resolve("logs").resolve("metronav-debug.log");
-            java.nio.file.Files.createDirectories(p.getParent());
-            java.nio.file.Files.write(p, (System.currentTimeMillis() + " " + msg + System.lineSeparator()).getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                    java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.gameDirectory == null) {
+                return;
+            }
+            logPath = mc.gameDirectory.toPath().resolve("logs").resolve("metronav-debug.log");
+        } catch (Throwable ignored) {
+            return;
+        }
+        try {
+            LOG_EXEC.execute(() -> {
+                try {
+                    Files.createDirectories(logPath.getParent());
+                    if (Files.exists(logPath) && Files.size(logPath) > MAX_LOG_BYTES) {
+                        Path rotated = logPath.resolveSibling("metronav-debug.log.1");
+                        Files.move(logPath, rotated, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    Files.write(logPath, line.getBytes(StandardCharsets.UTF_8),
+                            StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                } catch (Throwable ignored) {
+                }
+            });
         } catch (Throwable ignored) {
         }
     }
@@ -174,9 +212,6 @@ public class NavigationSession {
     private long destStationId;
     private double destX, destY, destZ;
     private int tickCounter = 0;
-    /** 沿整条路线的链长（米），单调不减。所有「到哪一站了」都由它推出来，
-     *  而不是「离某个坐标点多近」——这是 HowToGo 的做法（Trip.Ride.stopPassed）。 */
-    private double travelled = 0;
     private int replans = 0;
     private int lastReplanTick = -100000;
     private double lastReplanX, lastReplanZ;
@@ -329,6 +364,7 @@ public class NavigationSession {
             legs.add(new LegView(leg.kind, leg.name, leg.color));
             lastLegWasMetro = leg.isMetro();
         }
+        appendTailToDestination();
         StringBuilder dump = new StringBuilder("startMixed dest=(")
                 .append(Math.round(destX)).append(",").append(Math.round(destZ))
                 .append(") name=").append(destinationName).append(" wps=").append(waypoints.size())
@@ -348,9 +384,11 @@ public class NavigationSession {
         for (LegView lv : legs) {
             brief.append(" ").append(lv.name);
         }
-        brief.append(" | 终点 ").append(destinationName).append(" d=")
-             .append(Math.round(Math.hypot(waypoints.get(waypoints.size() - 1).x - destX,
-                     waypoints.get(waypoints.size() - 1).z - destZ)));
+        if (!waypoints.isEmpty()) {
+            brief.append(" | 终点 ").append(destinationName).append(" d=")
+                 .append(Math.round(Math.hypot(waypoints.get(waypoints.size() - 1).x - destX,
+                         waypoints.get(waypoints.size() - 1).z - destZ)));
+        }
         toast(brief.toString());
         active = true;
         arrived = false;
@@ -713,6 +751,10 @@ public class NavigationSession {
         if (!active) {
             return;
         }
+        if (client == null || client.player == null || client.level == null) {
+            stop();
+            return;
+        }
         debugTick++;
         if (debugTick % 40 == 0) {
             debugLog("tick nextIndex=" + nextIndex + "/" + waypoints.size()
@@ -723,10 +765,6 @@ public class NavigationSession {
                           + " player=(" + Math.round(client.player.getX()) + "," + Math.round(client.player.getY())
                           + "," + Math.round(client.player.getZ()) + ")"
                         : ""));
-        }
-        if (client.player == null || client.level == null) {
-            stop();
-            return;
         }
         double px = client.player.getX();
         double py = client.player.getVehicle() != null ? client.player.getVehicle().getY() : client.player.getY();
@@ -774,114 +812,6 @@ public class NavigationSession {
             offRouteTicks = 0;
         }
         offRoute = !riding && offRouteTicks >= Math.max(1, cfg.offRouteWarnTicks);
-    }
-
-    /**
-     * 用「你现在站在哪个站」校正当前航点。
-     *
-     * <p>坐车时唯一可靠的定位信息是「离哪个车站最近」，而不是「离某个坐标点多少米」：
-     * 车站坐标可能偏（站点区中心是平均值、站台两端可能没落盘），一旦偏了，航点就会
-     * 提前被消费掉——表现为「到了大风却以为在石碧」「还没到站就叫你换乘」。
-     *
-     * <p>所以每 tick 先问一句：最近的站在不在剩余航点里？在就把它设成当前航点
-     * （允许回溯两站，纠正已经跑偏的进度）。
-     */
-    /** 把玩家位置投影到「当前段前后几段」的折线上，取单调不减的最大链长。 */
-    private void updateTravelled(double px, double pz) {
-        if (waypoints.size() < 2 || cum.length < 2) {
-            return;
-        }
-        double best = travelled;
-        int from = Math.max(0, nextIndex - 1);
-        int to = Math.min(waypoints.size() - 2, nextIndex + 4);
-        for (int i = from; i <= to; i++) {
-            Waypoint a = waypoints.get(i);
-            Waypoint b = waypoints.get(i + 1);
-            double vx = b.x - a.x;
-            double vz = b.z - a.z;
-            double len2 = vx * vx + vz * vz;
-            if (len2 < 1e-6) {
-                continue;
-            }
-            double t = ((px - a.x) * vx + (pz - a.z) * vz) / len2;
-            if (t < 0) {
-                t = 0;
-            } else if (t > 1) {
-                t = 1;
-            }
-            double cand = cum[i] + t * Math.sqrt(len2);
-            if (cand > best) {
-                best = cand;
-            }
-        }
-        travelled = best;
-    }
-
-    /**
-     * 地铁段按链长推进：「已经走过的站」= 里程标 <= 当前链长的那一批。
-     *
-     * <p>这来自 HowToGo（Trip.Ride.stopPassed：按 at 比较），而不是逐个航点比距离。
-     * 逐点比距离时，车站坐标一歪就会提前消费一站，表现就是「到了大风说石碧」。
-     * 里程标是相对量，站点坐标整体平移不影响谁在前谁在后。
-     */
-    private void advanceMetroByChainage() {
-        if (nextIndex >= waypoints.size()) {
-            return;
-        }
-        Waypoint cur = waypoints.get(nextIndex);
-        if (!cur.isMetro()) {
-            return;
-        }
-        int passed = nextIndex;
-        for (int i = nextIndex; i < waypoints.size() && i < cum.length; i++) {
-            Waypoint w = waypoints.get(i);
-            if (w.legIndex != cur.legIndex) {
-                break;
-            }
-            if (cum[i] <= travelled + 0.5) {
-                passed = i;
-            } else {
-                break;
-            }
-        }
-        if (passed > nextIndex) {
-            debugLog("chainage: travelled=" + Math.round(travelled) + " passed " + nextIndex
-                    + "->" + passed + " (" + waypoints.get(passed).title + ")");
-            nextIndex = passed + 1;
-            resetStuck();
-        }
-    }
-
-    private void syncToNearestStation(double px, double py, double pz) {
-        if (index == null || nextIndex >= waypoints.size()) {
-            return;
-        }
-        Waypoint cur = waypoints.get(nextIndex);
-        if (!cur.isMetro()) {
-            return;
-        }
-        RailwayIndex.StationNode near = index.nearest(px, py, pz, 60);
-        if (near == null) {
-            return;
-        }
-        int from = Math.max(0, nextIndex - 2);
-        int to = Math.min(waypoints.size() - 1, nextIndex + 8);
-        for (int i = from; i <= to; i++) {
-            Waypoint w = waypoints.get(i);
-            if (!w.isMetro() || w.legIndex != cur.legIndex) {
-                continue;
-            }
-            long sid = i < waypointStation.size() ? waypointStation.get(i) : 0L;
-            if (sid == near.id) {
-                if (i != nextIndex) {
-                    toast("校正 " + cur.title + " -> " + w.title + "（最近站 " + near.name
-                            + "，第 " + nextIndex + "→" + i + " 站）");
-                    nextIndex = i;
-                    resetStuck();
-                }
-                return;
-            }
-        }
     }
 
     private void resetStuck() {

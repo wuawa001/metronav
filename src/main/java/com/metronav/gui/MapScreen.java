@@ -95,6 +95,7 @@ public class MapScreen extends Screen {
     private int placeEditColor = 0;
     private int placeEditorScreenX = 0;
     private int placeEditorScreenY = 0;
+    private String placeEditText = "";
     private EditBox placeNameBox;
     private int[] rectPlaceEditor = null;
     private int[] rectPlaceSaveBtn = null;
@@ -430,7 +431,13 @@ public class MapScreen extends Screen {
         this.placeNameBox.setBordered(false);
         this.placeNameBox.setMaxLength(24);
         this.placeNameBox.setTextColor(NavTheme.textPrimary());
+        this.placeNameBox.setValue(this.placeEditText);
+        this.placeNameBox.setResponder(v -> this.placeEditText = v);
         this.addWidget(this.placeNameBox);
+        if (this.placeEditorOpen) {
+            this.placeNameBox.setFocused(true);
+            this.setFocused(this.placeNameBox);
+        }
 
         MapPlaceStore.get().sync(Minecraft.getInstance(), true);
         this.lastPlaceCount = MapPlaceStore.get().all().size();
@@ -1701,11 +1708,12 @@ public class MapScreen extends Screen {
             this.searchBox.setFocused(false);
             this.searchOpen = false;
         }
+        this.placeEditText = existing != null ? existing.name : "";
         if (this.placeNameBox != null) {
             this.placeNameBox.setX(ex + 14);
             this.placeNameBox.setY(ey + 30);
             this.placeNameBox.setWidth(pw - 28);
-            this.placeNameBox.setValue(existing != null ? existing.name : "");
+            this.placeNameBox.setValue(this.placeEditText);
             this.placeNameBox.setFocused(true);
             this.setFocused(this.placeNameBox);
         }
@@ -1714,6 +1722,7 @@ public class MapScreen extends Screen {
     private void closePlaceEditor() {
         this.placeEditorOpen = false;
         this.placeEditId = null;
+        this.placeEditText = "";
         this.rectPlaceEditor = null;
         if (this.placeNameBox != null) {
             this.placeNameBox.setFocused(false);
@@ -2607,7 +2616,12 @@ public class MapScreen extends Screen {
                 return true;
             }
 
-            // 7. Map Pan / Click
+            // 7. 拦截罗盘、右侧控制坞间隙与底部状态条点击，避免穿透误设目的地
+            if (isPointOverFloatingUi((int) mouseX, (int) mouseY)) {
+                return true;
+            }
+
+            // 8. Map Pan / Click
             this.pressed = true;
             this.pressX = mouseX;
             this.pressY = mouseY;
@@ -2620,6 +2634,9 @@ public class MapScreen extends Screen {
         }
 
         if (button == 1) {
+            if (isPointOverFloatingUi((int) mouseX, (int) mouseY)) {
+                return true;
+            }
             if (this.placeEditMode) {
                 MapPlaceStore.Place hitPl = findPlaceAtScreen(mouseX, mouseY);
                 if (hitPl != null) {
@@ -2694,6 +2711,9 @@ public class MapScreen extends Screen {
     }
 
     protected void applyScroll(double verticalAmount) {
+        if (verticalAmount == 0.0) {
+            return;
+        }
         // If hovering over open line filter panel, scroll line list instead of zooming map
         if (this.lineFilterOpen && this.rectFilterPanel != null && hitRect(this.rectFilterPanel, this.lastMouseX, this.lastMouseY)) {
             int delta = verticalAmount > 0.0 ? -1 : 1;

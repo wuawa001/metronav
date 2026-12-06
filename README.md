@@ -3,7 +3,7 @@
 <p align="center"><img src="logo.png" width="180" alt="MetroNav"></p>
 
 <p align="center">
-  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v38"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=Latest&color=00E5FF" alt="Latest release"></a>
+  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v39"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=Latest&color=00E5FF" alt="Latest release"></a>
   <a href="https://github.com/wuawa001/metronav/releases"><img src="https://img.shields.io/github/downloads/wuawa001/metronav/total?label=Downloads&color=00E5FF" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/wuawa001/metronav?color=00E5FF" alt="License"></a>
   <img src="https://img.shields.io/badge/Minecraft-1.20.1%20%7C%201.20.4-62B47A" alt="Minecraft">
@@ -37,19 +37,19 @@ A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Mi
 | Optional | MTR 4.0.5 (metro routing), Xaero's World Map (map backdrop) |
 | Java | 17+ |
 
-### Download the right JAR ([Latest Release v1.7.9-v38](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v38))
+### Download the right JAR ([Latest Release v1.7.9-v39](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v39))
 
 | Target | File |
 | --- | --- |
-| Minecraft 1.20.4 — **Fabric** (Client) | `metronav-mc1.20.4-1.7.9-guide-v38.jar` |
-| Minecraft 1.20.4 — **Forge** (Client) | `metronav-mc1.20.4-1.7.9-forge-v38.jar` |
-| Minecraft 1.20.1 — **Fabric** (Client) | `metronav-mc1.20.1-1.7.9-fabric-v38.jar` |
-| Minecraft 1.20.1 — **Forge** (Client) | `metronav-mc1.20.1-1.7.9-forge-v38.jar` |
-| Spigot / Paper / Mohist 1.20.x — **Optional Server Plugin** | `opPNciTY-MapLabels-1.2.0.jar` ([docs & source](plugin/README.md)) |
+| Minecraft 1.20.4 — **Fabric** (Client) | `metronav-mc1.20.4-1.7.9-guide-v39.jar` |
+| Minecraft 1.20.4 — **Forge** (Client) | `metronav-mc1.20.4-1.7.9-forge-v39.jar` |
+| Minecraft 1.20.1 — **Fabric** (Client) | `metronav-mc1.20.1-1.7.9-fabric-v39.jar` |
+| Minecraft 1.20.1 — **Forge** (Client) | `metronav-mc1.20.1-1.7.9-forge-v39.jar` |
+| Spigot / Paper / Mohist 1.20.x — **Optional Server Plugin** | `opPNciTY-MapLabels-1.2.1.jar` ([docs & source](plugin/README.md)) |
 
 > **Client-side mod** — place the matching MetroNav jar in your client `.minecraft/mods/` folder; servers do **not** need MetroNav installed.
-> **Optional companion plugin** — drop `opPNciTY-MapLabels-1.2.0.jar` into your server's `plugins/` folder to enable server-wide admin place labels, automatic full-city map streaming for new players, and real-time 2D/3D building-change sync. See [plugin/README.md](plugin/README.md).
-> Older releases (`v1.0.0` – `v1.7.9-v36`) are deprecated and not recommended; please use **`v1.7.9-v38`**.
+> **Optional companion plugin** — drop `opPNciTY-MapLabels-1.2.1.jar` into your server's `plugins/` folder to enable server-wide admin place labels, automatic full-city map streaming for new players, and real-time 2D/3D building-change sync. See [plugin/README.md](plugin/README.md).
+> Older releases (`v1.0.0` – `v1.7.9-v36`) are deprecated and not recommended; please use **`v1.7.9-v39`**.
 
 ## Installation
 

@@ -53,106 +53,112 @@ public final class NavWorldRenderer {
                 double ty = target.y + yOffset(target);
                 int targetCol = target.lineColor != 0 ? target.lineColor : 0x00E5FF;
 
+                BufferBuilder buf = Tesselator.getInstance().getBuilder();
                 RenderSystem.enableBlend();
                 RenderSystem.defaultBlendFunc();
                 RenderSystem.disableCull();
                 RenderSystem.setShader(GameRenderer::getPositionColorShader);
                 RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-                BufferBuilder buf = Tesselator.getInstance().getBuilder();
-
-                if (target.isDrive()) {
-                    // 车道级 3D 地面半透明发光光毯
-                    buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
-                    double pyDrive = client.player.getY() + 0.16;
-                    drawLaneRibbonQuad(worldMat, buf, camPos, px, pyDrive, pz,
-                            target.x, target.y + 0.16, target.z, 1.25, targetCol, 78);
-                    drawLaneRibbonQuad(worldMat, buf, camPos, px, pyDrive + 0.02, pz,
-                            target.x, target.y + 0.18, target.z, 0.55, 0x34D399, 65);
-                    int segLimit = Math.min(remaining.size() - 1, 28);
-                    for (int i = 0; i < segLimit; i++) {
-                        NavigationSession.Waypoint a = remaining.get(i);
-                        NavigationSession.Waypoint b = remaining.get(i + 1);
-                        if (a.legIndex != b.legIndex || !a.isDrive()) continue;
-                        int segCol = a.lineColor != 0 ? a.lineColor : 0x10B981;
-                        drawLaneRibbonQuad(worldMat, buf, camPos,
-                                a.x, a.y + 0.16, a.z, b.x, b.y + 0.16, b.z, 1.25, segCol, 68);
-                        drawLaneRibbonQuad(worldMat, buf, camPos,
-                                a.x, a.y + 0.18, a.z, b.x, b.y + 0.18, b.z, 0.55, 0x34D399, 55);
-                    }
-                    BufferUploader.drawWithShader(buf.end());
-
-                    // 车道双边高亮引导轨 + 流动前进箭头 (>>>)
-                    RenderSystem.lineWidth(4.0f);
-                    buf.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
-                    double phase = ((System.currentTimeMillis() % 900L) / 900.0) * 4.5;
-                    drawLaneRailsAndChevrons(worldMat, buf, camPos, px, pyDrive + 0.04, pz,
-                            target.x, target.y + 0.20, target.z, 1.25, targetCol, phase);
-                    for (int i = 0; i < segLimit; i++) {
-                        NavigationSession.Waypoint a = remaining.get(i);
-                        NavigationSession.Waypoint b = remaining.get(i + 1);
-                        if (a.legIndex != b.legIndex || !a.isDrive()) continue;
-                        int segCol = a.lineColor != 0 ? a.lineColor : 0x10B981;
-                        drawLaneRailsAndChevrons(worldMat, buf, camPos,
-                                a.x, a.y + 0.20, a.z, b.x, b.y + 0.20, b.z, 1.25, segCol, phase);
-                    }
-                    BufferUploader.drawWithShader(buf.end());
-                } else {
-                    RenderSystem.lineWidth(4.5f);
-                    buf.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
-                    drawLine(worldMat, buf, camPos, px, py, pz,
-                            target.x, ty, target.z, targetCol, 235);
-                    for (int i = 0; i + 1 < remaining.size(); i++) {
-                        NavigationSession.Waypoint a = remaining.get(i);
-                        NavigationSession.Waypoint b = remaining.get(i + 1);
-                        if (a.legIndex != b.legIndex) {
-                            continue;
+                try {
+                    if (target.isDrive()) {
+                        // 车道级 3D 地面半透明发光光毯
+                        buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+                        double pyDrive = client.player.getY() + 0.16;
+                        drawLaneRibbonQuad(worldMat, buf, camPos, px, pyDrive, pz,
+                                target.x, target.y + 0.16, target.z, 1.25, targetCol, 78);
+                        drawLaneRibbonQuad(worldMat, buf, camPos, px, pyDrive + 0.02, pz,
+                                target.x, target.y + 0.18, target.z, 0.55, 0x34D399, 65);
+                        int segLimit = Math.min(remaining.size() - 1, 28);
+                        for (int i = 0; i < segLimit; i++) {
+                            NavigationSession.Waypoint a = remaining.get(i);
+                            NavigationSession.Waypoint b = remaining.get(i + 1);
+                            if (a.legIndex != b.legIndex || !a.isDrive()) continue;
+                            int segCol = a.lineColor != 0 ? a.lineColor : 0x10B981;
+                            drawLaneRibbonQuad(worldMat, buf, camPos,
+                                    a.x, a.y + 0.16, a.z, b.x, b.y + 0.16, b.z, 1.25, segCol, 68);
+                            drawLaneRibbonQuad(worldMat, buf, camPos,
+                                    a.x, a.y + 0.18, a.z, b.x, b.y + 0.18, b.z, 0.55, 0x34D399, 55);
                         }
-                        int segCol = a.lineColor != 0 ? a.lineColor : 0x00E5FF;
-                        drawLine(worldMat, buf, camPos,
-                                a.x, a.y + yOffset(a), a.z,
-                                b.x, b.y + yOffset(b), b.z,
-                                segCol, 185);
+                        BufferUploader.drawWithShader(buf.end());
+
+                        // 车道双边高亮引导轨 + 流动前进箭头 (>>>)
+                        RenderSystem.lineWidth(4.0f);
+                        buf.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
+                        double phase = ((System.currentTimeMillis() % 900L) / 900.0) * 4.5;
+                        drawLaneRailsAndChevrons(worldMat, buf, camPos, px, pyDrive + 0.04, pz,
+                                target.x, target.y + 0.20, target.z, 1.25, targetCol, phase);
+                        for (int i = 0; i < segLimit; i++) {
+                            NavigationSession.Waypoint a = remaining.get(i);
+                            NavigationSession.Waypoint b = remaining.get(i + 1);
+                            if (a.legIndex != b.legIndex || !a.isDrive()) continue;
+                            int segCol = a.lineColor != 0 ? a.lineColor : 0x10B981;
+                            drawLaneRailsAndChevrons(worldMat, buf, camPos,
+                                    a.x, a.y + 0.20, a.z, b.x, b.y + 0.20, b.z, 1.25, segCol, phase);
+                        }
+                        BufferUploader.drawWithShader(buf.end());
+                    } else {
+                        RenderSystem.lineWidth(4.5f);
+                        buf.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
+                        drawLine(worldMat, buf, camPos, px, py, pz,
+                                target.x, ty, target.z, targetCol, 235);
+                        for (int i = 0; i + 1 < remaining.size(); i++) {
+                            NavigationSession.Waypoint a = remaining.get(i);
+                            NavigationSession.Waypoint b = remaining.get(i + 1);
+                            if (a.legIndex != b.legIndex) {
+                                continue;
+                            }
+                            int segCol = a.lineColor != 0 ? a.lineColor : 0x00E5FF;
+                            drawLine(worldMat, buf, camPos,
+                                    a.x, a.y + yOffset(a), a.z,
+                                    b.x, b.y + yOffset(b), b.z,
+                                    segCol, 185);
+                        }
+                        BufferUploader.drawWithShader(buf.end());
                     }
-                    BufferUploader.drawWithShader(buf.end());
+                } finally {
+                    if (buf.building()) buf.discard();
+                    RenderSystem.lineWidth(1.0f);
+                    RenderSystem.enableCull();
+                    RenderSystem.disableBlend();
                 }
-                RenderSystem.lineWidth(1.0f);
-                RenderSystem.enableCull();
-                RenderSystem.disableBlend();
             }
 
             if (cfg.beaconEnabled) {
-                RenderSystem.enableBlend();
-                RenderSystem.defaultBlendFunc();
-                RenderSystem.disableCull();
-                RenderSystem.setShader(GameRenderer::getPositionColorShader);
-                RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
-                BufferBuilder buf = Tesselator.getInstance().getBuilder();
-                buf.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
-
                 double wx = target.x;
                 double wy = target.y;
                 double wz = target.z;
                 int col = target.lineColor != 0 ? target.lineColor : 0x00E5FF;
 
-                double r = target.isMetro() ? 1.8 : 1.1;
-                double gy = wy + 0.25;
-                RenderSystem.lineWidth(target.isMetro() ? 6.0f : 5.0f);
-                drawLine(worldMat, buf, camPos, wx - r, gy, wz, wx, gy, wz - r, col, 230);
-                drawLine(worldMat, buf, camPos, wx, gy, wz - r, wx + r, gy, wz, col, 230);
-                drawLine(worldMat, buf, camPos, wx + r, gy, wz, wx, gy, wz + r, col, 230);
-                drawLine(worldMat, buf, camPos, wx, gy, wz + r, wx - r, gy, wz, col, 230);
+                BufferBuilder buf = Tesselator.getInstance().getBuilder();
+                RenderSystem.enableBlend();
+                RenderSystem.defaultBlendFunc();
+                RenderSystem.disableCull();
+                RenderSystem.setShader(GameRenderer::getPositionColorShader);
+                RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+                try {
+                    buf.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
+                    double r = target.isMetro() ? 1.8 : 1.1;
+                    double gy = wy + 0.25;
+                    RenderSystem.lineWidth(target.isMetro() ? 6.0f : 5.0f);
+                    drawLine(worldMat, buf, camPos, wx - r, gy, wz, wx, gy, wz - r, col, 230);
+                    drawLine(worldMat, buf, camPos, wx, gy, wz - r, wx + r, gy, wz, col, 230);
+                    drawLine(worldMat, buf, camPos, wx + r, gy, wz, wx, gy, wz + r, col, 230);
+                    drawLine(worldMat, buf, camPos, wx, gy, wz + r, wx - r, gy, wz, col, 230);
 
-                if (target.isMetro()) {
-                    drawLine(worldMat, buf, camPos, wx, wy + 1.0, wz, wx, wy + 48.0, wz, col, 200);
-                    drawLine(worldMat, buf, camPos, wx - 0.75, wy + 48.0, wz, wx + 1.75, wy + 48.0, wz, col, 255);
-                    drawLine(worldMat, buf, camPos, wx, wy + 48.0, wz - 0.75, wx, wy + 48.0, wz + 1.75, col, 255);
-                } else {
-                    drawLine(worldMat, buf, camPos, wx, wy + 0.2, wz, wx, wy + 7.0, wz, col, 230);
+                    if (target.isMetro()) {
+                        drawLine(worldMat, buf, camPos, wx, wy + 1.0, wz, wx, wy + 48.0, wz, col, 200);
+                        drawLine(worldMat, buf, camPos, wx - 0.75, wy + 48.0, wz, wx + 1.75, wy + 48.0, wz, col, 255);
+                        drawLine(worldMat, buf, camPos, wx, wy + 48.0, wz - 0.75, wx, wy + 48.0, wz + 1.75, col, 255);
+                    } else {
+                        drawLine(worldMat, buf, camPos, wx, wy + 0.2, wz, wx, wy + 7.0, wz, col, 230);
+                    }
+                    BufferUploader.drawWithShader(buf.end());
+                } finally {
+                    if (buf.building()) buf.discard();
+                    RenderSystem.lineWidth(1.0f);
+                    RenderSystem.enableCull();
+                    RenderSystem.disableBlend();
                 }
-                BufferUploader.drawWithShader(buf.end());
-                RenderSystem.lineWidth(1.0f);
-                RenderSystem.enableCull();
-                RenderSystem.disableBlend();
 
                 double distToTarget = target.distanceTo(client.player.getX(), client.player.getZ());
                 String prefix = (target.lineName != null && !target.lineName.isEmpty()) ? "[" + target.lineName + "] " : "";
@@ -160,26 +166,29 @@ public final class NavWorldRenderer {
                 double labelY = target.isMetro() ? wy + 52.0 : wy + 9.0;
 
                 matrices.pushPose();
-                matrices.translate(wx - camPos.x, labelY - camPos.y, wz - camPos.z);
-                matrices.mulPose(camera.rotation());
-                matrices.scale(-0.03f, -0.03f, 0.03f);
-                Matrix4f mat = matrices.last().pose();
-                Font font = client.font;
-                FormattedCharSequence ordered = Component.literal(signText).getVisualOrderText();
-                float tw = (float) font.width(ordered);
-                font.drawInBatch(
-                        ordered,
-                        -tw / 2.0f,
-                        0.0f,
-                        -1,
-                        false,
-                        mat,
-                        context.consumers(),
-                        Font.DisplayMode.SEE_THROUGH,
-                        -2013265920,
-                        15728880
-                );
-                matrices.popPose();
+                try {
+                    matrices.translate(wx - camPos.x, labelY - camPos.y, wz - camPos.z);
+                    matrices.mulPose(camera.rotation());
+                    matrices.scale(-0.03f, -0.03f, 0.03f);
+                    Matrix4f mat = matrices.last().pose();
+                    Font font = client.font;
+                    FormattedCharSequence ordered = Component.literal(signText).getVisualOrderText();
+                    float tw = (float) font.width(ordered);
+                    font.drawInBatch(
+                            ordered,
+                            -tw / 2.0f,
+                            0.0f,
+                            -1,
+                            false,
+                            mat,
+                            context.consumers(),
+                            Font.DisplayMode.SEE_THROUGH,
+                            -2013265920,
+                            15728880
+                    );
+                } finally {
+                    matrices.popPose();
+                }
             }
         } catch (Throwable ignored) {
         }

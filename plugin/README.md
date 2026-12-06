@@ -14,7 +14,7 @@
 
 ## 安装与部署
 
-1. 从本仓库 [Releases](https://github.com/wuawa001/metronav/releases) 或 `releases/` 目录下载 `opPNciTY-MapLabels-1.2.0.jar`，放入服务端 `plugins/` 目录并重启服务器。
+1. 从本仓库 [Releases](https://github.com/wuawa001/metronav/releases) 或 `releases/` 目录下载 `opPNciTY-MapLabels-1.2.1.jar`，放入服务端 `plugins/` 目录并重启服务器。
 2. *（可选，开启新玩家全城底图同步）* 将 Xaero Level-0 缓存目录（`cache_1/`）下的 `*_*.xwmc` 文件复制到 `plugins/opPNciTYMapLabels/maps/world/`，重启服务器或执行 `/maplabel reloadmaps`。
 
 ## 管理员指令与权限
@@ -44,5 +44,5 @@
 javac --release 17 -encoding UTF-8 -cp spigot-api-1.20.1.jar -d build/classes \
   src/main/java/com/opcity/maplabels/OpCityMapLabelsPlugin.java
 cp src/main/resources/plugin.yml build/classes/
-jar cf opPNciTY-MapLabels-1.2.0.jar -C build/classes .
+jar cf opPNciTY-MapLabels-1.2.1.jar -C build/classes .
 ```
