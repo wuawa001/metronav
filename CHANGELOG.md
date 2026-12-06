@@ -1,6 +1,6 @@
 # Changelog
 
-> 注意：历史版本（`v1.7.9-v36` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v39](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v39)**（Fabric & Forge｜MC 1.20.1 / 1.20.4）。
+> 注意：历史版本（`v1.7.9-v38` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v39](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v39)**（Fabric & Forge｜MC 1.20.1 / 1.20.4）。
 
 ## [1.7.9-v39] — 稳定性、并发安全、交互细节与服务端防刷全面加固（Fabric & Forge｜MC 1.20.1 / 1.20.4）
 
