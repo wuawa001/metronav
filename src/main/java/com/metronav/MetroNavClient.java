@@ -1,5 +1,6 @@
 package com.metronav;
 
+import com.metronav.gui.MapScreen;
 import com.metronav.gui.MapScreenImpl;
 import com.metronav.map.ServerMapSync;
 import com.metronav.nav.NavigationSession;
@@ -21,12 +22,19 @@ import org.lwjgl.glfw.GLFW;
 
 public final class MetroNavClient implements ClientModInitializer {
     public static KeyMapping openMapKey;
+    public static KeyMapping quickHomeKey;
+    public static KeyMapping stopNavKey;
 
     @Override
     public void onInitializeClient() {
         MetroNavConfig.load();
         openMapKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "key.metronav.open", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_N, "category.metronav"));
+        quickHomeKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "key.metronav.home", InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), "category.metronav"));
+        stopNavKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "key.metronav.stop", InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), "category.metronav"));
+        MapScreen.toggleKey = openMapKey;
 
         ClientPlayNetworking.registerGlobalReceiver(ServerMapSync.CHANNEL, (client, handler, buf, responseSender) -> {
             ByteBuf raw = buf;
@@ -50,6 +58,12 @@ public final class MetroNavClient implements ClientModInitializer {
                 if (client.level != null && client.player != null) {
                     Minecraft.getInstance().setScreen(new MapScreenImpl());
                 }
+            }
+            while (quickHomeKey.consumeClick()) {
+                NavigationSession.triggerQuickHome(client);
+            }
+            while (stopNavKey.consumeClick()) {
+                NavigationSession.triggerStopOrToggleHud(client);
             }
             ServerMapSync.get().tick(client);
             NavigationSession.get().tick(client);

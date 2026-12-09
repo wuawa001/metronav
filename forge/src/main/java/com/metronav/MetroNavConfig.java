@@ -47,6 +47,12 @@ public class MetroNavConfig {
     public String language = "auto";
     /** 地铁到站提前一站预警与音效提示开关（默认开启）。 */
     public boolean arrivalAlertEnabled = true;
+    /** 导航 HUD 停靠角落：0=左上（默认），1=右上，2=左下，3=右下。 */
+    public int hudCorner = 0;
+    /** 导航 HUD 缩放倍率（默认 1.0，范围 0.65~1.50）。 */
+    public double hudScale = 1.0;
+    /** 地图上是否显示 MTR 实时运行列车光点（默认开启）。 */
+    public boolean showLiveTrains = true;
     /** 配置迁移版本号：字段保持默认 0，确保 Gson 反序列化旧版 metronav.json 时能识别并自动迁移。 */
     public int configVersion = 0;
     /** 两个站区相距这么近（水平格）就当可以步行换乘。
@@ -100,6 +106,8 @@ public class MetroNavConfig {
         roadSpacing = clampInt(roadSpacing, 1, 4);
         transferMaxBlocks = clamp(transferMaxBlocks, 0.0, 1000.0, 0.0);
         roadMaxNodes = clampInt(roadMaxNodes, 1000, 200000);
+        hudCorner = clampInt(hudCorner, 0, 3);
+        hudScale = clamp(hudScale, 0.65, 1.50, 1.0);
         language = I18n.normalizeConfig(language);
     }
 

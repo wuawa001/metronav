@@ -37,6 +37,8 @@ public class NavScreen extends Screen {
     private RoutePlanner.Plan plan = null;
     private int refreshTimer = 0;
     private int lastRouteCount = -1;
+    private int lastDataGen = -1;
+    private long lastDataFingerprint = 0L;
 
     private List<RailwayIndex.StationNode> visiblePageStations = new ArrayList<>();
 
@@ -46,17 +48,20 @@ public class NavScreen extends Screen {
     }
 
     private void rebuildIndex() {
-        org.mtr.core.data.ClientData data = MtrBridge.getClientData();
-        if (data == null) {
+        if (!MtrBridge.available()) {
             this.statusText = I18n.tr("metronav.navscreen.no_mtr");
             return;
         }
-        this.index = RailwayIndex.build(data);
-        if (data.stations.isEmpty()) {
+        this.index = MtrBridge.buildRailwayIndex();
+        this.lastDataGen = MtrBridge.dataGeneration();
+        this.lastDataFingerprint = MtrBridge.dataFingerprint();
+        if (this.index.stations.isEmpty()) {
             this.statusText = I18n.tr("metronav.navscreen.not_synced");
         } else {
+            org.mtr.core.data.ClientData data = MtrBridge.getClientData();
+            int platCount = data != null && data.platforms != null ? data.platforms.size() : 0;
             this.statusText = I18n.tr("metronav.navscreen.stats",
-                    this.index.stations.size(), this.index.routes.size(), data.platforms.size());
+                    this.index.stations.size(), this.index.routes.size(), platCount);
             if (this.index.routes.isEmpty()) {
                 this.statusText = this.statusText + I18n.tr("metronav.navscreen.syncing_suffix");
             }
@@ -66,14 +71,23 @@ public class NavScreen extends Screen {
 
     @Override
     public void tick() {
-        if (++this.refreshTimer % 40 == 0 && MtrBridge.available()) {
-            RailwayIndex built = RailwayIndex.build(MtrBridge.getClientData());
-            if (built.routes.size() != this.lastRouteCount || built.stations.size() != this.index.stations.size()) {
-                rebuildIndex();
-                refreshVisibleStations();
-            }
-            if (this.index.routes.isEmpty()) {
-                MtrBridge.requestFullData();
+        if (MtrBridge.available()) {
+            int curGen = MtrBridge.dataGeneration();
+            boolean genChanged = curGen != this.lastDataGen;
+            if (genChanged || (++this.refreshTimer % 40 == 0)) {
+                long curFp = MtrBridge.dataFingerprint();
+                if (genChanged || curFp != this.lastDataFingerprint) {
+                    this.lastDataGen = curGen;
+                    this.lastDataFingerprint = curFp;
+                    RailwayIndex built = MtrBridge.buildRailwayIndex();
+                    if (genChanged || built.routes.size() != this.lastRouteCount || built.stations.size() != this.index.stations.size()) {
+                        rebuildIndex();
+                        refreshVisibleStations();
+                    }
+                }
+                if (this.index.routes.isEmpty()) {
+                    MtrBridge.requestFullData(false);
+                }
             }
         }
     }
@@ -696,6 +710,7 @@ public class NavScreen extends Screen {
             return true;
         }
         if (hit(rectRefreshBtn(), mouseX, mouseY)) {
+            MtrBridge.requestFullData(true);
             rebuildIndex();
             refreshVisibleStations();
             return true;

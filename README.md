@@ -3,7 +3,7 @@
 <p align="center"><img src="logo.png" width="180" alt="MetroNav"></p>
 
 <p align="center">
-  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v41"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=Latest&color=00E5FF" alt="Latest release"></a>
+  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v42"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=Latest&color=00E5FF" alt="Latest release"></a>
   <a href="https://github.com/wuawa001/metronav/releases"><img src="https://img.shields.io/github/downloads/wuawa001/metronav/total?label=Downloads&color=00E5FF" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/wuawa001/metronav?color=00E5FF" alt="License"></a>
   <img src="https://img.shields.io/badge/Minecraft-1.20.1%20%7C%201.20.4-62B47A" alt="Minecraft">
@@ -12,7 +12,9 @@
 
 A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Minecraft Transit Railway)](https://modrinth.com/mod/mtr): search stations or click any point on the full-bleed map to automatically plan a combined **metro + walking** route, guided by a modern glassmorphic turn-by-turn HUD and camera-aligned 3D world lines.
 
-- **Modern frosted-glass UI & Dark/Light themes**: Apple Maps / Amap-inspired edge-to-edge interactive map and glassmorphic panels with one-click Dark/Light theme switching.
+- **Real curved MTR tracks & full-world live trains**: renders true curved MTR track geometry (never straight station-to-station segments) with persistent per-world track caching; tracks all active MTR trains across the entire dimension regardless of render distance, showing directional markers, live status tags (speed, boarding/doors, current -> next station, punctuality, cars, passengers), hover cards, click-to-follow camera lock, and live next-train countdowns in HUD and station popups.
+- **Multi-route alternatives, in-game HUD settings & sharing**: compare Fastest / Fewer Transfers / Less Walking / Drive P+R alternatives with one click; customize HUD corner, scale, 3D guides, beacons, arrival alerts, and live trains directly inside the map settings drawer; search raw coordinates, bind optional Home/Stop hotkeys, and share destinations to chat & clipboard.
+- **Modern frosted-glass UI & Dark/Light themes**: Apple Maps / Amap-inspired edge-to-edge interactive map, single-line vertical station detail strip, and glassmorphic panels with one-click Dark/Light theme switching.
 - **Real-appearance 3D city map (GPU static VBO)**: extrudes actual building silhouettes from Xaero's 1:1 heightmaps with real map textures, dual-level LOD, and depth-buffered oblique projection for smooth 60+ FPS performance.
 - **Cross-city obstacle avoidance & Drive/Walk + Metro transit**: real block collision-shape near-field avoidance combined with Xaero 1:1 heightmap far-field routing across all road styles and natural terrain; map clicks, place pins, multi-segment waypoints, and Driving mode all automatically integrate MTR metro lines when faster.
 - **In-map Pinyin/fuzzy search, favorites/Home, admin place labels & line filtering**: floating search bar supports Chinese Pinyin initials (including polyphonic characters) and fuzzy matching without switching IMEs, surfaces one-click Home, personal favorites, and recent destinations when opened, plus one-click admin place-name labeling (with optional server sync plugin) and collapsible metro line filtering.
@@ -38,19 +40,19 @@ A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Mi
 | Optional | MTR 4.0.5 (metro routing), Xaero's World Map (map backdrop) |
 | Java | 17+ |
 
-### Download the right JAR ([Latest Release v1.7.9-v41](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v41))
+### Download the right JAR ([Latest Release v1.7.9-v42](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v42))
 
 | Target | File |
 | --- | --- |
-| Minecraft 1.20.4 — **Fabric** (Client) | `metronav-mc1.20.4-1.7.9-guide-v41.jar` |
-| Minecraft 1.20.4 — **Forge** (Client) | `metronav-mc1.20.4-1.7.9-forge-v41.jar` |
-| Minecraft 1.20.1 — **Fabric** (Client) | `metronav-mc1.20.1-1.7.9-fabric-v41.jar` |
-| Minecraft 1.20.1 — **Forge** (Client) | `metronav-mc1.20.1-1.7.9-forge-v41.jar` |
+| Minecraft 1.20.4 — **Fabric** (Client) | `metronav-mc1.20.4-1.7.9-guide-v42.jar` |
+| Minecraft 1.20.4 — **Forge** (Client) | `metronav-mc1.20.4-1.7.9-forge-v42.jar` |
+| Minecraft 1.20.1 — **Fabric** (Client) | `metronav-mc1.20.1-1.7.9-fabric-v42.jar` |
+| Minecraft 1.20.1 — **Forge** (Client) | `metronav-mc1.20.1-1.7.9-forge-v42.jar` |
 | Spigot / Paper / Mohist 1.20.x — **Optional Server Plugin** | `opPNciTY-MapLabels-1.2.1.jar` ([docs & source](plugin/README.md)) |
 
 > **Client-side mod** — place the matching MetroNav jar in your client `.minecraft/mods/` folder; servers do **not** need MetroNav installed.
 > **Optional companion plugin** — drop `opPNciTY-MapLabels-1.2.1.jar` into your server's `plugins/` folder to enable server-wide admin place labels, automatic full-city map streaming for new players, and real-time 2D/3D building-change sync. See [plugin/README.md](plugin/README.md).
-> Older releases (`v1.0.0` – `v1.7.9-v40`) are deprecated and not recommended; please use **`v1.7.9-v41`**.
+> Older releases (`v1.0.0` – `v1.7.9-v41`) are deprecated and not recommended; please use **`v1.7.9-v42`**.
 
 ## Installation
 

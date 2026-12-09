@@ -3,7 +3,7 @@
 <p align="center"><img src="logo.png" width="180" alt="MetroNav"></p>
 
 <p align="center">
-  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v41"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=最新版&color=00E5FF" alt="Latest release"></a>
+  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v42"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=最新版&color=00E5FF" alt="Latest release"></a>
   <a href="https://github.com/wuawa001/metronav/releases"><img src="https://img.shields.io/github/downloads/wuawa001/metronav/total?label=下载量&color=00E5FF" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/wuawa001/metronav?color=00E5FF" alt="License"></a>
   <img src="https://img.shields.io/badge/Minecraft-1.20.1%20%7C%201.20.4-62B47A" alt="Minecraft">
@@ -13,7 +13,9 @@
 一个 **Fabric & Forge 纯客户端模组**，为 [MTR（Minecraft Transit Railway）](https://modrinth.com/mod/mtr) 提供「**地图点选导航**」：
 在地图上搜索站点或点一个点，自动规划 **地铁 + 步行** 混合路线，并在屏幕 HUD 与 3D 世界内给出精准指引。
 
-- **现代玻璃拟态 UI 与双主题**：高德 / Apple Maps 风格全屏交互地图与半透明毛玻璃卡片，支持**深邃夜间 / 晴朗浅色**一键实时切换；
+- **真实弯曲地铁轨道与全图无视距实时列车**：全网路线与导航路径均按 MTR 真实轨道曲线绘制（支持联机持久化缓存）；全维度无视距限制实时追踪在运列车（单人非阻塞异步快照 + 联机时刻表弯曲插值），支持行驶方向指示、地图状态短签、悬停实时状态卡（真实 km/h 车速、当前 -> 下一站、车门状态、正晚点、编组、乘客数）、点击列车锁定跟随视角，以及 HUD 与车站悬停实时到站倒计时；
+- **多方案选路对比、游戏内设置抽屉与坐标/分享**：支持「最快 / 少换乘 / 少步行 / 地铁联运 / 全程驾车」一键切换对比；地图右侧新增设置面板，支持 HUD 四角停靠、缩放比例与各项 3D 指引即时调整；支持坐标直搜、可选一键回家/停止导航快捷键与目的地聊天栏一键分享；
+- **现代玻璃拟态 UI 与双主题**：高德 / Apple Maps 风格全屏交互地图、单线有序站点详情条与半透明毛玻璃卡片，支持**深邃夜间 / 晴朗浅色**一键实时切换；
 - **真实外观 3D 城市地图（GPU 静态网格）**：基于 Xaero 1:1 高度图按 2x2 格精细挤出建筑真实轮廓并直接贴地图纹理，配合双级 LOD 与深度缓冲斜投影，兼顾建筑真实形态与流畅帧率；
 - **全城智能避障与标点/车道地铁联运**：近景 3D 碰撞箱 + 远景 Xaero 1:1 高度图无缝拼接，支持全样式道路与自然山地避障；地图任意标点、地名导航、多段「分段」标点及「车道」模式均可自动规划步行/驾车 + MTR 地铁联运；
 - **拼音首字母模糊搜站、一键回家/收藏夹、管理员地名与线路筛选**：左上角悬浮搜索框免切中文输入法即可按拼音首字母（含常见多音字）与模糊匹配搜车站/线路/地名，点开搜索框即显示一键回家、个人收藏夹与最近去过；支持管理员一键写地名（配服务端同步插件）与线路图例高亮；
@@ -39,19 +41,19 @@
 | 可选模组 | MTR 4.0.5（地铁导航）、Xaero's World Map（地图底图） |
 | Java | 17 及以上 |
 
-### 按版本与加载器选择 JAR（[前往最新推荐版 v1.7.9-v41](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v41)）
+### 按版本与加载器选择 JAR（[前往最新推荐版 v1.7.9-v42](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v42)）
 
 | 平台与用途 | 对应文件 |
 | --- | --- |
-| Minecraft 1.20.4 — **Fabric**（客户端） | `metronav-mc1.20.4-1.7.9-guide-v41.jar` |
-| Minecraft 1.20.4 — **Forge**（客户端） | `metronav-mc1.20.4-1.7.9-forge-v41.jar` |
-| Minecraft 1.20.1 — **Fabric**（客户端） | `metronav-mc1.20.1-1.7.9-fabric-v41.jar` |
-| Minecraft 1.20.1 — **Forge**（客户端） | `metronav-mc1.20.1-1.7.9-forge-v41.jar` |
+| Minecraft 1.20.4 — **Fabric**（客户端） | `metronav-mc1.20.4-1.7.9-guide-v42.jar` |
+| Minecraft 1.20.4 — **Forge**（客户端） | `metronav-mc1.20.4-1.7.9-forge-v42.jar` |
+| Minecraft 1.20.1 — **Fabric**（客户端） | `metronav-mc1.20.1-1.7.9-fabric-v42.jar` |
+| Minecraft 1.20.1 — **Forge**（客户端） | `metronav-mc1.20.1-1.7.9-forge-v42.jar` |
 | Spigot / Paper / Mohist 1.20.x — **可选服务端配套插件** | `opPNciTY-MapLabels-1.2.1.jar`（[插件文档与源码](plugin/README.md)） |
 
 > 本模组为**纯客户端模组**，放入你自己的 `mods` 文件夹即可，**服务器无需安装模组**。
 > 如需开启「全服地名同步 + 新玩家自动获取全城底图 + 建筑变更实时更新」，可将配套插件 `opPNciTY-MapLabels-1.2.1.jar` 放入服务端 `plugins/` 目录，详见 [plugin/README.md](plugin/README.md)。
-> `v1.0.0` ～ `v1.7.9-v40` 历史版本均已过时且**不推荐使用**，请直接下载最新版本 **`v1.7.9-v41`**。
+> `v1.0.0` ～ `v1.7.9-v41` 历史版本均已过时且**不推荐使用**，请直接下载最新版本 **`v1.7.9-v42`**。
 
 ## 二、安装
 

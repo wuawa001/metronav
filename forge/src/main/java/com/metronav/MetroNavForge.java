@@ -1,5 +1,6 @@
 package com.metronav;
 
+import com.metronav.gui.MapScreen;
 import com.metronav.gui.MapScreenImpl;
 import com.metronav.map.ForgeMapNet;
 import com.metronav.map.ServerMapSync;
@@ -30,6 +31,8 @@ public final class MetroNavForge {
 
     public static final String MOD_ID = "metronav";
     public static KeyMapping openMapKey;
+    public static KeyMapping quickHomeKey;
+    public static KeyMapping stopNavKey;
 
     public MetroNavForge() {
         MetroNavConfig.load();
@@ -48,7 +51,14 @@ public final class MetroNavForge {
         public static void onRegisterKeys(RegisterKeyMappingsEvent event) {
             openMapKey = new KeyMapping("key.metronav.open", InputConstants.Type.KEYSYM,
                     GLFW.GLFW_KEY_N, "category.metronav");
+            quickHomeKey = new KeyMapping("key.metronav.home", InputConstants.Type.KEYSYM,
+                    InputConstants.UNKNOWN.getValue(), "category.metronav");
+            stopNavKey = new KeyMapping("key.metronav.stop", InputConstants.Type.KEYSYM,
+                    InputConstants.UNKNOWN.getValue(), "category.metronav");
+            MapScreen.toggleKey = openMapKey;
             event.register(openMapKey);
+            event.register(quickHomeKey);
+            event.register(stopNavKey);
         }
     }
 
@@ -67,6 +77,16 @@ public final class MetroNavForge {
                     if (mc.level != null && mc.player != null) {
                         mc.setScreen(new MapScreenImpl());
                     }
+                }
+            }
+            if (quickHomeKey != null) {
+                while (quickHomeKey.consumeClick()) {
+                    NavigationSession.triggerQuickHome(mc);
+                }
+            }
+            if (stopNavKey != null) {
+                while (stopNavKey.consumeClick()) {
+                    NavigationSession.triggerStopOrToggleHud(mc);
                 }
             }
             ServerMapSync.get().tick(mc);

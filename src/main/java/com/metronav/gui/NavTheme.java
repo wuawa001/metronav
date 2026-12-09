@@ -560,6 +560,16 @@ public final class NavTheme {
         ctx.fill(cx - 5, cy + 1, cx - 2, cy + 2, col);
     }
 
+    /** Crisp 3-slider settings icon. */
+    public static void drawIconSettings(GuiGraphics ctx, int cx, int cy, int col) {
+        ctx.fill(cx - 4, cy - 3, cx + 5, cy - 2, col);
+        ctx.fill(cx - 2, cy - 4, cx, cy - 1, col);
+        ctx.fill(cx - 4, cy, cx + 5, cy + 1, col);
+        ctx.fill(cx + 1, cy - 1, cx + 3, cy + 2, col);
+        ctx.fill(cx - 4, cy + 3, cx + 5, cy + 4, col);
+        ctx.fill(cx - 3, cy + 2, cx - 1, cy + 5, col);
+    }
+
     /** Crisp X close icon. */
     public static void drawIconClose(GuiGraphics ctx, int cx, int cy, int col) {
         for (int i = -3; i <= 3; i++) {

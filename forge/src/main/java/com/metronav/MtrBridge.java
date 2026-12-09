@@ -1,7 +1,9 @@
 package com.metronav;
 
+import com.metronav.nav.RailwayIndex;
 import net.minecraftforge.fml.ModList;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import org.mtr.core.data.ClientData;
 import org.mtr.core.data.TransportMode;
 import org.mtr.mod.client.MinecraftClientData;
@@ -16,6 +18,10 @@ public final class MtrBridge {
     private static long lastRequestTime = 0;
     private static long lastReflectWarnTime = 0;
     private static boolean expectingDashboardClose = false;
+    private static Screen returnScreenAfterSync = null;
+    private static String lastWorldKey = "";
+    private static int dataGeneration = 0;
+    private static int harvestTick = 0;
 
     public static boolean available() {
         try {
@@ -25,10 +31,41 @@ public final class MtrBridge {
         }
     }
 
+    /** Monotonic counter incremented when dashboard sync completes or new rail geometry is learned. */
+    public static int dataGeneration() {
+        return dataGeneration;
+    }
+
+    /** Lightweight O(1) data fingerprint to let UI screens skip unnecessary RailwayIndex rebuilds. */
+    public static long dataFingerprint() {
+        if (!available()) {
+            return 0L;
+        }
+        try {
+            long fp = MtrTrackGeometry.fastFingerprint(Minecraft.getInstance());
+            return (fp * 31L) ^ ((long) dataGeneration << 32);
+        } catch (Throwable t) {
+            return dataGeneration;
+        }
+    }
+
     /**
-     * Returns the richest client-side railway data. MTR only sends full ROUTE data
-     * through its dashboard "list_data" response, so prefer the dashboard instance
-     * whenever it holds more routes than the render instance.
+     * Builds the unified RailwayIndex merging integrated singleplayer Simulator (when available),
+     * dashboardInstance, clientInstance (including simplifiedRoutes), and real curved track geometry.
+     */
+    public static RailwayIndex buildRailwayIndex() {
+        if (!available()) {
+            return new RailwayIndex();
+        }
+        try {
+            return MtrTrackGeometry.buildFullIndex(Minecraft.getInstance());
+        } catch (Throwable t) {
+            return RailwayIndex.build(getClientData());
+        }
+    }
+
+    /**
+     * Returns the richest single ClientData instance (kept for legacy/compatibility callers).
      */
     public static ClientData getClientData() {
         if (!available()) {
@@ -45,6 +82,10 @@ public final class MtrBridge {
             if (instRoutes > 0) {
                 return inst;
             }
+            long instSimp = inst.simplifiedRoutes != null ? inst.simplifiedRoutes.size() : 0;
+            if (instSimp > 0) {
+                return inst;
+            }
             long instStations = inst.stations.size();
             long dashStations = dash.stations.size();
             return dashStations > instStations ? dash : inst;
@@ -53,26 +94,52 @@ public final class MtrBridge {
         }
     }
 
-    /**
-     * Requests the full railway data (stations + platforms + ROUTES) from the server
-     * using MTR's own dashboard packet. MTR will answer with its full list response
-     * (written into the dashboard instance) and open its dashboard screen, which we
-     * close automatically in {@link #tick}.
-     */
     public static void requestFullData() {
+        requestFullData(false);
+    }
+
+    /**
+     * Requests full railway data (stations + platforms + ROUTES) from the server
+     * using MTR's dashboard packet on multiplayer servers. In singleplayer, direct
+     * Simulator reading is already complete so no dashboard screen flash is needed.
+     */
+    public static void requestFullData(boolean force) {
         if (!available()) {
             return;
         }
         try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.level == null) {
+                return;
+            }
+            if (MtrTrackGeometry.hasIntegratedSimulator(mc)) {
+                if (force) {
+                    dataGeneration++;
+                }
+                return;
+            }
+            String wk = currentWorldKey(mc);
+            boolean worldChanged = !wk.equals(lastWorldKey);
+            if (worldChanged) {
+                lastWorldKey = wk;
+                lastRequestTime = 0L;
+            }
             long now = System.currentTimeMillis();
-            if (now - lastRequestTime < 10000) {
+            long minInterval = force ? 3000L : 10000L;
+            if (now - lastRequestTime < minInterval) {
                 return;
             }
             MinecraftClientData dash = MinecraftClientData.getDashboardInstance();
-            if (dash.routes.size() > 0 && dash.stations.size() > 0) {
+            if (!force && !worldChanged && dash.routes.size() > 0 && dash.stations.size() > 0) {
                 return;
             }
             lastRequestTime = now;
+            if (mc.screen != null && !mc.screen.getClass().getName().contains("DashboardScreen")) {
+                returnScreenAfterSync = mc.screen;
+            } else {
+                returnScreenAfterSync = null;
+            }
+
             Class<?> packetClass = Class.forName("org.mtr.mod.packet.PacketOpenDashboardScreen");
             Constructor<?> ctor = packetClass.getDeclaredConstructor(String.class, TransportMode.class);
             ctor.setAccessible(true);
@@ -95,18 +162,42 @@ public final class MtrBridge {
         }
     }
 
-    /** Closes MTR's dashboard screen if it was auto-opened by our data request. */
+    private static String currentWorldKey(Minecraft mc) {
+        if (mc == null || mc.level == null) return "";
+        String dim = mc.level.dimension() != null ? mc.level.dimension().location().toString() : "";
+        String srv = (mc.getCurrentServer() != null && mc.getCurrentServer().ip != null) ? mc.getCurrentServer().ip : "local";
+        return srv + "|" + dim;
+    }
+
+    /**
+     * Closes MTR's auto-opened dashboard screen (restoring the player's MapScreen/NavScreen)
+     * and periodically harvests loaded client rails & vehicle PathData into the track cache.
+     */
     public static void tick(Minecraft mc) {
-        if (!expectingDashboardClose) {
+        if (!available() || mc == null) {
             return;
         }
-        if (mc.screen != null && mc.screen.getClass().getName().contains("DashboardScreen")) {
-            mc.setScreen(null);
-            expectingDashboardClose = false;
-            return;
+        if (expectingDashboardClose) {
+            if (mc.screen != null && mc.screen.getClass().getName().contains("DashboardScreen")) {
+                Screen restore = returnScreenAfterSync;
+                returnScreenAfterSync = null;
+                expectingDashboardClose = false;
+                dataGeneration++;
+                mc.setScreen(restore);
+                return;
+            }
+            if (System.currentTimeMillis() - lastRequestTime > 5000L) {
+                expectingDashboardClose = false;
+                returnScreenAfterSync = null;
+            }
         }
-        if (System.currentTimeMillis() - lastRequestTime > 5000) {
-            expectingDashboardClose = false;
+        if (mc.level != null && (++harvestTick % 40 == 0)) {
+            try {
+                if (MtrTrackGeometry.harvestClientData(mc)) {
+                    dataGeneration++;
+                }
+            } catch (Throwable ignored) {
+            }
         }
     }
 }

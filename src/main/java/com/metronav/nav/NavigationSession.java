@@ -2,8 +2,10 @@ package com.metronav.nav;
 
 import com.metronav.I18n;
 import com.metronav.MetroNavConfig;
+import com.metronav.MtrBridge;
 import com.metronav.map.PersonalPlaceStore;
 import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
 
 import java.nio.charset.StandardCharsets;
@@ -12,6 +14,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ExecutorService;
@@ -39,7 +42,7 @@ public class NavigationSession {
     }
 
     /** 异步写入 logs/metronav-debug.log 并按 2MB 上限轮转，避免阻塞渲染主线程与日志无限膨胀。 */
-    static void debugLog(String msg) {
+    public static void debugLog(String msg) {
         final String line = System.currentTimeMillis() + " " + msg + System.lineSeparator();
         final Path logPath;
         try {
@@ -132,12 +135,30 @@ public class NavigationSession {
         public final int kind;
         public final String name;
         public final int color;
+        public final long routeId;
+        public final List<double[]> trackPoints;
 
         LegView(int kind, String name, int color) {
+            this(kind, name, color, 0L, null);
+        }
+
+        LegView(int kind, String name, int color, long routeId) {
+            this(kind, name, color, routeId, null);
+        }
+
+        LegView(int kind, String name, int color, long routeId, List<double[]> trackPoints) {
             this.kind = kind;
             this.name = name;
             this.color = color;
+            this.routeId = routeId;
+            this.trackPoints = (trackPoints == null || trackPoints.isEmpty())
+                    ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(trackPoints));
         }
+    }
+
+    public LegView legAt(int index) {
+        return (index >= 0 && index < legs.size()) ? legs.get(index) : null;
     }
 
     /**
@@ -372,7 +393,7 @@ public class NavigationSession {
                         lineColor, lineName, title, action, area, transfer, aminX, aminZ, amaxX, amaxZ));
                 waypointStation.add(leg.isMetro() && i < leg.stationIds.size() ? leg.stationIds.get(i) : 0L);
             }
-            legs.add(new LegView(leg.kind, leg.name, leg.color));
+            legs.add(new LegView(leg.kind, leg.name, leg.color, leg.routeId, leg.trackPoints));
             lastLegWasMetro = leg.isMetro();
         }
         appendTailToDestination();
@@ -625,6 +646,81 @@ public class NavigationSession {
     /** 从头到尾一共有多少个航点。 */
     public int waypointCount() {
         return waypoints.size();
+    }
+
+    /** Returns [stationId, routeId] for the next upcoming metro boarding station, or null if none. */
+    public long[] upcomingMetroBoardInfo() {
+        int upIdx = upcomingStationIndex();
+        if (upIdx < 0 || upIdx >= waypoints.size() || upIdx >= waypointStation.size()) {
+            return null;
+        }
+        long sid = waypointStation.get(upIdx);
+        if (sid == 0L) {
+            return null;
+        }
+        Waypoint wp = waypoints.get(upIdx);
+        long rid = (wp.legIndex >= 0 && wp.legIndex < legs.size()) ? legs.get(wp.legIndex).routeId : 0L;
+        return new long[]{sid, rid};
+    }
+
+    /** Returns the line name for the upcoming metro boarding waypoint, or empty string. */
+    public String upcomingMetroLineName() {
+        int upIdx = upcomingStationIndex();
+        if (upIdx < 0 || upIdx >= waypoints.size()) {
+            return "";
+        }
+        Waypoint wp = waypoints.get(upIdx);
+        return wp.lineName != null ? wp.lineName : "";
+    }
+
+    /** Hotkey action: immediately plan and start navigation to saved Home. */
+    public static void triggerQuickHome(Minecraft mc) {
+        if (mc == null || mc.player == null || mc.level == null) {
+            return;
+        }
+        PersonalPlaceStore.Entry home = PersonalPlaceStore.get().getHome(mc);
+        if (home == null) {
+            mc.player.displayClientMessage(Component.literal(I18n.tr("metronav.key.no_home")), true);
+            return;
+        }
+        double dist = Math.hypot(home.x - mc.player.getX(), home.z - mc.player.getZ());
+        if (dist < 4.0) {
+            mc.player.displayClientMessage(Component.literal(I18n.tr("metronav.map.status.near_personal", home.name)), true);
+            return;
+        }
+        RailwayIndex idx = MtrBridge.available() ? MtrBridge.buildRailwayIndex() : new RailwayIndex();
+        double ty = WalkPlanner.surfaceY(mc.level, home.x, home.z, home.y);
+        RoutePlanner.Plan p = RoutePlanner.planMixed(
+                idx, mc.level,
+                mc.player.getX(), mc.player.getY(), mc.player.getZ(),
+                home.x, ty, home.z, MetroNavConfig.get()
+        );
+        if (p != null && !p.legs.isEmpty()) {
+            p.destinationName = home.name;
+            INSTANCE.startMixed(idx, p);
+            mc.player.displayClientMessage(Component.literal(
+                    I18n.tr("metronav.key.home_started", home.name, NavText.duration(p.estSeconds))), true);
+        } else {
+            mc.player.displayClientMessage(Component.literal(I18n.tr("metronav.map.status.plan_failed")), true);
+        }
+    }
+
+    /** Hotkey action: stop active navigation if running, otherwise toggle HUD visibility. */
+    public static void triggerStopOrToggleHud(Minecraft mc) {
+        if (mc == null || mc.player == null) {
+            return;
+        }
+        if (INSTANCE.isActive()) {
+            INSTANCE.stop();
+            mc.player.displayClientMessage(Component.literal(I18n.tr("metronav.key.nav_stopped")), true);
+        } else {
+            MetroNavConfig cfg = MetroNavConfig.get();
+            cfg.hudEnabled = !cfg.hudEnabled;
+            MetroNavConfig.save();
+            mc.player.displayClientMessage(Component.literal(I18n.tr("metronav.settings.status_toggle",
+                    I18n.tr("metronav.settings.hud"),
+                    I18n.tr(cfg.hudEnabled ? "metronav.common.on" : "metronav.common.off"))), true);
+        }
     }
 
     /** nextIndex 之后第一个地铁站航点的下标；没有就是 -1。 */

@@ -2,6 +2,8 @@ package com.metronav.render;
 
 import com.metronav.I18n;
 import com.metronav.MetroNavConfig;
+import com.metronav.MtrBridge;
+import com.metronav.MtrLiveTracker;
 import com.metronav.gui.NavTheme;
 import com.metronav.map.MapCache;
 import com.metronav.nav.NavReadout;
@@ -38,6 +40,10 @@ public final class NavHud {
     private static double smoothSpeedMps = 0.0;
     private static RoadGraph.LaneInfo cachedLaneInfo = null;
     private static long lastLaneSampleMs = 0L;
+    private static String cachedLiveText = null;
+    private static int cachedLiveColor = 0;
+    private static long cachedLiveStation = 0L;
+    private static long lastLivePollMs = 0L;
 
     private static final class LegChip {
         final int legIndex;
@@ -55,6 +61,17 @@ public final class NavHud {
 
     private NavHud() {}
 
+    /** Computes screen anchor (x, y) for the scaled HUD panel in the chosen corner (0=TL,1=TR,2=BL,3=BR). */
+    public static int[] computeHudAnchor(int corner, double rawScale, int screenW, int screenH, int cardW, int totalH) {
+        double scale = Math.max(0.65, Math.min(1.50, Double.isFinite(rawScale) ? rawScale : 1.0));
+        int scaledW = (int) Math.round(cardW * scale);
+        int scaledH = (int) Math.round(totalH * scale);
+        int pad = 10;
+        int ax = (corner == 1 || corner == 3) ? Math.max(pad, screenW - scaledW - pad) : pad;
+        int ay = (corner == 2 || corner == 3) ? Math.max(pad, screenH - scaledH - pad) : pad;
+        return new int[]{ax, ay};
+    }
+
     public static void render(GuiGraphics ctx) {
         try {
             MapCache.get().backgroundTick(Minecraft.getInstance());
@@ -64,6 +81,8 @@ public final class NavHud {
                 prevPlayerZ = Double.NaN;
                 prevSampleMs = 0L;
                 smoothSpeedMps = 0.0;
+                cachedLiveText = null;
+                cachedLiveStation = 0L;
                 return;
             }
             if (!MetroNavConfig.get().hudEnabled) {
@@ -91,10 +110,70 @@ public final class NavHud {
             int dirIdx = target != null ? computeArrowIndex(client, session, target) : 4;
             if (dirIdx < 0 || dirIdx > 7) dirIdx = 4;
 
-            int x0 = 10;
-            int y0 = 10;
             int cardW = 268;
             int topCardH = 60;
+            int stripH = 31;
+            int botH = 21;
+
+            // Pre-evaluate dynamic sub-cards so total HUD height is exact for bottom-corner anchoring
+            String turnHint = (readout.state == NavReadout.State.STEP && target != null && !target.isMetro())
+                    ? upcomingWalkTurn(session, px, pz) : "";
+            if (readout.state != NavReadout.State.ARRIVED && target != null && target.isDrive() && client.level != null) {
+                long nowMs = System.currentTimeMillis();
+                if (cachedLaneInfo == null || nowMs - lastLaneSampleMs >= 200L) {
+                    RoadGraph.LaneInfo fresh = session.currentLaneInfo(client.level, px, py, pz);
+                    if (fresh != null) {
+                        cachedLaneInfo = fresh;
+                    }
+                    lastLaneSampleMs = nowMs;
+                }
+            } else {
+                cachedLaneInfo = null;
+            }
+            boolean hasLane = cachedLaneInfo != null;
+
+            String cueTag = null;
+            String cueText = null;
+            int cueColor = NavTheme.ACCENT_CYAN;
+            if (readout.state != NavReadout.State.ARRIVED) {
+                // Poll MTR 4 live next-train arrival when approaching or waiting at a boarding station
+                String liveCue = pollLiveArrivalCue(session, readout, target, px, py, pz);
+                if (readout.hint != null && !readout.hint.isEmpty()) {
+                    cueTag = I18n.tr("metronav.hud.cue_tip");
+                    cueText = readout.hint;
+                    cueColor = NavTheme.SIGN_AMBER;
+                } else if (!turnHint.isEmpty()) {
+                    cueTag = I18n.tr("metronav.hud.cue_turn");
+                    cueText = turnHint;
+                    cueColor = NavTheme.SIGN_AMBER;
+                } else if (liveCue != null && !liveCue.isEmpty()) {
+                    cueTag = I18n.tr("metronav.hud.cue_live_train");
+                    cueText = liveCue;
+                    cueColor = cachedLiveColor != 0 ? cachedLiveColor : NavTheme.SIGN_GREEN;
+                } else if (readout.nextLabel != null && !readout.nextLabel.isEmpty()) {
+                    cueTag = I18n.tr(readout.state == NavReadout.State.TRANSIT ? "metronav.hud.cue_next_station" : "metronav.hud.cue_next_step");
+                    cueText = readout.nextLabel;
+                    cueColor = readout.lineColor != 0 ? readout.lineColor : NavTheme.SIGN_BLUE;
+                } else {
+                    String transfer = session.upcomingTransfer();
+                    if (transfer != null && !transfer.isEmpty()) {
+                        cueTag = I18n.tr("metronav.hud.cue_transfer");
+                        cueText = transfer;
+                        cueColor = NavTheme.SIGN_BLUE;
+                    }
+                }
+            }
+            boolean hasCue = cueTag != null && cueText != null && !cueText.isEmpty();
+
+            int totalH = topCardH + 4 + (hasLane ? 38 : 0) + stripH + 4 + (hasCue ? 23 : 0) + botH;
+            MetroNavConfig cfg = MetroNavConfig.get();
+            int screenW = client.getWindow().getGuiScaledWidth();
+            int screenH = client.getWindow().getGuiScaledHeight();
+            float scale = (float) Math.max(0.65, Math.min(1.50, Double.isFinite(cfg.hudScale) ? cfg.hudScale : 1.0));
+            int[] anchor = computeHudAnchor(cfg.hudCorner, scale, screenW, screenH, cardW, totalH);
+
+            int x0 = 0;
+            int y0 = 0;
 
             int signColor;
             int iconIndex;
@@ -128,196 +207,212 @@ public final class NavHud {
                 boxSubLabel = shortDist(stepDist);
             }
 
-            // -----------------------------------------------------------------
-            // 1. Top Turn-by-Turn / Transit Frosted-Glass Banner
-            // -----------------------------------------------------------------
-            int borderCol = readout.state == NavReadout.State.OFF_ROUTE ? NavTheme.SIGN_RED : NavTheme.borderBright();
-            NavTheme.drawGlassPanel(ctx, x0, y0, cardW, topCardH, borderCol, signColor);
-
-            // Left Glossy Maneuver Sign Tile (48 x 46)
-            int boxX = x0 + 7;
-            int boxY = y0 + 8;
-            int boxW = 48;
-            int boxH = 46;
-            NavTheme.fillGlossyRoundedRect(ctx, boxX, boxY, boxW, boxH, signColor);
-
-            int iconColor = NavTheme.idealTextColor(signColor);
-            NavTheme.drawManeuverIcon(ctx, boxX + boxW / 2, boxY + 17, iconIndex, iconColor);
-
-            String trimmedSub = NavTheme.truncate(font, boxSubLabel, boxW - 4);
-            int subW = font.width(trimmedSub);
-            ctx.drawString(font, trimmedSub, boxX + (boxW - subW) / 2, boxY + 34, iconColor, iconColor == 0xFFFFFFFF);
-
-            int textX = boxX + boxW + 9;
-            int availW = cardW - (textX - x0) - 9;
-
-            // Row 1: Line / Mode Pill Badge + Destination Header
-            String badgeText;
-            int badgeRgb;
-            if (readout.state == NavReadout.State.OFF_ROUTE) {
-                badgeText = I18n.tr("metronav.hud.badge_off_route");
-                badgeRgb = NavTheme.SIGN_RED;
-            } else if (readout.state == NavReadout.State.ARRIVED) {
-                badgeText = I18n.tr("metronav.hud.badge_arrived");
-                badgeRgb = NavTheme.SIGN_GREEN;
-            } else if (!readout.lineName.isEmpty()) {
-                badgeText = readout.lineName;
-                badgeRgb = readout.lineColor != 0 ? readout.lineColor : 0x2563EB;
-            } else {
-                badgeText = I18n.tr("metronav.hud.badge_walk");
-                badgeRgb = 0x0284C7;
-            }
-            int pillW = NavTheme.drawPillBadge(ctx, font, badgeText, textX, y0 + 8, badgeRgb);
-
-            String headerStr = NavTheme.truncate(font, readout.header, availW - pillW - 6);
-            NavTheme.drawText(ctx, font, headerStr, textX + pillW + 5, y0 + 10, NavTheme.textSecondary());
-
-            // Row 2: Primary Action Instruction
-            String turnHint = (readout.state == NavReadout.State.STEP && target != null && !target.isMetro())
-                    ? upcomingWalkTurn(session, px, pz) : "";
-            String mainInst = readout.instruction;
-            if (readout.state == NavReadout.State.STEP && target != null && !target.isMetro() && stepDist >= 1.5) {
-                mainInst = I18n.tr("metronav.turn." + dirIdx) + " · " + mainInst;
-            }
-            String line2 = NavTheme.truncate(font, mainInst, availW);
-            int instColor = readout.state == NavReadout.State.OFF_ROUTE ? NavTheme.textAmber()
-                    : (readout.state == NavReadout.State.ARRIVED ? NavTheme.textGreen() : NavTheme.textPrimary());
-            NavTheme.drawText(ctx, font, line2, textX, y0 + 26, instColor);
-
-            // Row 3: Concise Remaining Distance / Arrival Status
-            String subRow;
-            int subRowCol;
-            if (readout.state == NavReadout.State.ARRIVED) {
-                subRow = I18n.tr("metronav.hud.arrived_sub");
-                subRowCol = NavTheme.textGreen();
-            } else {
-                subRow = I18n.tr("metronav.hud.remaining_dist", readout.distanceLabel)
-                        + (readout.state == NavReadout.State.OFF_ROUTE ? I18n.tr("metronav.hud.rerouting_suffix") : "");
-                subRowCol = readout.state == NavReadout.State.OFF_ROUTE ? NavTheme.textAmber() : NavTheme.textMuted();
-            }
-            NavTheme.drawText(ctx, font, NavTheme.truncate(font, subRow, availW), textX, y0 + 42, subRowCol);
-
-            // -----------------------------------------------------------------
-            // 2. Lane-Level Guidance Bar (Driving Mode Only)
-            // -----------------------------------------------------------------
-            int nextY = y0 + topCardH + 4;
-            if (readout.state != NavReadout.State.ARRIVED && target != null && target.isDrive() && client.level != null) {
-                long nowMs = System.currentTimeMillis();
-                if (cachedLaneInfo == null || nowMs - lastLaneSampleMs >= 200L) {
-                    RoadGraph.LaneInfo fresh = session.currentLaneInfo(client.level, px, py, pz);
-                    // 路口宽阔广场防抖：单帧突变时平滑过渡
-                    if (fresh != null) {
-                        cachedLaneInfo = fresh;
-                    }
-                    lastLaneSampleMs = nowMs;
+            ctx.pose().pushPose();
+            try {
+                ctx.pose().translate(anchor[0], anchor[1], 0.0f);
+                if (Math.abs(scale - 1.0f) > 0.001f) {
+                    ctx.pose().scale(scale, scale, 1.0f);
                 }
-                if (cachedLaneInfo != null) {
+
+                // -----------------------------------------------------------------
+                // 1. Top Turn-by-Turn / Transit Frosted-Glass Banner
+                // -----------------------------------------------------------------
+                int borderCol = readout.state == NavReadout.State.OFF_ROUTE ? NavTheme.SIGN_RED : NavTheme.borderBright();
+                NavTheme.drawGlassPanel(ctx, x0, y0, cardW, topCardH, borderCol, signColor);
+
+                // Left Glossy Maneuver Sign Tile (48 x 46)
+                int boxX = x0 + 7;
+                int boxY = y0 + 8;
+                int boxW = 48;
+                int boxH = 46;
+                NavTheme.fillGlossyRoundedRect(ctx, boxX, boxY, boxW, boxH, signColor);
+
+                int iconColor = NavTheme.idealTextColor(signColor);
+                NavTheme.drawManeuverIcon(ctx, boxX + boxW / 2, boxY + 17, iconIndex, iconColor);
+
+                String trimmedSub = NavTheme.truncate(font, boxSubLabel, boxW - 4);
+                int subW = font.width(trimmedSub);
+                ctx.drawString(font, trimmedSub, boxX + (boxW - subW) / 2, boxY + 34, iconColor, iconColor == 0xFFFFFFFF);
+
+                int textX = boxX + boxW + 9;
+                int availW = cardW - (textX - x0) - 9;
+
+                // Row 1: Line / Mode Pill Badge + Destination Header
+                String badgeText;
+                int badgeRgb;
+                if (readout.state == NavReadout.State.OFF_ROUTE) {
+                    badgeText = I18n.tr("metronav.hud.badge_off_route");
+                    badgeRgb = NavTheme.SIGN_RED;
+                } else if (readout.state == NavReadout.State.ARRIVED) {
+                    badgeText = I18n.tr("metronav.hud.badge_arrived");
+                    badgeRgb = NavTheme.SIGN_GREEN;
+                } else if (!readout.lineName.isEmpty()) {
+                    badgeText = readout.lineName;
+                    badgeRgb = readout.lineColor != 0 ? readout.lineColor : 0x2563EB;
+                } else {
+                    badgeText = I18n.tr("metronav.hud.badge_walk");
+                    badgeRgb = 0x0284C7;
+                }
+                int pillW = NavTheme.drawPillBadge(ctx, font, badgeText, textX, y0 + 8, badgeRgb);
+
+                String headerStr = NavTheme.truncate(font, readout.header, availW - pillW - 6);
+                NavTheme.drawText(ctx, font, headerStr, textX + pillW + 5, y0 + 10, NavTheme.textSecondary());
+
+                // Row 2: Primary Action Instruction
+                String mainInst = readout.instruction;
+                if (readout.state == NavReadout.State.STEP && target != null && !target.isMetro() && stepDist >= 1.5) {
+                    mainInst = I18n.tr("metronav.turn." + dirIdx) + " · " + mainInst;
+                }
+                String line2 = NavTheme.truncate(font, mainInst, availW);
+                int instColor = readout.state == NavReadout.State.OFF_ROUTE ? NavTheme.textAmber()
+                        : (readout.state == NavReadout.State.ARRIVED ? NavTheme.textGreen() : NavTheme.textPrimary());
+                NavTheme.drawText(ctx, font, line2, textX, y0 + 26, instColor);
+
+                // Row 3: Concise Remaining Distance / Arrival Status
+                String subRow;
+                int subRowCol;
+                if (readout.state == NavReadout.State.ARRIVED) {
+                    subRow = I18n.tr("metronav.hud.arrived_sub");
+                    subRowCol = NavTheme.textGreen();
+                } else {
+                    subRow = I18n.tr("metronav.hud.remaining_dist", readout.distanceLabel)
+                            + (readout.state == NavReadout.State.OFF_ROUTE ? I18n.tr("metronav.hud.rerouting_suffix") : "");
+                    subRowCol = readout.state == NavReadout.State.OFF_ROUTE ? NavTheme.textAmber() : NavTheme.textMuted();
+                }
+                NavTheme.drawText(ctx, font, NavTheme.truncate(font, subRow, availW), textX, y0 + 42, subRowCol);
+
+                // -----------------------------------------------------------------
+                // 2. Lane-Level Guidance Bar (Driving Mode Only)
+                // -----------------------------------------------------------------
+                int nextY = y0 + topCardH + 4;
+                if (hasLane) {
                     int laneH = 34;
                     drawLaneGuidanceBar(ctx, font, cachedLaneInfo, x0, nextY, cardW, laneH);
                     nextY += laneH + 4;
                 }
-            } else {
-                cachedLaneInfo = null;
-            }
 
-            // -----------------------------------------------------------------
-            // 3. Middle Colored Transfer Pill-Badge Strip + Sleek Progress Bar
-            // -----------------------------------------------------------------
-            int stripY = nextY;
-            int stripH = 31;
-            NavTheme.drawGlassPanel(ctx, x0, stripY, cardW, stripH, NavTheme.borderSubtle(), 0);
+                // -----------------------------------------------------------------
+                // 3. Middle Colored Transfer Pill-Badge Strip + Sleek Progress Bar
+                // -----------------------------------------------------------------
+                int stripY = nextY;
+                NavTheme.drawGlassPanel(ctx, x0, stripY, cardW, stripH, NavTheme.borderSubtle(), 0);
 
-            int pct = (int) Math.round(Math.max(0.0, Math.min(1.0, readout.progress)) * 100.0);
-            String pctStr = pct + "%";
-            int pctW = font.width(pctStr);
-            NavTheme.drawText(ctx, font, pctStr, x0 + cardW - 8 - pctW, stripY + 7, NavTheme.textGreen());
+                int pct = (int) Math.round(Math.max(0.0, Math.min(1.0, readout.progress)) * 100.0);
+                String pctStr = pct + "%";
+                int pctW = font.width(pctStr);
+                NavTheme.drawText(ctx, font, pctStr, x0 + cardW - 8 - pctW, stripY + 7, NavTheme.textGreen());
 
-            // Colored capsule pill badges for each leg
-            drawLegPillChain(ctx, font, session, x0 + 8, stripY + 5, cardW - 22 - pctW);
+                // Colored capsule pill badges for each leg
+                drawLegPillChain(ctx, font, session, x0 + 8, stripY + 5, cardW - 22 - pctW);
 
-            // Rounded glossy progress bar
-            int accentCol = readout.lineColor != 0 ? readout.lineColor : NavTheme.ACCENT_EMERALD;
-            NavTheme.drawProgressBar(ctx, x0 + 8, stripY + 22, cardW - 16, 4, readout.progress, accentCol);
+                // Rounded glossy progress bar
+                int accentCol = readout.lineColor != 0 ? readout.lineColor : NavTheme.ACCENT_EMERALD;
+                NavTheme.drawProgressBar(ctx, x0 + 8, stripY + 22, cardW - 16, 4, readout.progress, accentCol);
 
-            nextY = stripY + stripH + 4;
+                nextY = stripY + stripH + 4;
 
-            // -----------------------------------------------------------------
-            // 3. Dedicated "下一站 / 即将动作" Floating Sub-Pill (when relevant)
-            // -----------------------------------------------------------------
-            String cueTag = null;
-            String cueText = null;
-            int cueColor = NavTheme.ACCENT_CYAN;
-
-            if (readout.state != NavReadout.State.ARRIVED) {
-                if (readout.hint != null && !readout.hint.isEmpty()) {
-                    cueTag = I18n.tr("metronav.hud.cue_tip");
-                    cueText = readout.hint;
-                    cueColor = NavTheme.SIGN_AMBER;
-                } else if (!turnHint.isEmpty()) {
-                    cueTag = I18n.tr("metronav.hud.cue_turn");
-                    cueText = turnHint;
-                    cueColor = NavTheme.SIGN_AMBER;
-                } else if (readout.nextLabel != null && !readout.nextLabel.isEmpty()) {
-                    cueTag = I18n.tr(readout.state == NavReadout.State.TRANSIT ? "metronav.hud.cue_next_station" : "metronav.hud.cue_next_step");
-                    cueText = readout.nextLabel;
-                    cueColor = readout.lineColor != 0 ? readout.lineColor : NavTheme.SIGN_BLUE;
-                } else {
-                    String transfer = session.upcomingTransfer();
-                    if (transfer != null && !transfer.isEmpty()) {
-                        cueTag = I18n.tr("metronav.hud.cue_transfer");
-                        cueText = transfer;
-                        cueColor = NavTheme.SIGN_BLUE;
-                    }
+                // -----------------------------------------------------------------
+                // 4. Dedicated "下一站 / 即将动作" Floating Sub-Pill (when relevant)
+                // -----------------------------------------------------------------
+                if (hasCue) {
+                    int cueH = 19;
+                    NavTheme.drawGlassPanel(ctx, x0, nextY, cardW, cueH, NavTheme.borderSubtle(), 0);
+                    int tagW = NavTheme.drawPillBadge(ctx, font, cueTag, x0 + 6, nextY + 3, cueColor);
+                    NavTheme.drawText(ctx, font,
+                            NavTheme.truncate(font, cueText, cardW - tagW - 18),
+                            x0 + 11 + tagW, nextY + 5, NavTheme.textPrimary());
+                    nextY += cueH + 4;
                 }
-            }
 
-            if (cueTag != null && cueText != null && !cueText.isEmpty()) {
-                int cueH = 19;
-                NavTheme.drawGlassPanel(ctx, x0, nextY, cardW, cueH, NavTheme.borderSubtle(), 0);
-                int tagW = NavTheme.drawPillBadge(ctx, font, cueTag, x0 + 6, nextY + 3, cueColor);
-                NavTheme.drawText(ctx, font,
-                        NavTheme.truncate(font, cueText, cardW - tagW - 18),
-                        x0 + 11 + tagW, nextY + 5, NavTheme.textPrimary());
-                nextY += cueH + 4;
-            }
+                // -----------------------------------------------------------------
+                // 5. Bottom Telemetry, ETA Clock, Speedometer & [N] Map Keycap Bar
+                // -----------------------------------------------------------------
+                NavTheme.drawGlassPanel(ctx, x0, nextY, cardW, botH, NavTheme.borderSubtle(), 0);
 
-            // -----------------------------------------------------------------
-            // 4. Bottom Telemetry, ETA Clock, Speedometer & [N] Map Keycap Bar
-            // -----------------------------------------------------------------
-            int botH = 21;
-            NavTheme.drawGlassPanel(ctx, x0, nextY, cardW, botH, NavTheme.borderSubtle(), 0);
+                double remSec = session.remainingSeconds(px, py, pz);
+                String etaClock = NavTheme.formatEtaClock(remSec);
+                String etaText = readout.state == NavReadout.State.ARRIVED
+                        ? I18n.tr("metronav.hud.eta_arrived")
+                        : I18n.tr("metronav.hud.eta_line", etaClock, NavText.duration(remSec));
+                NavTheme.drawText(ctx, font, etaText, x0 + 8, nextY + 7, NavTheme.textGreen());
 
-            double remSec = session.remainingSeconds(px, py, pz);
-            String etaClock = NavTheme.formatEtaClock(remSec);
-            String etaText = readout.state == NavReadout.State.ARRIVED
-                    ? I18n.tr("metronav.hud.eta_arrived")
-                    : I18n.tr("metronav.hud.eta_line", etaClock, NavText.duration(remSec));
-            NavTheme.drawText(ctx, font, etaText, x0 + 8, nextY + 7, NavTheme.textGreen());
+                // Keycap pill [N] on far right
+                String mapKey = I18n.tr("metronav.hud.map_key");
+                int mkW = font.width(mapKey) + 8;
+                int mkX = x0 + cardW - 6 - mkW;
+                NavTheme.drawRoundedCard(ctx, mkX, nextY + 4, mkW, 13, NavTheme.bgCardInner(), NavTheme.borderSubtle());
+                NavTheme.drawText(ctx, font, mapKey, mkX + 4, nextY + 7, NavTheme.textAccent());
 
-            // Keycap pill [N] on far right
-            String mapKey = I18n.tr("metronav.hud.map_key");
-            int mkW = font.width(mapKey) + 8;
-            int mkX = x0 + cardW - 6 - mkW;
-            NavTheme.drawRoundedCard(ctx, mkX, nextY + 4, mkW, 13, NavTheme.bgCardInner(), NavTheme.borderSubtle());
-            NavTheme.drawText(ctx, font, mapKey, mkX + 4, nextY + 7, NavTheme.textAccent());
-
-            String speedStr = String.format(Locale.ROOT, "%.1fm/s", smoothSpeedMps);
-            String compassStr = NavTheme.cardinalHeading(yaw);
-            String midTele = speedStr + " · " + compassStr;
-            int mtW = font.width(midTele);
-            int teleX = mkX - 6 - mtW;
-            if (teleX > x0 + 10 + font.width(etaText)) {
-                NavTheme.drawText(ctx, font, midTele, teleX, nextY + 7, NavTheme.textSecondary());
+                String speedStr = String.format(Locale.ROOT, "%.1fm/s", smoothSpeedMps);
+                String compassStr = NavTheme.cardinalHeading(yaw);
+                String midTele = speedStr + " · " + compassStr;
+                int mtW = font.width(midTele);
+                int teleX = mkX - 6 - mtW;
+                if (teleX > x0 + 10 + font.width(etaText)) {
+                    NavTheme.drawText(ctx, font, midTele, teleX, nextY + 7, NavTheme.textSecondary());
+                }
+            } finally {
+                ctx.pose().popPose();
             }
 
             // -----------------------------------------------------------------
-            // 5. Top-Center Frosted-Glass Metro Arrival Alert Banner
+            // 6. Top-Center Frosted-Glass Metro Arrival Alert Banner (Always Unscaled Top-Center)
             // -----------------------------------------------------------------
             if (session.hasActiveAlert()) {
-                drawArrivalAlertBanner(ctx, font, session, client.getWindow().getGuiScaledWidth());
+                drawArrivalAlertBanner(ctx, font, session, screenW);
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    private static String pollLiveArrivalCue(NavigationSession session, NavReadout readout,
+                                             NavigationSession.Waypoint target, double px, double py, double pz) {
+        if (!MtrBridge.available() || readout.state == NavReadout.State.OFF_ROUTE) {
+            return null;
+        }
+        // Show next-train countdown when walking/driving to a boarding station or waiting on the platform
+        boolean showLive = false;
+        if (target != null && !target.isMetro()) {
+            showLive = session.upcomingStationIndex() > session.currentIndex();
+        } else if (readout.state == NavReadout.State.TRANSIT && target != null) {
+            NavigationSession.TransitCue tc = session.transitCue(px, py, pz);
+            showLive = tc != null && tc.phase == NavigationSession.TransitCue.Phase.RIDE
+                    && smoothSpeedMps < 1.5 && target.distanceTo(px, pz) <= Math.max(60.0, target.radius * 1.5);
+        }
+        if (!showLive) {
+            cachedLiveText = null;
+            cachedLiveStation = 0L;
+            return null;
+        }
+        long[] info = session.upcomingMetroBoardInfo();
+        if (info == null || info[0] == 0L) {
+            return null;
+        }
+        long sid = info[0];
+        long rid = info[1];
+        long now = System.currentTimeMillis();
+        if (sid != cachedLiveStation || now - lastLivePollMs >= 500L) {
+            cachedLiveStation = sid;
+            lastLivePollMs = now;
+            cachedLiveText = formatLiveArrivalFromMtr(sid, rid, session.upcomingMetroLineName());
+        }
+        return cachedLiveText;
+    }
+
+    /** Isolated helper so MtrLiveTracker is never loaded unless MtrBridge.available() is true. */
+    private static String formatLiveArrivalFromMtr(long sid, long rid, String preferLine) {
+        List<MtrLiveTracker.NextArrival> list = MtrLiveTracker.queryStationArrivals(sid, rid, preferLine, 1);
+        if (list.isEmpty()) {
+            cachedLiveColor = 0;
+            return null;
+        }
+        MtrLiveTracker.NextArrival a = list.get(0);
+        cachedLiveColor = a.routeColor != 0 ? NavTheme.opaque(a.routeColor) : NavTheme.SIGN_GREEN;
+        String line = NavText.lineName(a.routeName);
+        String plat = (a.platformName != null && !a.platformName.isEmpty())
+                ? I18n.tr("metronav.live.platform_tag", a.platformName) : "";
+        String eta = MtrLiveTracker.formatCountdown(a.etaSeconds, a.arrivingNow);
+        return I18n.tr("metronav.live.hud_arrival", line, plat, eta);
     }
 
     private static void drawArrivalAlertBanner(GuiGraphics ctx, Font font, NavigationSession session, int screenW) {

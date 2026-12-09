@@ -15,7 +15,9 @@ out/
 libs/*.jar
 !libs/.gitkeep
 
-# OS
+# OS & local media/helper scratch
 .DS_Store
 Thumbs.db
 *.log
+promo/
+tools/
