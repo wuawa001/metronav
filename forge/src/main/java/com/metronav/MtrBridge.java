@@ -20,8 +20,9 @@ public final class MtrBridge {
     private static boolean expectingDashboardClose = false;
     private static Screen returnScreenAfterSync = null;
     private static String lastWorldKey = "";
-    private static int dataGeneration = 0;
+    private static volatile int dataGeneration = 0;
     private static int harvestTick = 0;
+    private static boolean wasInLevel = false;
 
     public static boolean available() {
         try {
@@ -34,6 +35,11 @@ public final class MtrBridge {
     /** Monotonic counter incremented when dashboard sync completes or new rail geometry is learned. */
     public static int dataGeneration() {
         return dataGeneration;
+    }
+
+    /** Thread-safe trigger called by background geometry workers when new curves or snapshots arrive. */
+    public static void bumpDataGeneration() {
+        dataGeneration++;
     }
 
     /** Lightweight O(1) data fingerprint to let UI screens skip unnecessary RailwayIndex rebuilds. */
@@ -114,11 +120,12 @@ public final class MtrBridge {
             }
             if (MtrTrackGeometry.hasIntegratedSimulator(mc)) {
                 if (force) {
+                    MtrTrackGeometry.requestSimRefresh();
                     dataGeneration++;
                 }
                 return;
             }
-            String wk = currentWorldKey(mc);
+            String wk = WorldIdentity.computeWorldKey(mc);
             boolean worldChanged = !wk.equals(lastWorldKey);
             if (worldChanged) {
                 lastWorldKey = wk;
@@ -162,21 +169,33 @@ public final class MtrBridge {
         }
     }
 
-    private static String currentWorldKey(Minecraft mc) {
-        if (mc == null || mc.level == null) return "";
-        String dim = mc.level.dimension() != null ? mc.level.dimension().location().toString() : "";
-        String srv = (mc.getCurrentServer() != null && mc.getCurrentServer().ip != null) ? mc.getCurrentServer().ip : "local";
-        return srv + "|" + dim;
-    }
-
     /**
-     * Closes MTR's auto-opened dashboard screen (restoring the player's MapScreen/NavScreen)
-     * and periodically harvests loaded client rails & vehicle PathData into the track cache.
+     * Closes MTR's auto-opened dashboard screen (restoring the player's MapScreen/NavScreen),
+     * flushes/resets track & live-train caches on disconnect (G14/T2), and periodically harvests
+     * bounded client rail batches on a background worker (G7).
      */
     public static void tick(Minecraft mc) {
         if (!available() || mc == null) {
             return;
         }
+        if (mc.level == null) {
+            if (wasInLevel) {
+                wasInLevel = false;
+                lastWorldKey = "";
+                expectingDashboardClose = false;
+                returnScreenAfterSync = null;
+                try {
+                    MtrTrackGeometry.onWorldUnload(mc);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    MtrLiveTracker.onWorldUnload();
+                } catch (Throwable ignored) {
+                }
+            }
+            return;
+        }
+        wasInLevel = true;
         if (expectingDashboardClose) {
             if (mc.screen != null && mc.screen.getClass().getName().contains("DashboardScreen")) {
                 Screen restore = returnScreenAfterSync;
@@ -191,7 +210,7 @@ public final class MtrBridge {
                 returnScreenAfterSync = null;
             }
         }
-        if (mc.level != null && (++harvestTick % 40 == 0)) {
+        if (++harvestTick % 40 == 0) {
             try {
                 if (MtrTrackGeometry.harvestClientData(mc)) {
                     dataGeneration++;

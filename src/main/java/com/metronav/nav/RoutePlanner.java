@@ -105,7 +105,9 @@ public final class RoutePlanner {
                 if (l.isMetro()) {
                     long s0 = l.stationIds.isEmpty() ? 0L : l.stationIds.get(0);
                     long s1 = l.stationIds.isEmpty() ? 0L : l.stationIds.get(l.stationIds.size() - 1);
-                    sb.append("M:").append(l.routeId).append(':').append(s0).append('>').append(s1);
+                    // R14: Include intermediate stop hash so clockwise/counter-clockwise circular routes never collide
+                    sb.append("M:").append(l.routeId).append(':').append(s0).append('>').append(s1)
+                            .append('#').append(l.stationIds.size()).append(':').append(l.stationIds.hashCode());
                 } else if (l.isDrive()) {
                     sb.append('D');
                 } else {
@@ -509,34 +511,49 @@ public final class RoutePlanner {
         final RailwayIndex.StationNode dest;
         final Plan metro;
         final double estTotalSec;
+        final double score;
 
-        MetroCandidate(RailwayIndex.StationNode origin, RailwayIndex.StationNode dest, Plan metro, double estTotalSec) {
+        MetroCandidate(RailwayIndex.StationNode origin, RailwayIndex.StationNode dest, Plan metro,
+                       double estTotalSec, double score) {
             this.origin = origin;
             this.dest = dest;
             this.metro = metro;
             this.estTotalSec = estTotalSec;
+            this.score = score;
         }
+    }
+
+    /** Shared road-path cache between planMixed and planMixedAlternatives to eliminate duplicate searches (R4). */
+    private static final class MixedContext {
+        Plan primary;
+        Plan pureDirectPlan; // pure walk or pure drive plan computed during primary evaluation
+        final Map<Long, List<double[]>> oWalkCache = new HashMap<>();
+        final Map<Long, List<double[]>> dWalkCache = new HashMap<>();
+        final Map<Long, List<double[]>> oDriveCache = new HashMap<>();
+        final Map<Long, List<double[]>> dDriveCache = new HashMap<>();
     }
 
     /** 在起终点 600 格内至多 3×3 候选车站组合中选出综合最优的可达地铁方案。 */
     private static MetroCandidate bestMetroCandidate(RailwayIndex index, double px, double pz,
                                                      double dx, double dz, double accessSpeed, MetroNavConfig cfg) {
-        return bestMetroCandidate(index, px, pz, dx, dz, accessSpeed, cfg, cfg.transferPenaltySeconds, 1.0);
+        List<MetroCandidate> top = topMetroCandidates(index, px, pz, dx, dz, accessSpeed, cfg,
+                cfg.transferPenaltySeconds, 1.0, 1);
+        return top.isEmpty() ? null : top.get(0);
     }
 
-    private static MetroCandidate bestMetroCandidate(RailwayIndex index, double px, double pz,
-                                                     double dx, double dz, double accessSpeed, MetroNavConfig cfg,
-                                                     double searchTransferPenalty, double accessWeight) {
+    /** Returns up to maxK distinct metro candidates sorted by weighted score (R3). */
+    private static List<MetroCandidate> topMetroCandidates(RailwayIndex index, double px, double pz,
+                                                           double dx, double dz, double accessSpeed, MetroNavConfig cfg,
+                                                           double searchTransferPenalty, double accessWeight, int maxK) {
         List<RailwayIndex.StationNode> origins = nearestStations(index, px, pz, 600.0, 3);
         List<RailwayIndex.StationNode> dests = nearestStations(index, dx, dz, 600.0, 3);
-        if (origins.isEmpty() || dests.isEmpty()) {
-            return null;
+        if (origins.isEmpty() || dests.isEmpty() || maxK <= 0) {
+            return Collections.emptyList();
         }
         double sp = Math.max(2.0, accessSpeed);
         double aw = Math.max(0.5, accessWeight);
         double extraTransferBias = Math.max(0.0, searchTransferPenalty - cfg.transferPenaltySeconds);
-        MetroCandidate best = null;
-        double bestScore = Double.POSITIVE_INFINITY;
+        List<MetroCandidate> all = new ArrayList<>();
         for (RailwayIndex.StationNode o : origins) {
             double d1 = Math.hypot(o.x - px, o.z - pz);
             for (RailwayIndex.StationNode d : dests) {
@@ -549,14 +566,24 @@ public final class RoutePlanner {
                     continue;
                 }
                 double realEst = mp.estSeconds + (d1 + d2) / sp;
-                double score = mp.estSeconds + mp.transferCount() * extraTransferBias + ((d1 + d2) / sp) * aw;
-                if (best == null || score < bestScore) {
-                    bestScore = score;
-                    best = new MetroCandidate(o, d, mp, realEst);
-                }
+                // R3: Apply extra walking weight (aw - 1) to out-of-station walk transfers as well as access/egress
+                double extraWalkXferSec = (mp.walkTransferMeters / Math.max(0.5, cfg.walkSpeedMps)) * Math.max(0.0, aw - 1.0);
+                double score = mp.estSeconds + mp.transferCount() * extraTransferBias
+                        + ((d1 + d2) / sp) * aw + extraWalkXferSec;
+                all.add(new MetroCandidate(o, d, mp, realEst, score));
             }
         }
-        return best;
+        all.sort(Comparator.comparingDouble(c -> c.score));
+        List<MetroCandidate> distinct = new ArrayList<>(Math.min(maxK, all.size()));
+        Set<String> seenMetroSigs = new HashSet<>();
+        for (MetroCandidate c : all) {
+            String sig = c.origin.id + ">" + c.dest.id + "|" + c.metro.routeSignature();
+            if (seenMetroSigs.add(sig)) {
+                distinct.add(c);
+                if (distinct.size() >= maxK) break;
+            }
+        }
+        return distinct;
     }
 
     /** 组装起终点步行 + 地铁联运 Plan（用于多方案生成，复用真实步行路网并缓存首末段）。 */
@@ -617,14 +644,17 @@ public final class RoutePlanner {
 
     /**
      * 计算多套不重复的出行对比方案（至多 3 套）：
-     * - 步行+地铁模式：最快推荐 / 少换乘 / 少步行
-     * - 车道驾车模式：自动推荐（P+R 联运或全程驾车） + 另一套对比方案
+     * - R1: "最快推荐" 永远是所有输出方案里预计耗时最短的方案
+     * - R2: 主方案纯步行（0 换乘）时绝不输出换乘更多的 "少换乘" 方案
+     * - R3: 每种策略从 top-6 候选中选首个不重复方案
+     * - R4: 完整复用 primary 阶段已算好的步行/驾车路网结果，避免重复寻路
      */
     public static List<Plan> planMixedAlternatives(RailwayIndex index, ClientLevel level,
                                                    double px, double py, double pz,
                                                    double dx, double dy, double dz, MetroNavConfig cfg) {
         List<Plan> out = new ArrayList<>();
-        Plan primary = planMixed(index, level, px, py, pz, dx, dy, dz, cfg);
+        MixedContext ctx = computePrimaryWithContext(index, level, px, py, pz, dx, dy, dz, cfg);
+        Plan primary = ctx.primary;
         if (primary == null || primary.legs.isEmpty()) {
             return out;
         }
@@ -639,136 +669,192 @@ public final class RoutePlanner {
 
         RailwayIndex.StationNode exactDestStation = index.nearest(dx, dy, dz, 45);
         if (cfg.driveMode) {
-            boolean primaryHasMetro = false;
-            for (Leg l : primary.legs) {
-                if (l.isMetro()) {
-                    primaryHasMetro = true;
-                    break;
-                }
-            }
-            if (primaryHasMetro) {
-                List<double[]> drivePts = WalkPlanner.drivePath(level, px, py, pz, dx, dy, dz);
-                double driveDist = WalkPlanner.pathLength(drivePts);
-                double driveSpeed = Math.max(4.0, cfg.driveSpeedMps);
-                Plan pureDrive = new Plan();
-                pureDrive.unreachable = false;
+            boolean primaryHasMetro = hasMetroLeg(primary);
+            if (primaryHasMetro && ctx.pureDirectPlan != null) {
+                Plan pureDrive = ctx.pureDirectPlan;
                 pureDrive.strategyKey = "metronav.route.opt.pure_drive";
-                pureDrive.destX = dx;
-                pureDrive.destY = dy;
-                pureDrive.destZ = dz;
-                if (exactDestStation != null) {
-                    pureDrive.destinationName = exactDestStation.name;
-                    pureDrive.destStationId = exactDestStation.id;
-                }
-                Leg dl = new Leg();
-                dl.kind = DRIVE;
-                dl.name = I18n.tr("metronav.nav.drive_title");
-                dl.color = DRIVE_COLOR;
-                dl.speed = driveSpeed;
-                dl.points.addAll(drivePts);
-                dl.distance = driveDist;
-                pureDrive.legs.add(dl);
-                pureDrive.estSeconds = driveDist / driveSpeed;
-                pureDrive.totalDistance = driveDist;
                 if (seen.add(pureDrive.routeSignature())) {
-                    out.add(pureDrive);
+                    // R1: Guarantee "Fastest" tab is never slower than "Pure Drive"
+                    if (pureDrive.estSeconds + 1.0 < primary.estSeconds) {
+                        pureDrive.strategyKey = "metronav.route.opt.fastest";
+                        primary.strategyKey = "metronav.route.opt.metro_pr";
+                        out.set(0, pureDrive);
+                        out.add(primary);
+                    } else {
+                        out.add(pureDrive);
+                    }
                 }
-            } else if (Math.hypot(dx - px, dz - pz) >= 220.0) {
+            } else if (!primaryHasMetro && Math.hypot(dx - px, dz - pz) >= 220.0) {
                 double driveSpeed = Math.max(4.0, cfg.driveSpeedMps);
-                MetroCandidate mc = bestMetroCandidate(index, px, pz, dx, dz, driveSpeed, cfg);
-                if (mc != null && mc.estTotalSec <= primary.estSeconds * 1.45 + 60.0) {
-                    List<double[]> d1Pts = WalkPlanner.drivePath(level, px, py, pz, mc.origin.x, mc.origin.y, mc.origin.z);
-                    double d1Dist = WalkPlanner.pathLength(d1Pts);
-                    boolean lastWalk = Math.hypot(dx - mc.dest.x, dz - mc.dest.z) <= 45.0;
-                    List<double[]> d2Pts = lastWalk
-                            ? WalkPlanner.path(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz)
-                            : WalkPlanner.drivePath(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz);
-                    double d2Dist = WalkPlanner.pathLength(d2Pts);
-                    double egressSpeed = lastWalk ? Math.max(2.0, cfg.walkSpeedMps) : driveSpeed;
-                    Plan pr = new Plan();
-                    pr.unreachable = false;
-                    pr.strategyKey = "metronav.route.opt.metro_pr";
-                    pr.destX = dx;
-                    pr.destY = dy;
-                    pr.destZ = dz;
-                    if (exactDestStation != null) {
-                        pr.destinationName = exactDestStation.name;
-                        pr.destStationId = exactDestStation.id;
-                    }
-                    if (d1Pts.size() >= 2 && d1Dist >= 8.0) {
-                        Leg l1 = new Leg();
-                        l1.kind = DRIVE;
-                        l1.name = I18n.tr("metronav.plan.drive_to", mc.origin.name);
-                        l1.color = DRIVE_COLOR;
-                        l1.speed = driveSpeed;
-                        l1.points.addAll(d1Pts);
-                        l1.distance = d1Dist;
-                        pr.legs.add(l1);
-                    }
-                    pr.legs.addAll(mc.metro.legs);
-                    if (d2Pts.size() >= 2 && d2Dist >= 8.0) {
-                        Leg l2 = new Leg();
-                        l2.kind = lastWalk ? WALK : DRIVE;
-                        l2.name = I18n.tr(lastWalk ? "metronav.plan.walk_to_dest" : "metronav.plan.drive_to_dest");
-                        l2.color = lastWalk ? WALK_COLOR : DRIVE_COLOR;
-                        l2.speed = egressSpeed;
-                        l2.points.addAll(d2Pts);
-                        l2.distance = d2Dist;
-                        pr.legs.add(l2);
-                    }
-                    pr.estSeconds = mc.metro.estSeconds + d1Dist / driveSpeed + d2Dist / egressSpeed;
-                    pr.totalDistance = mc.metro.totalDistance + d1Dist + d2Dist;
-                    if (seen.add(pr.routeSignature())) {
-                        out.add(pr);
+                List<MetroCandidate> cands = topMetroCandidates(index, px, pz, dx, dz, driveSpeed, cfg,
+                        cfg.transferPenaltySeconds, 1.0, 3);
+                for (MetroCandidate mc : cands) {
+                    if (mc.estTotalSec > primary.estSeconds * 1.45 + 60.0) continue;
+                    Plan pr = assembleDriveMetroPlan(level, px, py, pz, dx, dy, dz, mc, exactDestStation, cfg,
+                            "metronav.route.opt.metro_pr", ctx.oDriveCache, ctx.dDriveCache, ctx.dWalkCache);
+                    if (pr != null && seen.add(pr.routeSignature())) {
+                        if (pr.estSeconds + 1.0 < primary.estSeconds) {
+                            pr.strategyKey = "metronav.route.opt.fastest";
+                            primary.strategyKey = "metronav.route.opt.pure_drive";
+                            out.set(0, pr);
+                            out.add(primary);
+                        } else {
+                            out.add(pr);
+                        }
+                        break;
                     }
                 }
             }
             return out;
         }
 
+        // Walk + Metro mode (R1: ensure "Fastest" is strictly fastest if pure walk beat metro)
+        if (hasMetroLeg(primary) && ctx.pureDirectPlan != null && ctx.pureDirectPlan.estSeconds + 1.0 < primary.estSeconds) {
+            Plan pureWalk = ctx.pureDirectPlan;
+            pureWalk.strategyKey = "metronav.route.opt.fastest";
+            primary.strategyKey = "metronav.route.opt.less_walk";
+            if (seen.add(pureWalk.routeSignature())) {
+                out.set(0, pureWalk);
+                out.add(primary);
+                primary = pureWalk;
+            }
+        }
+
         double walkSpeed = Math.max(0.5, cfg.walkSpeedMps);
-        Map<Long, List<double[]>> oCache = new HashMap<>();
-        Map<Long, List<double[]>> dCache = new HashMap<>();
-        boolean primaryHasMetro = false;
-        for (Leg l : primary.legs) {
-            if (l.isMetro()) {
-                primaryHasMetro = true;
-                break;
+        boolean primaryHasMetro = hasMetroLeg(primary);
+
+        // Strategy 2: Less Transfers (R2: only when primary itself has metro transfers; R3: scan top-6 candidates)
+        if (primaryHasMetro && primary.transferCount() > 0 && out.size() < 3) {
+            double highTransferPen = Math.max(cfg.transferPenaltySeconds * 4.0, 720.0);
+            List<MetroCandidate> lessXferCands = topMetroCandidates(index, px, pz, dx, dz, walkSpeed, cfg,
+                    highTransferPen, 1.0, 6);
+            for (MetroCandidate mc : lessXferCands) {
+                if (mc.metro.transferCount() >= primary.transferCount()) {
+                    continue;
+                }
+                Plan alt = assembleWalkMetroPlan(level, px, py, pz, dx, dy, dz, mc, exactDestStation, cfg,
+                        "metronav.route.opt.less_transfer", ctx.oWalkCache, ctx.dWalkCache);
+                if (alt != null && alt.estSeconds <= primary.estSeconds * 1.75 + 120.0
+                        && alt.transferCount() < primary.transferCount()
+                        && seen.add(alt.routeSignature())) {
+                    out.add(alt);
+                    break;
+                }
             }
         }
 
-        // Strategy 2: Less Transfers (heavily penalize transfers to surface 0-transfer or fewer-transfer paths)
-        double highTransferPen = Math.max(cfg.transferPenaltySeconds * 4.0, 720.0);
-        MetroCandidate mcLessXfer = bestMetroCandidate(index, px, pz, dx, dz, walkSpeed, cfg, highTransferPen, 1.0);
-        if (mcLessXfer != null) {
-            Plan alt = assembleWalkMetroPlan(level, px, py, pz, dx, dy, dz, mcLessXfer, exactDestStation, cfg,
-                    "metronav.route.opt.less_transfer", oCache, dCache);
-            if (alt != null && alt.estSeconds <= primary.estSeconds * 1.75 + 120.0
-                    && (!primaryHasMetro || alt.transferCount() < primary.transferCount())
-                    && seen.add(alt.routeSignature())) {
-                out.add(alt);
+        // Strategy 3: Less Walking (3x weight on access/egress walk; R3: scan top-6 candidates)
+        if (out.size() < 3) {
+            List<MetroCandidate> lessWalkCands = topMetroCandidates(index, px, pz, dx, dz, walkSpeed, cfg,
+                    cfg.transferPenaltySeconds, 3.0, 6);
+            for (MetroCandidate mc : lessWalkCands) {
+                Plan alt = assembleWalkMetroPlan(level, px, py, pz, dx, dy, dz, mc, exactDestStation, cfg,
+                        "metronav.route.opt.less_walk", ctx.oWalkCache, ctx.dWalkCache);
+                if (alt != null && alt.estSeconds <= primary.estSeconds * 1.85 + 120.0
+                        && alt.walkDistance() + 30.0 < primary.walkDistance()
+                        && seen.add(alt.routeSignature())) {
+                    out.add(alt);
+                    break;
+                }
             }
         }
 
-        // Strategy 3: Less Walking (3x weight on access/egress walk -> boards/alights at closest stations)
-        MetroCandidate mcLessWalk = bestMetroCandidate(index, px, pz, dx, dz, walkSpeed, cfg, cfg.transferPenaltySeconds, 3.0);
-        if (mcLessWalk != null && out.size() < 3) {
-            Plan alt = assembleWalkMetroPlan(level, px, py, pz, dx, dy, dz, mcLessWalk, exactDestStation, cfg,
-                    "metronav.route.opt.less_walk", oCache, dCache);
-            if (alt != null && alt.estSeconds <= primary.estSeconds * 1.85 + 120.0
-                    && alt.walkDistance() + 30.0 < primary.walkDistance()
-                    && seen.add(alt.routeSignature())) {
-                out.add(alt);
+        // R1 final invariant: if any alternative turned out strictly faster than out.get(0), promote it to Fastest
+        int fastestIdx = 0;
+        for (int i = 1; i < out.size(); i++) {
+            if (out.get(i).estSeconds + 1.0 < out.get(fastestIdx).estSeconds) {
+                fastestIdx = i;
             }
+        }
+        if (fastestIdx > 0) {
+            Plan best = out.remove(fastestIdx);
+            Plan oldFirst = out.get(0);
+            String swappedKey = best.strategyKey;
+            best.strategyKey = "metronav.route.opt.fastest";
+            if ("metronav.route.opt.fastest".equals(oldFirst.strategyKey)) {
+                oldFirst.strategyKey = (swappedKey != null && !"metronav.route.opt.fastest".equals(swappedKey))
+                        ? swappedKey : "metronav.route.opt.less_walk";
+            }
+            out.add(0, best);
         }
 
         return out;
+    }
+
+    private static boolean hasMetroLeg(Plan plan) {
+        if (plan == null) return false;
+        for (Leg l : plan.legs) {
+            if (l.isMetro()) return true;
+        }
+        return false;
+    }
+
+    private static Plan assembleDriveMetroPlan(ClientLevel level, double px, double py, double pz,
+                                               double dx, double dy, double dz,
+                                               MetroCandidate mc, RailwayIndex.StationNode exactDestStation,
+                                               MetroNavConfig cfg, String strategyKey,
+                                               Map<Long, List<double[]>> oDriveCache,
+                                               Map<Long, List<double[]>> dDriveCache,
+                                               Map<Long, List<double[]>> dWalkCache) {
+        if (mc == null || mc.metro == null || mc.metro.legs.isEmpty()) return null;
+        double driveSpeed = Math.max(4.0, cfg.driveSpeedMps);
+        List<double[]> d1Pts = oDriveCache.computeIfAbsent(mc.origin.id,
+                id -> WalkPlanner.drivePath(level, px, py, pz, mc.origin.x, mc.origin.y, mc.origin.z));
+        double d1Dist = WalkPlanner.pathLength(d1Pts);
+        boolean lastWalk = Math.hypot(dx - mc.dest.x, dz - mc.dest.z) <= 45.0;
+        List<double[]> d2Pts = lastWalk
+                ? dWalkCache.computeIfAbsent(mc.dest.id, id -> WalkPlanner.path(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz))
+                : dDriveCache.computeIfAbsent(mc.dest.id, id -> WalkPlanner.drivePath(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz));
+        double d2Dist = WalkPlanner.pathLength(d2Pts);
+        double egressSpeed = lastWalk ? Math.max(2.0, cfg.walkSpeedMps) : driveSpeed;
+
+        Plan pr = new Plan();
+        pr.unreachable = false;
+        pr.strategyKey = strategyKey;
+        pr.destX = dx;
+        pr.destY = dy;
+        pr.destZ = dz;
+        if (exactDestStation != null) {
+            pr.destinationName = exactDestStation.name;
+            pr.destStationId = exactDestStation.id;
+        }
+        if (d1Pts.size() >= 2 && d1Dist >= 8.0) {
+            Leg l1 = new Leg();
+            l1.kind = DRIVE;
+            l1.name = I18n.tr("metronav.plan.drive_to", mc.origin.name);
+            l1.color = DRIVE_COLOR;
+            l1.speed = driveSpeed;
+            l1.points.addAll(d1Pts);
+            l1.distance = d1Dist;
+            pr.legs.add(l1);
+        }
+        pr.legs.addAll(mc.metro.legs);
+        if (d2Pts.size() >= 2 && d2Dist >= 8.0) {
+            Leg l2 = new Leg();
+            l2.kind = lastWalk ? WALK : DRIVE;
+            l2.name = I18n.tr(lastWalk ? "metronav.plan.walk_to_dest" : "metronav.plan.drive_to_dest");
+            l2.color = lastWalk ? WALK_COLOR : DRIVE_COLOR;
+            l2.speed = egressSpeed;
+            l2.points.addAll(d2Pts);
+            l2.distance = d2Dist;
+            pr.legs.add(l2);
+        }
+        pr.estSeconds = mc.metro.estSeconds + d1Dist / driveSpeed + d2Dist / egressSpeed;
+        pr.totalDistance = mc.metro.totalDistance + d1Dist + d2Dist;
+        return pr;
     }
 
     /** Mixed plan: walking/driving to/from stations + metro in between. Always returns a plan. */
     public static Plan planMixed(RailwayIndex index, ClientLevel level,
                                  double px, double py, double pz,
                                  double dx, double dy, double dz, MetroNavConfig cfg) {
+        return computePrimaryWithContext(index, level, px, py, pz, dx, dy, dz, cfg).primary;
+    }
+
+    private static MixedContext computePrimaryWithContext(RailwayIndex index, ClientLevel level,
+                                                          double px, double py, double pz,
+                                                          double dx, double dy, double dz, MetroNavConfig cfg) {
+        MixedContext ctx = new MixedContext();
         Plan plan = new Plan();
         plan.unreachable = false;
         plan.destX = dx;
@@ -782,60 +868,25 @@ public final class RoutePlanner {
         }
         double directDist = Math.hypot(dx - px, dz - pz);
 
-        // 车道级驾车导航模式：支持纯驾车，跨城长距且地铁更快时自动规划「驾车接驳 -> 地铁 -> 末段驾车/步行」联运
+        // 车道级驾车导航模式：支持纯驾车，跨城长距且地铁联运确实更快时才选联运 (R1/R4)
         if (cfg.driveMode) {
             List<double[]> drivePts = WalkPlanner.drivePath(level, px, py, pz, dx, dy, dz);
             RoadGraph.Result driveRoad = WalkPlanner.lastRoad();
-            plan.viaRoads = driveRoad != null;
             double driveDist = WalkPlanner.pathLength(drivePts);
-            plan.roadExtraMeters = walkDist0(driveDist, px, pz, dx, dz, driveRoad);
             double driveSpeed = Math.max(4.0, cfg.driveSpeedMps);
             double driveSec = driveDist / driveSpeed;
 
-            if (directDist >= 220.0) {
-                MetroCandidate mc = bestMetroCandidate(index, px, pz, dx, dz, driveSpeed, cfg);
-                if (mc != null && mc.estTotalSec <= driveSec * 1.15) {
-                    List<double[]> d1Pts = WalkPlanner.drivePath(level, px, py, pz, mc.origin.x, mc.origin.y, mc.origin.z);
-                    double d1Dist = WalkPlanner.pathLength(d1Pts);
-                    double d2Straight = Math.hypot(dx - mc.dest.x, dz - mc.dest.z);
-                    boolean lastWalk = d2Straight <= 45.0;
-                    List<double[]> d2Pts = lastWalk
-                            ? WalkPlanner.path(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz)
-                            : WalkPlanner.drivePath(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz);
-                    double d2Dist = WalkPlanner.pathLength(d2Pts);
-                    double egressSpeed = lastWalk ? Math.max(2.0, cfg.walkSpeedMps) : driveSpeed;
-                    double metroTotalSec = mc.metro.estSeconds + d1Dist / driveSpeed + d2Dist / egressSpeed;
-                    if (metroTotalSec <= driveSec * 1.18) {
-                        if (d1Pts.size() >= 2 && d1Dist >= 8.0) {
-                            Leg l1 = new Leg();
-                            l1.kind = DRIVE;
-                            l1.name = I18n.tr("metronav.plan.drive_to", mc.origin.name);
-                            l1.color = DRIVE_COLOR;
-                            l1.speed = driveSpeed;
-                            l1.points.addAll(d1Pts);
-                            l1.distance = d1Dist;
-                            plan.legs.add(l1);
-                        }
-                        plan.legs.addAll(mc.metro.legs);
-                        if (d2Pts.size() >= 2 && d2Dist >= 8.0) {
-                            Leg l2 = new Leg();
-                            l2.kind = lastWalk ? WALK : DRIVE;
-                            l2.name = I18n.tr(lastWalk ? "metronav.plan.walk_to_dest" : "metronav.plan.drive_to_dest");
-                            l2.color = lastWalk ? WALK_COLOR : DRIVE_COLOR;
-                            l2.speed = egressSpeed;
-                            l2.points.addAll(d2Pts);
-                            l2.distance = d2Dist;
-                            plan.legs.add(l2);
-                        }
-                        plan.estSeconds = metroTotalSec;
-                        plan.totalDistance = mc.metro.totalDistance + d1Dist + d2Dist;
-                        plan.decisionNote = I18n.tr("metronav.plan.drive_metro_note",
-                                NavText.duration(metroTotalSec), NavText.duration(driveSec));
-                        return plan;
-                    }
-                }
+            Plan pureDrive = new Plan();
+            pureDrive.unreachable = false;
+            pureDrive.destX = dx;
+            pureDrive.destY = dy;
+            pureDrive.destZ = dz;
+            if (exactDestStation != null) {
+                pureDrive.destinationName = exactDestStation.name;
+                pureDrive.destStationId = exactDestStation.id;
             }
-
+            pureDrive.viaRoads = driveRoad != null;
+            pureDrive.roadExtraMeters = walkDist0(driveDist, px, pz, dx, dz, driveRoad);
             Leg dl = new Leg();
             dl.kind = DRIVE;
             dl.name = I18n.tr("metronav.nav.drive_title");
@@ -843,13 +894,39 @@ public final class RoutePlanner {
             dl.speed = driveSpeed;
             dl.points.addAll(drivePts);
             dl.distance = driveDist;
-            plan.legs.add(dl);
-            plan.estSeconds = driveSec;
-            plan.totalDistance = driveDist;
-            plan.decisionNote = plan.viaRoads
+            pureDrive.legs.add(dl);
+            pureDrive.estSeconds = driveSec;
+            pureDrive.totalDistance = driveDist;
+            pureDrive.decisionNote = pureDrive.viaRoads
                     ? I18n.tr(driveRoad.vehicle ? "metronav.plan.wide_road" : "metronav.plan.road_avoid", NavText.distance(driveDist))
                     : I18n.tr("metronav.plan.beyond_loaded");
-            return plan;
+            ctx.pureDirectPlan = pureDrive;
+
+            if (directDist >= 220.0) {
+                // R13: Generous pre-screen over top-3 candidates so real-road detours never drop valid P+R early
+                List<MetroCandidate> prCands = topMetroCandidates(index, px, pz, dx, dz, driveSpeed, cfg,
+                        cfg.transferPenaltySeconds, 1.0, 3);
+                Plan bestPr = null;
+                for (MetroCandidate mc : prCands) {
+                    if (mc.estTotalSec > driveSec * 1.35 + 30.0) continue;
+                    Plan pr = assembleDriveMetroPlan(level, px, py, pz, dx, dy, dz, mc, exactDestStation, cfg,
+                            "metronav.route.opt.fastest", ctx.oDriveCache, ctx.dDriveCache, ctx.dWalkCache);
+                    if (pr != null && (bestPr == null || pr.estSeconds < bestPr.estSeconds)) {
+                        bestPr = pr;
+                    }
+                }
+                // R1 / R13: Unified criterion — pick P+R as Fastest iff genuinely faster or equal to pure drive
+                if (bestPr != null && bestPr.estSeconds <= driveSec) {
+                    bestPr.viaRoads = pureDrive.viaRoads;
+                    bestPr.roadExtraMeters = pureDrive.roadExtraMeters;
+                    bestPr.decisionNote = I18n.tr("metronav.plan.drive_metro_note",
+                            NavText.duration(bestPr.estSeconds), NavText.duration(driveSec));
+                    ctx.primary = bestPr;
+                    return ctx;
+                }
+            }
+            ctx.primary = pureDrive;
+            return ctx;
         }
 
         List<double[]> walkPts = WalkPlanner.path(level, px, py, pz, dx, dy, dz);
@@ -859,6 +936,30 @@ public final class RoutePlanner {
         plan.roadExtraMeters = walkDist0(walkDist, px, pz, dx, dz, walkRoad);
         double walkSpeed = Math.max(0.5, cfg.walkSpeedMps);
         double walkSec = walkDist / walkSpeed;
+
+        // Cache reusable pure-walk plan for R1/R4
+        Plan pureWalk = new Plan();
+        pureWalk.unreachable = false;
+        pureWalk.destX = dx;
+        pureWalk.destY = dy;
+        pureWalk.destZ = dz;
+        if (exactDestStation != null) {
+            pureWalk.destinationName = exactDestStation.name;
+            pureWalk.destStationId = exactDestStation.id;
+        }
+        pureWalk.viaRoads = plan.viaRoads;
+        pureWalk.roadExtraMeters = plan.roadExtraMeters;
+        Leg pwl = new Leg();
+        pwl.kind = WALK;
+        pwl.name = I18n.tr("metronav.plan.walk_towards_dest");
+        pwl.color = WALK_COLOR;
+        pwl.speed = cfg.walkSpeedMps;
+        pwl.points.addAll(walkPts);
+        pwl.distance = walkDist;
+        pureWalk.legs.add(pwl);
+        pureWalk.estSeconds = walkSec;
+        pureWalk.totalDistance = walkDist;
+        ctx.pureDirectPlan = pureWalk;
 
         MetroCandidate mc = bestMetroCandidate(index, px, pz, dx, dz, walkSpeed, cfg);
         RailwayIndex.StationNode originStation = mc != null ? mc.origin : (index != null ? index.nearest(px, py, pz, 600) : null);
@@ -871,6 +972,9 @@ public final class RoutePlanner {
         if (mc != null) {
             w1 = WalkPlanner.path(level, px, py, pz, mc.origin.x, mc.origin.y, mc.origin.z);
             w2 = WalkPlanner.path(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz);
+            // R4: Seed caches so planMixedAlternatives never recomputes these walks
+            ctx.oWalkCache.put(mc.origin.id, w1);
+            ctx.dWalkCache.put(mc.dest.id, w2);
             double w1d = WalkPlanner.pathLength(w1);
             double w2d = WalkPlanner.pathLength(w2);
             metroTotalSec = mc.metro.estSeconds + (w1d + w2d) / walkSpeed;
@@ -902,6 +1006,7 @@ public final class RoutePlanner {
                     NavText.duration(metroTotalSec), NavText.duration(walkSec),
                     Math.round(cfg.boardingPenaltySeconds), Math.round(cfg.transferPenaltySeconds), roadNote);
         }
+        pureWalk.decisionNote = plan.decisionNote;
 
         if (useMetro && w1 != null && w2 != null) {
             double w1d = WalkPlanner.pathLength(w1);
@@ -927,21 +1032,14 @@ public final class RoutePlanner {
                 wl2.distance = w2d;
                 plan.legs.add(wl2);
             }
+            plan.walkTransferMeters = metro.walkTransferMeters;
             plan.estSeconds = metroTotalSec;
             plan.totalDistance = metro.totalDistance + w1d + w2d;
+            ctx.primary = plan;
         } else {
-            Leg wl = new Leg();
-            wl.kind = WALK;
-            wl.name = I18n.tr("metronav.plan.walk_towards_dest");
-            wl.color = WALK_COLOR;
-            wl.speed = cfg.walkSpeedMps;
-            wl.points.addAll(walkPts);
-            wl.distance = walkDist;
-            plan.legs.add(wl);
-            plan.estSeconds = walkSec;
-            plan.totalDistance = walkDist;
+            ctx.primary = pureWalk;
         }
-        return plan;
+        return ctx;
     }
 
     private static void tryHop(RailwayIndex index, State cur, RailwayIndex.RouteNode rn, int to,

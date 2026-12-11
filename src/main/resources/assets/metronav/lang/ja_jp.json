@@ -347,6 +347,7 @@
   "metronav.train.status.running": "走行中",
   "metronav.train.status.boarding": "停車中",
   "metronav.train.status.approaching": "まもなく到着",
+  "metronav.train.status.stopped": "一時停車",
   "metronav.train.status.manual": "手動運転",
   "metronav.train.status.depot": "回送中",
   "metronav.train.on_time": "定刻",
@@ -367,5 +368,8 @@
   "metronav.train.track_started": "列車を追尾中：%s",
   "metronav.train.track_stopped": "列車追尾を解除しました",
   "metronav.train.stops_and_active": "%d駅 · %d本",
-  "metronav.train.bottom_count": "運行中 %d 本 | "
+  "metronav.train.bottom_count": "運行中 %d 本 | ",
+  "metronav.map.search_invalid_coords_title": "座標の形式が不正または範囲外です",
+  "metronav.map.search_invalid_coords_sub": "例: 1200 -450 / x=1200 z=-450 (±3000万)",
+  "metronav.map.status.invalid_coords": "座標を解析できません: 例 1200 -450 または x=1200 z=-450"
 }

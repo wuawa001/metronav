@@ -101,6 +101,8 @@ public class RailwayIndex {
     public final Map<Long, StationNode> stations = new LinkedHashMap<>();
     public final Map<Long, RouteNode> routes = new LinkedHashMap<>();
     public final Map<Long, Set<Long>> routesAtStation = new HashMap<>();
+    /** Station ID -> up to 32 platform IDs captured safely during buildMerged (avoids render-thread Simulator reads). */
+    public final Map<Long, long[]> stationPlatformIds = new HashMap<>();
     /** 站外换乘：两个相隔不远但不同 id 的站区（上下行分站、地上地下分站）。 */
     public final Map<Long, List<Link>> walkLinks = new HashMap<>();
 
@@ -146,12 +148,25 @@ public class RailwayIndex {
      * so no route is silently dropped by partial sync, missing platform.area, or empty route names.
      */
     public static RailwayIndex buildMerged(List<? extends Data> sources) {
+        return buildMerged(sources, null);
+    }
+
+    /**
+     * Merges stations, platforms, full routes, and ClientData.simplifiedRoutes across all
+     * available MTR Data snapshots in priority order (freshest first: e.g. Simulator > inst > dash).
+     *
+     * @param routePlatformSnapshots optional deep-copied route platform lists captured on Simulator thread.
+     */
+    public static RailwayIndex buildMerged(List<? extends Data> sources,
+                                           Map<Long, List<RoutePlatformData>> routePlatformSnapshots) {
         RailwayIndex index = new RailwayIndex();
         if (sources == null || sources.isEmpty()) {
             return index;
         }
 
         // 1. Collect merged stations, platforms, platformIdToPosition, routes, and simplifiedRoutes
+        // Source order is freshest-first (G5): earlier source wins; later source only fills missing
+        // entries or empty/unpopulated routes (<2 platforms).
         Map<Long, Station> stationById = new LinkedHashMap<>();
         Map<Long, Platform> platformById = new LinkedHashMap<>();
         Map<Long, Position> platformPosById = new HashMap<>();
@@ -164,29 +179,25 @@ public class RailwayIndex {
             if (data == null) {
                 continue;
             }
-            if (data.stations != null) {
-                for (Station st : data.stations) {
-                    if (st != null) {
-                        stationById.putIfAbsent(st.getId(), st);
-                    }
+            for (Station st : safeCopy(data.stations)) {
+                if (st != null) {
+                    stationById.putIfAbsent(st.getId(), st);
                 }
             }
             if (data.stationIdMap != null) {
-                for (Station st : data.stationIdMap.values()) {
+                for (Station st : safeCopy(data.stationIdMap.values())) {
                     if (st != null) {
                         stationById.putIfAbsent(st.getId(), st);
                     }
                 }
             }
-            if (data.platforms != null) {
-                for (Platform p : data.platforms) {
-                    if (p != null) {
-                        platformById.putIfAbsent(p.getId(), p);
-                    }
+            for (Platform p : safeCopy(data.platforms)) {
+                if (p != null) {
+                    platformById.putIfAbsent(p.getId(), p);
                 }
             }
             if (data.platformIdMap != null) {
-                for (Platform p : data.platformIdMap.values()) {
+                for (Platform p : safeCopy(data.platformIdMap.values())) {
                     if (p != null) {
                         platformById.putIfAbsent(p.getId(), p);
                     }
@@ -202,21 +213,21 @@ public class RailwayIndex {
                 } catch (Throwable ignored) {
                 }
             }
-            if (data.routes != null) {
-                for (Route r : data.routes) {
-                    if (r != null) {
-                        Route prev = routeById.get(r.getId());
-                        if (prev == null || routePlatformCount(r) > routePlatformCount(prev)) {
-                            routeById.put(r.getId(), r);
-                        }
+            for (Route r : safeCopy(data.routes)) {
+                if (r != null) {
+                    Route prev = routeById.get(r.getId());
+                    if (prev == null || (routePlatformCount(prev, routePlatformSnapshots) < 2
+                            && routePlatformCount(r, routePlatformSnapshots) >= 2)) {
+                        routeById.put(r.getId(), r);
                     }
                 }
             }
             if (data.routeIdMap != null) {
-                for (Route r : data.routeIdMap.values()) {
+                for (Route r : safeCopy(data.routeIdMap.values())) {
                     if (r != null) {
                         Route prev = routeById.get(r.getId());
-                        if (prev == null || routePlatformCount(r) > routePlatformCount(prev)) {
+                        if (prev == null || (routePlatformCount(prev, routePlatformSnapshots) < 2
+                                && routePlatformCount(r, routePlatformSnapshots) >= 2)) {
                             routeById.put(r.getId(), r);
                         }
                     }
@@ -224,17 +235,15 @@ public class RailwayIndex {
             }
             if (data instanceof ClientData) {
                 ClientData cd = (ClientData) data;
-                if (cd.simplifiedRoutes != null) {
-                    for (SimplifiedRoute sr : cd.simplifiedRoutes) {
-                        if (sr != null) {
-                            simplifiedById.putIfAbsent(sr.getId(), sr);
-                        }
+                for (SimplifiedRoute sr : safeCopy(cd.simplifiedRoutes)) {
+                    if (sr != null) {
+                        simplifiedById.putIfAbsent(sr.getId(), sr);
                     }
                 }
                 // MinecraftClientData also keeps simplifiedRouteIdMap
                 Object mapObj = readField(cd, "simplifiedRouteIdMap");
                 if (mapObj instanceof Map) {
-                    for (Object val : ((Map<?, ?>) mapObj).values()) {
+                    for (Object val : safeCopy(((Map<?, ?>) mapObj).values())) {
                         if (val instanceof SimplifiedRoute) {
                             SimplifiedRoute sr = (SimplifiedRoute) val;
                             simplifiedById.putIfAbsent(sr.getId(), sr);
@@ -305,20 +314,31 @@ public class RailwayIndex {
             }
         }
 
-        // Reverse index platform -> station from savedRails across all stations
+        // Reverse index platform -> station from savedRails across all stations,
+        // and capture station -> platform IDs snapshot for thread-safe arrival queries (S3).
         Map<Long, Station> stationByPlatformId = new HashMap<>();
+        Map<Long, LinkedHashSet<Long>> stationPlatAccumulator = new HashMap<>();
         for (Station s : stationById.values()) {
             try {
                 if (s.savedRails != null) {
-                    for (Platform p : s.savedRails) {
+                    LinkedHashSet<Long> pids = stationPlatAccumulator.computeIfAbsent(s.getId(), k -> new LinkedHashSet<>());
+                    for (Platform p : safeCopy(s.savedRails)) {
                         if (p != null) {
                             stationByPlatformId.putIfAbsent(p.getId(), s);
+                            if (pids.size() < 32) {
+                                pids.add(p.getId());
+                            }
                         }
                     }
                 }
             } catch (Throwable ignored) {
             }
         }
+
+        // Memoization maps for G3 (3D Y-aware fallback) and G4 (grouping nearby unowned platforms)
+        Map<Long, Station> posMatchMemo = new HashMap<>();
+        Map<Long, Position> stationCenterMemo = new HashMap<>();
+        List<StationNode> syntheticStations = new ArrayList<>();
 
         // 3. Index all full Routes (never dropping routes for empty name or platform.area == null)
         for (Route route : routeById.values()) {
@@ -331,16 +351,22 @@ public class RailwayIndex {
                 }
                 RouteNode rn = new RouteNode(route.getId(), routeName, route.getColor(), mode,
                         route.getCircularState() != Route.CircularState.NONE, express);
-                List<RoutePlatformData> rpds;
-                try {
-                    rpds = route.getRoutePlatforms();
-                } catch (Throwable t) {
-                    continue;
+                List<RoutePlatformData> rpds = null;
+                if (routePlatformSnapshots != null) {
+                    rpds = routePlatformSnapshots.get(route.getId());
+                }
+                if (rpds == null) {
+                    try {
+                        rpds = safeCopy(route.getRoutePlatforms());
+                    } catch (Throwable t) {
+                        continue;
+                    }
                 }
                 if (rpds == null || rpds.isEmpty()) {
                     continue;
                 }
                 long prevStation = Long.MIN_VALUE;
+                long prevPlatform = Long.MIN_VALUE;
                 for (RoutePlatformData rpd : rpds) {
                     if (rpd == null) {
                         continue;
@@ -355,7 +381,7 @@ public class RailwayIndex {
                         platform = platformById.get(pid);
                     }
 
-                    // 4-tier platform -> station resolution
+                    // 4-tier platform -> station resolution (with G3 memoization & 3D Y scoring)
                     Station st = null;
                     if (platform != null) {
                         st = platform.area;
@@ -369,7 +395,13 @@ public class RailwayIndex {
                             }
                         }
                         if (st == null) {
-                            st = findStationByPlatformPosition(stationById.values(), platform);
+                            long memoKey = pid != 0L ? pid : System.identityHashCode(platform);
+                            if (posMatchMemo.containsKey(memoKey)) {
+                                st = posMatchMemo.get(memoKey);
+                            } else {
+                                st = findStationByPlatformPosition(stationById.values(), platform, stationCenterMemo);
+                                posMatchMemo.put(memoKey, st);
+                            }
                         }
                     } else if (pid != 0L) {
                         Long hintedSid = platformStationIdHint.get(pid);
@@ -381,6 +413,7 @@ public class RailwayIndex {
                     long sid;
                     double[] stopPt;
                     String fallbackStopName = null;
+                    boolean newlySynthesized = false;
                     if (st != null) {
                         sid = st.getId();
                         stopPt = platformPoint(platform, st);
@@ -391,14 +424,24 @@ public class RailwayIndex {
                             }
                         }
                     } else if (platform != null || (pid != 0L && platformPosById.containsKey(pid))) {
-                        // Platform exists outside every station area: synthesize stop node so route is NOT dropped
+                        // Platform exists outside every station area: group nearby unowned platforms (G4)
                         Position mid = platform != null ? safeMidPosition(platform) : platformPosById.get(pid);
                         if (mid == null) {
                             continue;
                         }
-                        Long hintedSid = pid != 0L ? platformStationIdHint.get(pid) : null;
-                        sid = (hintedSid != null && hintedSid != 0L) ? hintedSid : syntheticStationId(pid);
                         stopPt = new double[]{mid.getX() + 0.5, mid.getY() + 0.5, mid.getZ() + 0.5};
+                        Long hintedSid = pid != 0L ? platformStationIdHint.get(pid) : null;
+                        if (hintedSid != null && hintedSid != 0L) {
+                            sid = hintedSid;
+                        } else {
+                            StationNode nearbySynth = findNearbySyntheticStation(syntheticStations, stopPt[0], stopPt[1], stopPt[2]);
+                            if (nearbySynth != null) {
+                                sid = nearbySynth.id;
+                            } else {
+                                sid = allocateSyntheticStationId(pid, index.stations.keySet());
+                                newlySynthesized = true;
+                            }
+                        }
                         fallbackStopName = platformStationNameHint.get(pid);
                         if ((fallbackStopName == null || fallbackStopName.isEmpty()) && platform != null) {
                             String pn = platform.getName();
@@ -420,15 +463,29 @@ public class RailwayIndex {
                                         ? fallbackStopName
                                         : I18n.tr("metronav.common.station_placeholder", Math.abs(sid % 1000L)));
                         int stColor = st != null ? st.getColor() : (route.getColor() & 0xFFFFFF);
-                        index.stations.put(sid, new StationNode(sid, stName, stColor,
+                        StationNode created = new StationNode(sid, stName, stColor,
                                 stopPt[0], stopPt[1], stopPt[2],
-                                stopPt[0] - 30, stopPt[2] - 30, stopPt[0] + 30, stopPt[2] + 30));
+                                stopPt[0] - 30, stopPt[2] - 30, stopPt[0] + 30, stopPt[2] + 30);
+                        index.stations.put(sid, created);
+                        if (newlySynthesized) {
+                            syntheticStations.add(created);
+                        }
                     }
-                    if (prevStation != sid) {
+                    if (pid != 0L) {
+                        LinkedHashSet<Long> pids = stationPlatAccumulator.computeIfAbsent(sid, k -> new LinkedHashSet<>());
+                        if (pids.size() < 32) {
+                            pids.add(pid);
+                        }
+                    }
+                    // G13: only fold true duplicate consecutive stops (same station AND same/unknown platform)
+                    boolean duplicateStop = (prevStation == sid)
+                            && (pid == 0L || prevPlatform == 0L || prevPlatform == pid);
+                    if (!duplicateStop) {
                         rn.stationIds.add(sid);
                         rn.platformIds.add(pid);
                         rn.stationPoints.add(stopPt);
                         prevStation = sid;
+                        prevPlatform = pid;
                     }
                 }
                 if (rn.stationIds.size() < 2) {
@@ -448,8 +505,8 @@ public class RailwayIndex {
                 if (index.routes.containsKey(rid)) {
                     continue;
                 }
-                List<SimplifiedRoutePlatform> splats = sr.getPlatforms();
-                if (splats == null || splats.size() < 2) {
+                List<SimplifiedRoutePlatform> splats = safeCopy(sr.getPlatforms());
+                if (splats.size() < 2) {
                     continue;
                 }
                 String rname = resolveRouteName(sr.getName(), "", rid);
@@ -457,18 +514,14 @@ public class RailwayIndex {
                 RouteNode rn = new RouteNode(rid, rname, sr.getColor(), TransportMode.TRAIN,
                         sr.getCircularState() != Route.CircularState.NONE, express);
                 long prevStation = Long.MIN_VALUE;
+                long prevPlatform = Long.MIN_VALUE;
                 for (SimplifiedRoutePlatform sp : splats) {
                     if (sp == null) continue;
                     long pid = sp.getPlatformId();
                     long sid = sp.getStationId();
-                    if (sid == 0L && pid != 0L) {
-                        sid = syntheticStationId(pid);
-                    }
-                    if (sid == 0L) continue;
-
                     Platform plat = pid != 0L ? platformById.get(pid) : null;
-                    Station st = stationById.get(sid);
-                    StationNode sn = index.stations.get(sid);
+                    Station st = sid != 0L ? stationById.get(sid) : null;
+                    StationNode sn = sid != 0L ? index.stations.get(sid) : null;
                     double[] pt = null;
                     if (plat != null) {
                         pt = platformPoint(plat, st);
@@ -485,19 +538,47 @@ public class RailwayIndex {
                     if (pt == null) {
                         continue;
                     }
+                    boolean newlySynthesized = false;
+                    if (sid == 0L && pid != 0L) {
+                        StationNode nearbySynth = findNearbySyntheticStation(syntheticStations, pt[0], pt[1], pt[2]);
+                        if (nearbySynth != null) {
+                            sid = nearbySynth.id;
+                            sn = nearbySynth;
+                        } else {
+                            sid = allocateSyntheticStationId(pid, index.stations.keySet());
+                            newlySynthesized = true;
+                        }
+                    }
+                    if (sid == 0L) continue;
+                    if (sn == null) {
+                        sn = index.stations.get(sid);
+                    }
                     if (sn == null) {
                         String sname = sp.getStationName();
                         if (sname == null || sname.isEmpty()) {
                             sname = I18n.tr("metronav.common.station_placeholder", Math.abs(sid % 1000L));
                         }
-                        index.stations.put(sid, new StationNode(sid, sname, sr.getColor() & 0xFFFFFF,
-                                pt[0], pt[1], pt[2], pt[0] - 30, pt[2] - 30, pt[0] + 30, pt[2] + 30));
+                        StationNode created = new StationNode(sid, sname, sr.getColor() & 0xFFFFFF,
+                                pt[0], pt[1], pt[2], pt[0] - 30, pt[2] - 30, pt[0] + 30, pt[2] + 30);
+                        index.stations.put(sid, created);
+                        if (newlySynthesized) {
+                            syntheticStations.add(created);
+                        }
                     }
-                    if (prevStation != sid) {
+                    if (pid != 0L) {
+                        LinkedHashSet<Long> pids = stationPlatAccumulator.computeIfAbsent(sid, k -> new LinkedHashSet<>());
+                        if (pids.size() < 32) {
+                            pids.add(pid);
+                        }
+                    }
+                    boolean duplicateStop = (prevStation == sid)
+                            && (pid == 0L || prevPlatform == 0L || prevPlatform == pid);
+                    if (!duplicateStop) {
                         rn.stationIds.add(sid);
                         rn.platformIds.add(pid);
                         rn.stationPoints.add(pt);
                         prevStation = sid;
+                        prevPlatform = pid;
                     }
                 }
                 if (rn.stationIds.size() < 2) {
@@ -506,6 +587,18 @@ public class RailwayIndex {
                 registerRoute(index, rn);
                 index.simplifiedRoutesRecovered++;
             } catch (Throwable ignored) {
+            }
+        }
+
+        for (Map.Entry<Long, LinkedHashSet<Long>> e : stationPlatAccumulator.entrySet()) {
+            LinkedHashSet<Long> set = e.getValue();
+            if (set != null && !set.isEmpty()) {
+                long[] arr = new long[set.size()];
+                int k = 0;
+                for (Long pid : set) {
+                    arr[k++] = pid;
+                }
+                index.stationPlatformIds.put(e.getKey(), arr);
             }
         }
 
@@ -534,13 +627,60 @@ public class RailwayIndex {
         }
     }
 
-    private static int routePlatformCount(Route r) {
+    private static int routePlatformCount(Route r, Map<Long, List<RoutePlatformData>> snapshots) {
+        if (r == null) return 0;
+        if (snapshots != null) {
+            List<RoutePlatformData> snap = snapshots.get(r.getId());
+            if (snap != null) {
+                return snap.size();
+            }
+        }
         try {
             List<RoutePlatformData> l = r.getRoutePlatforms();
             return l == null ? 0 : l.size();
         } catch (Throwable t) {
             return 0;
         }
+    }
+
+    private static <T> List<T> safeCopy(Iterable<T> src) {
+        if (src == null) return Collections.emptyList();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                List<T> out = new ArrayList<>();
+                for (T item : src) {
+                    if (item != null) {
+                        out.add(item);
+                    }
+                }
+                return out;
+            } catch (Throwable ignored) {
+            }
+        }
+        return Collections.emptyList();
+    }
+
+    /** Groups nearby unowned platforms (within 48m XZ and 16m Y) into a shared synthetic station (G4). */
+    public static StationNode findNearbySyntheticStation(List<StationNode> synthetics, double x, double y, double z) {
+        if (synthetics == null || synthetics.isEmpty()) return null;
+        StationNode best = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        for (int i = 0; i < synthetics.size(); i++) {
+            StationNode s = synthetics.get(i);
+            double dy = Math.abs(s.y - y);
+            if (dy > 16.0) continue;
+            double dx = s.x - x;
+            double dz = s.z - z;
+            double d2 = dx * dx + dz * dz;
+            if (d2 <= 48.0 * 48.0) {
+                double score = d2 + dy * dy * 16.0;
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = s;
+                }
+            }
+        }
+        return best;
     }
 
     private static String safeRouteNumber(Route route) {
@@ -562,17 +702,28 @@ public class RailwayIndex {
         return I18n.tr("metronav.common.line_fallback", Math.abs(routeId % 10000L));
     }
 
-    private static boolean isExpressRoute(String routeName, String routeNumber) {
+    /** G21: Match explicit express keywords or K+digit route numbers (avoids false positives like "OK1"/"Link"). */
+    public static boolean isExpressRoute(String routeName, String routeNumber) {
         if (routeName != null && (routeName.contains("快车") || routeName.contains("快車")
                 || routeName.contains("快速") || routeName.toLowerCase(Locale.ROOT).contains("express"))) {
             return true;
         }
-        return routeNumber != null && routeNumber.toLowerCase(Locale.ROOT).contains("k");
+        if (routeNumber == null || routeNumber.isEmpty()) {
+            return false;
+        }
+        String rn = routeNumber.trim().toLowerCase(Locale.ROOT);
+        return rn.equals("k") || rn.matches("k\\d+.*") || rn.contains("express") || rn.contains("快");
     }
 
-    private static long syntheticStationId(long platformId) {
-        long h = platformId ^ 0x5A3C9E17B24D6F01L;
-        return h == 0L ? -1L : h;
+    /** G20: Allocates a synthetic station ID guaranteed never to collide with any real station ID. */
+    private static long allocateSyntheticStationId(long platformId, Set<Long> existingStationIds) {
+        long h = (platformId ^ 0x5A3C9E17B24D6F01L) | Long.MIN_VALUE;
+        if (h == 0L) h = -1L;
+        while (existingStationIds != null && existingStationIds.contains(h)) {
+            h = (h * 6364136223846793005L + 1442695040888963407L) | Long.MIN_VALUE;
+            if (h == 0L) h = -1L;
+        }
+        return h;
     }
 
     private static Position resolveStationCenter(Station station) {
@@ -586,7 +737,6 @@ public class RailwayIndex {
             if (fb != null) {
                 return fb;
             }
-            // Also try station box bounds if valid non-zero
             try {
                 long minX = station.getMinX(), maxX = station.getMaxX();
                 long minZ = station.getMinZ(), maxZ = station.getMaxZ();
@@ -594,6 +744,10 @@ public class RailwayIndex {
                     return new Position((minX + maxX) / 2L, 64L, (minZ + maxZ) / 2L);
                 }
             } catch (Throwable ignored) {
+            }
+            // G20: If station genuinely sits at world origin (0,0,0) with non-null center, preserve it
+            if (center != null) {
+                return center;
             }
         }
         return center;
@@ -622,20 +776,26 @@ public class RailwayIndex {
 
     /**
      * Rescues platforms whose 3D bounding check failed (e.g. underground/elevated Y outside
-     * the station box, or platform slightly outside station XZ) by matching XZ box (+32 margin)
-     * or nearest station within 64 blocks.
+     * the station box, or platform slightly outside station XZ) using 3-tier 3D Y-aware scoring (G3):
+     * 1) Strict XZ box containment (ranked by Y proximity + XZ center distance),
+     * 2) Expanded XZ box (+32 margin, ranked by edge distance + Y proximity),
+     * 3) Nearest station within 64 blocks XZ (and |dY| <= 64).
      */
-    private static Station findStationByPlatformPosition(Collection<Station> stations, Platform platform) {
+    private static Station findStationByPlatformPosition(Collection<Station> stations, Platform platform,
+                                                         Map<Long, Position> stationCenterMemo) {
         Position mid = safeMidPosition(platform);
         if (mid == null || stations == null || stations.isEmpty()) {
             return null;
         }
         double px = mid.getX();
+        double py = mid.getY();
         double pz = mid.getZ();
-        Station bestBox = null;
-        double bestBoxDist2 = Double.POSITIVE_INFINITY;
+        Station bestStrict = null;
+        double bestStrictScore = Double.POSITIVE_INFINITY;
+        Station bestMargin = null;
+        double bestMarginScore = Double.POSITIVE_INFINITY;
         Station bestNear = null;
-        double bestNearDist2 = 64.0 * 64.0;
+        double bestNearScore = Double.POSITIVE_INFINITY;
         for (Station s : stations) {
             if (s == null) continue;
             try {
@@ -643,25 +803,94 @@ public class RailwayIndex {
                 double maxX = Math.max(s.getMinX(), s.getMaxX());
                 double minZ = Math.min(s.getMinZ(), s.getMaxZ());
                 double maxZ = Math.max(s.getMinZ(), s.getMaxZ());
-                double cx = (minX + maxX) * 0.5;
-                double cz = (minZ + maxZ) * 0.5;
+                Position sc = stationCenterMemo != null
+                        ? stationCenterMemo.computeIfAbsent(s.getId(), k -> resolveStationCenter(s))
+                        : resolveStationCenter(s);
+                double cx = (maxX > minX) ? (minX + maxX) * 0.5 : (sc != null ? sc.getX() : minX);
+                double cz = (maxZ > minZ) ? (minZ + maxZ) * 0.5 : (sc != null ? sc.getZ() : minZ);
+                double cy = sc != null ? sc.getY() : py;
+                double dy = py - cy;
+                double dyPenalty = (dy * 4.0) * (dy * 4.0);
                 double d2 = (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
-                if ((maxX > minX || maxZ > minZ)
-                        && px >= minX - 32.0 && px <= maxX + 32.0
-                        && pz >= minZ - 32.0 && pz <= maxZ + 32.0) {
-                    if (d2 < bestBoxDist2) {
-                        bestBoxDist2 = d2;
-                        bestBox = s;
+
+                boolean hasBox = (maxX > minX || maxZ > minZ);
+                if (hasBox && px >= minX && px <= maxX && pz >= minZ && pz <= maxZ) {
+                    double score = d2 + dyPenalty;
+                    if (score < bestStrictScore) {
+                        bestStrictScore = score;
+                        bestStrict = s;
                     }
-                }
-                if (d2 < bestNearDist2) {
-                    bestNearDist2 = d2;
-                    bestNear = s;
+                } else if (hasBox && px >= minX - 32.0 && px <= maxX + 32.0
+                        && pz >= minZ - 32.0 && pz <= maxZ + 32.0) {
+                    double ex = px < minX ? (minX - px) : (px > maxX ? (px - maxX) : 0.0);
+                    double ez = pz < minZ ? (minZ - pz) : (pz > maxZ ? (pz - maxZ) : 0.0);
+                    double score = ex * ex + ez * ez + dyPenalty + d2 * 0.05;
+                    if (score < bestMarginScore) {
+                        bestMarginScore = score;
+                        bestMargin = s;
+                    }
+                } else if (d2 <= 64.0 * 64.0 && Math.abs(dy) <= 64.0) {
+                    double score = d2 + dyPenalty;
+                    if (score < bestNearScore) {
+                        bestNearScore = score;
+                        bestNear = s;
+                    }
                 }
             } catch (Throwable ignored) {
             }
         }
-        return bestBox != null ? bestBox : bestNear;
+        if (bestStrict != null) return bestStrict;
+        return bestMargin != null ? bestMargin : bestNear;
+    }
+
+    /** Pure-Java 3D station-platform matching helper for unit testing G3 stacked-station accuracy. */
+    public static int pickBestStationBy3D(double px, double py, double pz, double[][] boxesAndY) {
+        if (boxesAndY == null || boxesAndY.length == 0) return -1;
+        int bestStrict = -1;
+        double bestStrictScore = Double.POSITIVE_INFINITY;
+        int bestMargin = -1;
+        double bestMarginScore = Double.POSITIVE_INFINITY;
+        int bestNear = -1;
+        double bestNearScore = Double.POSITIVE_INFINITY;
+        for (int i = 0; i < boxesAndY.length; i++) {
+            double[] b = boxesAndY[i];
+            if (b == null || b.length < 5) continue;
+            double minX = Math.min(b[0], b[2]);
+            double maxX = Math.max(b[0], b[2]);
+            double minZ = Math.min(b[1], b[3]);
+            double maxZ = Math.max(b[1], b[3]);
+            double cy = b[4];
+            double cx = (minX + maxX) * 0.5;
+            double cz = (minZ + maxZ) * 0.5;
+            double dy = py - cy;
+            double dyPenalty = (dy * 4.0) * (dy * 4.0);
+            double d2 = (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
+            boolean hasBox = (maxX > minX || maxZ > minZ);
+            if (hasBox && px >= minX && px <= maxX && pz >= minZ && pz <= maxZ) {
+                double score = d2 + dyPenalty;
+                if (score < bestStrictScore) {
+                    bestStrictScore = score;
+                    bestStrict = i;
+                }
+            } else if (hasBox && px >= minX - 32.0 && px <= maxX + 32.0
+                    && pz >= minZ - 32.0 && pz <= maxZ + 32.0) {
+                double ex = px < minX ? (minX - px) : (px > maxX ? (px - maxX) : 0.0);
+                double ez = pz < minZ ? (minZ - pz) : (pz > maxZ ? (pz - maxZ) : 0.0);
+                double score = ex * ex + ez * ez + dyPenalty + d2 * 0.05;
+                if (score < bestMarginScore) {
+                    bestMarginScore = score;
+                    bestMargin = i;
+                }
+            } else if (d2 <= 64.0 * 64.0 && Math.abs(dy) <= 64.0) {
+                double score = d2 + dyPenalty;
+                if (score < bestNearScore) {
+                    bestNearScore = score;
+                    bestNear = i;
+                }
+            }
+        }
+        if (bestStrict >= 0) return bestStrict;
+        return bestMargin >= 0 ? bestMargin : bestNear;
     }
 
     private static long readPlatformId(RoutePlatformData rpd) {

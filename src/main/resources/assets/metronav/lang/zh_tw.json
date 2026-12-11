@@ -347,6 +347,7 @@
   "metronav.train.status.running": "運行中",
   "metronav.train.status.boarding": "停靠中",
   "metronav.train.status.approaching": "即將進站",
+  "metronav.train.status.stopped": "臨時停車",
   "metronav.train.status.manual": "手動駕駛",
   "metronav.train.status.depot": "回庫中",
   "metronav.train.on_time": "準點",
@@ -367,5 +368,8 @@
   "metronav.train.track_started": "已鎖定追蹤列車：%s",
   "metronav.train.track_stopped": "已取消列車追蹤",
   "metronav.train.stops_and_active": "%d站 · %d列",
-  "metronav.train.bottom_count": "運行中 %d 列 | "
+  "metronav.train.bottom_count": "運行中 %d 列 | ",
+  "metronav.map.search_invalid_coords_title": "座標格式無效或超出範圍",
+  "metronav.map.search_invalid_coords_sub": "範例: 1200 -450 / x=1200 z=-450 (±3000萬)",
+  "metronav.map.status.invalid_coords": "座標解析失敗：請輸入有效座標（如 1200 -450 或 x=1200 z=-450）"
 }

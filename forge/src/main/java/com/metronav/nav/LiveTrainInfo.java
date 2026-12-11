@@ -13,6 +13,7 @@ public final class LiveTrainInfo {
         RUNNING,
         BOARDING,
         APPROACHING,
+        STOPPED,
         MANUAL,
         DEPOT
     }
@@ -40,6 +41,7 @@ public final class LiveTrainInfo {
     public final int carCount;
     public final int passengerCount;
     public final long deviationMs;
+    public final double distToStop;
 
     public LiveTrainInfo(
             long id,
@@ -66,13 +68,58 @@ public final class LiveTrainInfo {
             int passengerCount,
             long deviationMs
     ) {
+        this(id, x, z, vx, vz, headingX, headingZ, snapshotMs, color, routeId, routeName, destination,
+                currentStation, nextStation, speedMps, speedKmh, status, doorsOpen, manual, simulated,
+                carCount, passengerCount, deviationMs, Double.NaN);
+    }
+
+    public LiveTrainInfo(
+            long id,
+            double x,
+            double z,
+            double vx,
+            double vz,
+            double headingX,
+            double headingZ,
+            long snapshotMs,
+            int color,
+            long routeId,
+            String routeName,
+            String destination,
+            String currentStation,
+            String nextStation,
+            double speedMps,
+            double speedKmh,
+            Status status,
+            boolean doorsOpen,
+            boolean manual,
+            boolean simulated,
+            int carCount,
+            int passengerCount,
+            long deviationMs,
+            double distToStop
+    ) {
         this.id = id;
-        this.x = x;
-        this.z = z;
-        this.vx = vx;
-        this.vz = vz;
-        this.headingX = headingX;
-        this.headingZ = headingZ;
+        this.x = Double.isFinite(x) ? x : 0.0;
+        this.z = Double.isFinite(z) ? z : 0.0;
+        double safeVx = Double.isFinite(vx) ? vx : 0.0;
+        double safeVz = Double.isFinite(vz) ? vz : 0.0;
+        double vMag = Math.hypot(safeVx, safeVz);
+        if (vMag > 85.0) {
+            double s = 85.0 / vMag;
+            safeVx *= s;
+            safeVz *= s;
+        }
+        this.status = status == null ? Status.RUNNING : status;
+        boolean stationary = this.status == Status.BOARDING
+                || this.status == Status.STOPPED
+                || this.status == Status.DEPOT
+                || !Double.isFinite(speedMps)
+                || speedMps < 0.35;
+        this.vx = stationary ? 0.0 : safeVx;
+        this.vz = stationary ? 0.0 : safeVz;
+        this.headingX = Double.isFinite(headingX) ? headingX : 0.0;
+        this.headingZ = Double.isFinite(headingZ) ? headingZ : 0.0;
         this.snapshotMs = snapshotMs;
         this.color = color;
         this.routeId = routeId;
@@ -80,54 +127,75 @@ public final class LiveTrainInfo {
         this.destination = destination == null ? "" : destination;
         this.currentStation = currentStation == null ? "" : currentStation;
         this.nextStation = nextStation == null ? "" : nextStation;
-        this.speedMps = speedMps;
-        this.speedKmh = speedKmh;
-        this.status = status == null ? Status.RUNNING : status;
+        this.speedMps = Double.isFinite(speedMps) && speedMps >= 0.0 ? speedMps : 0.0;
+        this.speedKmh = Double.isFinite(speedKmh) && speedKmh >= 0.0 ? speedKmh : 0.0;
         this.doorsOpen = doorsOpen;
         this.manual = manual;
         this.simulated = simulated;
         this.carCount = Math.max(0, carCount);
         this.passengerCount = Math.max(0, passengerCount);
         this.deviationMs = deviationMs;
+        this.distToStop = (Double.isFinite(distToStop) && distToStop >= 0.0) ? distToStop : Double.NaN;
     }
 
-    /** Smoothly extrapolates X position between throttled snapshots (clamped at 0.35s). */
+    /** Smoothly extrapolates X position between throttled snapshots (T10: clamped by 0.25s and distToStop). */
     public double extrapolatedX(long nowMs) {
         if (this.vx == 0.0) return this.x;
         double dt = clampExtrapolationSec(nowMs - this.snapshotMs);
         return this.x + this.vx * dt;
     }
 
-    /** Smoothly extrapolates Z position between throttled snapshots (clamped at 0.35s). */
+    /** Smoothly extrapolates Z position between throttled snapshots (T10: clamped by 0.25s and distToStop). */
     public double extrapolatedZ(long nowMs) {
         if (this.vz == 0.0) return this.z;
         double dt = clampExtrapolationSec(nowMs - this.snapshotMs);
         return this.z + this.vz * dt;
     }
 
-    private static double clampExtrapolationSec(long deltaMs) {
+    private double clampExtrapolationSec(long deltaMs) {
         if (deltaMs <= 0L) return 0.0;
         double sec = deltaMs * 0.001;
-        return sec > 0.35 ? 0.35 : sec;
+        if (sec > 0.25) sec = 0.25;
+        if (Double.isFinite(this.distToStop)) {
+            double vMag = Math.hypot(this.vx, this.vz);
+            if (vMag > 0.1) {
+                double maxSec = Math.max(0.0, this.distToStop / vMag);
+                if (sec > maxSec) sec = maxSec;
+            }
+        }
+        return sec;
     }
 
-    /** Converts MTR 4 internal speed (meters per millisecond) to meters per second. */
+    /**
+     * Computes actual remaining ms until end-of-route for MTR `/mtr/api/map/departures` (S2):
+     * MTR's `Siding.lambda$getDeparturesForMap` emits `scheduledDeparture - now` WITHOUT deviation,
+     * so actual remaining time is `(offsetMs + deviationMs) - ageMs`.
+     */
+    public static long computeEffectiveTimeToEndMs(long offsetMs, long deviationMs, long ageMs) {
+        return (offsetMs + deviationMs) - Math.max(0L, ageMs);
+    }
+
+    /** Converts MTR 4 internal speed (meters per millisecond) to meters per second (S6: abs for reverse). */
     public static double rawSpeedToMps(double rawMetersPerMs) {
-        if (!Double.isFinite(rawMetersPerMs) || rawMetersPerMs <= 0.0) {
+        if (!Double.isFinite(rawMetersPerMs) || rawMetersPerMs == 0.0) {
             return 0.0;
         }
-        return rawMetersPerMs * 1000.0;
+        return Math.abs(rawMetersPerMs) * 1000.0;
     }
 
-    /** Converts MTR 4 internal speed (meters per millisecond) to kilometers per hour. */
+    /** Converts MTR 4 internal speed (meters per millisecond) to kilometers per hour (S6: abs for reverse). */
     public static double rawSpeedToKmh(double rawMetersPerMs) {
-        if (!Double.isFinite(rawMetersPerMs) || rawMetersPerMs <= 0.0) {
+        if (!Double.isFinite(rawMetersPerMs) || rawMetersPerMs == 0.0) {
             return 0.0;
         }
-        return rawMetersPerMs * 3600.0;
+        return Math.abs(rawMetersPerMs) * 3600.0;
     }
 
-    /** Classifies human-readable train operating status from MTR vehicle telemetry. */
+    /**
+     * Classifies human-readable train operating status from MTR vehicle telemetry (T11):
+     * - doorsOpen takes precedence over closeToDepot (terminal platforms near depot still show BOARDING);
+     * - stopped with doors closed and >12m from stopping point -> STOPPED (signal hold, not BOARDING).
+     */
     public static Status classifyStatus(
             double speedMps,
             boolean doorsOpen,
@@ -135,16 +203,19 @@ public final class LiveTrainInfo {
             boolean closeToDepot,
             double distToStop
     ) {
-        if (closeToDepot) {
-            return Status.DEPOT;
-        }
         if (doorsOpen) {
             return Status.BOARDING;
+        }
+        if (closeToDepot) {
+            return Status.DEPOT;
         }
         if (manual) {
             return Status.MANUAL;
         }
         if (!Double.isFinite(speedMps) || speedMps < 0.35) {
+            if (Double.isFinite(distToStop) && distToStop > 12.0) {
+                return Status.STOPPED;
+            }
             return Status.BOARDING;
         }
         if (Double.isFinite(distToStop) && distToStop > 0.0 && distToStop <= 65.0) {
@@ -159,6 +230,7 @@ public final class LiveTrainInfo {
         switch (status) {
             case BOARDING: return "metronav.train.status.boarding";
             case APPROACHING: return "metronav.train.status.approaching";
+            case STOPPED: return "metronav.train.status.stopped";
             case MANUAL: return "metronav.train.status.manual";
             case DEPOT: return "metronav.train.status.depot";
             case RUNNING:
@@ -166,15 +238,16 @@ public final class LiveTrainInfo {
         }
     }
 
-    /** Formats MTR schedule deviation in ms into on-time / delayed / early localized text. */
+    /** Formats MTR schedule deviation in ms into on-time / delayed / early localized text (T11: Long.MIN_VALUE safe). */
     public static String formatDelay(long deviationMs) {
-        long absMs = Math.abs(deviationMs);
+        long clamped = Math.max(-86_400_000L, Math.min(86_400_000L, deviationMs));
+        long absMs = Math.abs(clamped);
         if (absMs < 3000L) {
             return I18n.tr("metronav.train.on_time");
         }
         long sec = Math.round(absMs / 1000.0);
         String dur = formatShortDurationSec(sec);
-        return deviationMs > 0L
+        return clamped > 0L
                 ? I18n.tr("metronav.train.delayed", dur)
                 : I18n.tr("metronav.train.early", dur);
     }
@@ -251,11 +324,12 @@ public final class LiveTrainInfo {
         }
 
         long firstDwell = (dwells != null && dwells.length > 0 && dwells[0] > 0L) ? Math.min(dwells[0], 30000L) : 5000L;
-        if (timeToEndMs < 0L || timeToEndMs > totalMs + firstDwell) {
+        long terminalGraceMs = 5000L; // S5: keep terminal alighting visible briefly instead of vanishing at 0ms
+        if (timeToEndMs < -terminalGraceMs || timeToEndMs > totalMs + firstDwell) {
             return null;
         }
 
-        long elapsedMs = totalMs - timeToEndMs;
+        long elapsedMs = Math.min(totalMs, totalMs - timeToEndMs);
         String dest = resolveStopName(index, route, hops);
 
         // Dwelling at origin station before departing
@@ -298,7 +372,7 @@ public final class LiveTrainInfo {
                             syntheticId, sample[0], sample[1], hx * speedMps, hz * speedMps, hx, hz, nowMs,
                             route.color, route.id, route.name, dest,
                             resolveStopName(index, route, i), resolveStopName(index, route, i + 1),
-                            speedMps, speedMps * 3.6, st, false, false, true, 0, 0, deviationMs
+                            speedMps, speedMps * 3.6, st, false, false, true, 0, 0, deviationMs, remDist
                     );
                 } else {
                     double[] sampleEnd = samplePolyline(poly, pA, pB, 1.0);

@@ -61,14 +61,42 @@ public final class NavHud {
 
     private NavHud() {}
 
-    /** Computes screen anchor (x, y) for the scaled HUD panel in the chosen corner (0=TL,1=TR,2=BL,3=BR). */
-    public static int[] computeHudAnchor(int corner, double rawScale, int screenW, int screenH, int cardW, int totalH) {
+    /** Computes effective HUD scale clamped to viewport dimensions so small windows never clip (R8). */
+    public static double computeEffectiveScale(double rawScale, int screenW, int screenH, int cardW, int totalH) {
         double scale = Math.max(0.65, Math.min(1.50, Double.isFinite(rawScale) ? rawScale : 1.0));
+        if (screenW > 20 && cardW > 0) {
+            double maxScaleW = Math.max(0.45, (screenW - 12.0) / cardW);
+            scale = Math.min(scale, maxScaleW);
+        }
+        if (screenH > 20 && totalH > 0) {
+            double maxScaleH = Math.max(0.45, (screenH - 12.0) / totalH);
+            scale = Math.min(scale, maxScaleH);
+        }
+        return scale;
+    }
+
+    /**
+     * Computes screen anchor (x, y) for the scaled HUD panel in the chosen corner (0=TL,1=TR,2=BL,3=BR) (R8/R15).
+     * Lifts bottom-corner HUD above the centered vanilla hotbar (182x22px) whenever they would overlap.
+     */
+    public static int[] computeHudAnchor(int corner, double rawScale, int screenW, int screenH, int cardW, int totalH) {
+        double scale = computeEffectiveScale(rawScale, screenW, screenH, cardW, totalH);
         int scaledW = (int) Math.round(cardW * scale);
         int scaledH = (int) Math.round(totalH * scale);
-        int pad = 10;
-        int ax = (corner == 1 || corner == 3) ? Math.max(pad, screenW - scaledW - pad) : pad;
-        int ay = (corner == 2 || corner == 3) ? Math.max(pad, screenH - scaledH - pad) : pad;
+        int pad = Math.min(10, Math.max(4, Math.min(screenW, screenH) / 40));
+        int maxAx = Math.max(pad, screenW - scaledW - pad);
+        int ax = (corner == 1 || corner == 3) ? maxAx : Math.min(pad, maxAx);
+        int bottomPad = pad;
+        if (corner == 2 || corner == 3) {
+            int hotbarLeft = (screenW - 192) / 2;
+            int hotbarRight = hotbarLeft + 192;
+            boolean overlapsHotbarX = (ax < hotbarRight) && (ax + scaledW > hotbarLeft);
+            if (overlapsHotbarX && screenH >= scaledH + 38) {
+                bottomPad = 30;
+            }
+        }
+        int maxAy = Math.max(pad, screenH - scaledH - bottomPad);
+        int ay = (corner == 2 || corner == 3) ? maxAy : Math.min(pad, maxAy);
         return new int[]{ax, ay};
     }
 
@@ -169,7 +197,7 @@ public final class NavHud {
             MetroNavConfig cfg = MetroNavConfig.get();
             int screenW = client.getWindow().getGuiScaledWidth();
             int screenH = client.getWindow().getGuiScaledHeight();
-            float scale = (float) Math.max(0.65, Math.min(1.50, Double.isFinite(cfg.hudScale) ? cfg.hudScale : 1.0));
+            float scale = (float) computeEffectiveScale(cfg.hudScale, screenW, screenH, cardW, totalH);
             int[] anchor = computeHudAnchor(cfg.hudCorner, scale, screenW, screenH, cardW, totalH);
 
             int x0 = 0;

@@ -347,6 +347,7 @@
   "metronav.train.status.running": "Running",
   "metronav.train.status.boarding": "Boarding",
   "metronav.train.status.approaching": "Approaching",
+  "metronav.train.status.stopped": "Stopped",
   "metronav.train.status.manual": "Manual",
   "metronav.train.status.depot": "Depot",
   "metronav.train.on_time": "On time",
@@ -367,5 +368,8 @@
   "metronav.train.track_started": "Tracking train: %s",
   "metronav.train.track_stopped": "Stopped tracking train",
   "metronav.train.stops_and_active": "%d stops · %d live",
-  "metronav.train.bottom_count": "%d live trains | "
+  "metronav.train.bottom_count": "%d live trains | ",
+  "metronav.map.search_invalid_coords_title": "Invalid or out-of-range coordinates",
+  "metronav.map.search_invalid_coords_sub": "Try: 1200 -450 or x=1200 z=-450 (within 30M)",
+  "metronav.map.status.invalid_coords": "Invalid coordinates: enter e.g. 1200 -450 or x=1200 z=-450"
 }

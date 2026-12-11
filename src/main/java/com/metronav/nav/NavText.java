@@ -50,6 +50,22 @@ public final class NavText {
         return n;
     }
 
+    /** Strips any localized express suffix so a main line can match its express variant (R10). */
+    public static String baseLineName(String displayName) {
+        if (displayName == null) return "";
+        String s = displayName.trim();
+        String tag = I18n.tr("metronav.common.express_tag");
+        if (tag != null && !tag.isEmpty() && s.endsWith(tag)) {
+            s = s.substring(0, s.length() - tag.length()).trim();
+        }
+        for (String suf : new String[]{"快车", "快車", "快速", " Express", "Express", "急行"}) {
+            if (s.endsWith(suf)) {
+                s = s.substring(0, s.length() - suf.length()).trim();
+            }
+        }
+        return s;
+    }
+
     /** Formats a station name with the active locale's station suffix when missing. */
     public static String station(String name) {
         if (name == null || name.isEmpty()) {
@@ -92,7 +108,7 @@ public final class NavText {
 
     /**
      * Parses raw player coordinate inputs such as "1200 -450", "1200, 64, -450",
-     * "(1200，-450)", or "x=1200 z=-450".
+     * "(1200，-450)", "x=1200 z=-450", or reversed labeled "z=-450 x=1200" (R6).
      * Returns [x, yOrNaN, z] or null if the query is not a valid coordinate.
      */
     public static double[] parseCoordinates(String raw) {
@@ -106,9 +122,63 @@ public final class NavText {
         s = s.replace('，', ',').replace('（', ' ').replace('）', ' ')
                 .replace('(', ' ').replace(')', ' ')
                 .replace('[', ' ').replace(']', ' ')
-                .replace(';', ' ').replace('/', ' ');
-        // Strip optional x=/y=/z=/x:/y:/z: prefixes
-        s = s.replaceAll("(?i)\\b[xyz]\\s*[=:]\\s*", " ");
+                .replace(';', ' ');
+
+        // R6: If axis labels (x=/y=/z=/x:/y:/z:) appear, bind strictly by axis name regardless of order
+        if (s.matches("(?i).*\\b[xyz]\\s*[=:].*")) {
+            java.util.regex.Matcher m = java.util.regex.Pattern
+                    .compile("(?i)\\b([xyz])\\s*[=:]\\s*([+-]?\\d+(?:\\.\\d+)?)")
+                    .matcher(s);
+            double x = Double.NaN;
+            double y = Double.NaN;
+            double z = Double.NaN;
+            boolean hasX = false;
+            boolean hasY = false;
+            boolean hasZ = false;
+            StringBuffer leftover = new StringBuffer();
+            while (m.find()) {
+                char axis = Character.toLowerCase(m.group(1).charAt(0));
+                double val;
+                try {
+                    val = Double.parseDouble(m.group(2));
+                } catch (NumberFormatException e) {
+                    return null;
+                }
+                if (!Double.isFinite(val)) {
+                    return null;
+                }
+                if (axis == 'x') {
+                    if (hasX) return null; // duplicate axis
+                    x = val;
+                    hasX = true;
+                } else if (axis == 'y') {
+                    if (hasY) return null;
+                    y = val;
+                    hasY = true;
+                } else if (axis == 'z') {
+                    if (hasZ) return null;
+                    z = val;
+                    hasZ = true;
+                }
+                m.appendReplacement(leftover, " ");
+            }
+            m.appendTail(leftover);
+            // Reject if any non-separator tokens remained (e.g. "x=100 z=abc" or stray numbers)
+            if (!leftover.toString().replace(',', ' ').trim().isEmpty()) {
+                return null;
+            }
+            if (!hasX || !hasZ) {
+                return null;
+            }
+            if (Math.abs(x) > 30_000_000.0 || Math.abs(z) > 30_000_000.0) {
+                return null;
+            }
+            if (hasY && (y < -2048.0 || y > 4096.0)) {
+                return null;
+            }
+            return new double[]{x, y, z};
+        }
+
         String[] parts = s.trim().split("[\\s,]+");
         if (parts.length != 2 && parts.length != 3) {
             return null;
@@ -138,5 +208,42 @@ public final class NavText {
             return null;
         }
         return new double[]{x, y, z};
+    }
+
+    /**
+     * Heuristic detector for coordinate-like inputs that failed {@link #parseCoordinates} (R7),
+     * so search UI can display a clear validation hint instead of silent empty results.
+     */
+    public static boolean looksLikeCoordinateInput(String raw) {
+        if (raw == null) return false;
+        String s = raw.trim();
+        if (s.length() < 2 || s.length() > 80) return false;
+        if (s.matches("(?i).*\\b[xyz]\\s*[=:].*")) {
+            return true;
+        }
+        // Pure coordinate characters (digits, signs, decimal, separators, brackets) containing at least
+        // one separator or a very large number (>5 digits, unlike "1" or "12" for Line 1/12 search)
+        String norm = s.replace('，', ',').replace('（', '(').replace('）', ')');
+        if (norm.matches("[0-9+\\-.,;:()\\[\\]\\s]+")) {
+            boolean hasDigit = false;
+            boolean hasSep = false;
+            int maxDigitRun = 0;
+            int curRun = 0;
+            for (int i = 0; i < norm.length(); i++) {
+                char c = norm.charAt(i);
+                if (c >= '0' && c <= '9') {
+                    hasDigit = true;
+                    curRun++;
+                    if (curRun > maxDigitRun) maxDigitRun = curRun;
+                } else {
+                    curRun = 0;
+                    if (c == ' ' || c == ',' || c == ';' || c == ':' || c == '(' || c == '[') {
+                        hasSep = true;
+                    }
+                }
+            }
+            return hasDigit && (hasSep || maxDigitRun >= 6);
+        }
+        return false;
     }
 }

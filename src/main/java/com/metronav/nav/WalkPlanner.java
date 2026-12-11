@@ -38,12 +38,20 @@ public final class WalkPlanner {
     /** 上一次 {@link #path} 有没有用上自动路网（没用到就是直线兜底）。 */
     private static RoadGraph.Result lastRoad;
 
+    /** Cap on straight-line fallback waypoints so ultra-far coordinates (up to 30M blocks) never freeze (R5). */
+    public static final int MAX_STRAIGHT_WAYPOINTS = 512;
+    private static final double MAX_ROAD_GRAPH_DIST = 8000.0;
+
     /**
      * 从 A 到 B 的步行路径：先用自动识别的路网找一条真的能走的路（绕开墙、绕开水），
-     * 找不到就退回直线。两种情况下的点都是「每隔约 12 格 + 终点」。
+     * 找不到就退回直线。两种情况下的点都是「每隔约 12 格 + 终点」（超远距离按上限等距抽稀）。
      */
     public static List<double[]> path(ClientLevel level, double ax, double ay, double az,
                                       double bx, double by, double bz) {
+        if (Math.hypot(bx - ax, bz - az) > MAX_ROAD_GRAPH_DIST) {
+            lastRoad = null;
+            return straightPath(level, ax, ay, az, bx, by, bz);
+        }
         lastRoad = RoadGraph.findPath(level, RoadGraph.Profile.WALK, ax, ay, az, bx, by, bz);
         if (lastRoad != null) {
             return lastRoad.points;
@@ -62,6 +70,10 @@ public final class WalkPlanner {
 
     public static List<double[]> drivePath(ClientLevel level, double ax, double ay, double az,
                                            double bx, double by, double bz, double headingX, double headingZ) {
+        if (Math.hypot(bx - ax, bz - az) > MAX_ROAD_GRAPH_DIST) {
+            lastRoad = null;
+            return straightPath(level, ax, ay, az, bx, by, bz);
+        }
         lastRoad = RoadGraph.findPath(level, RoadGraph.Profile.DRIVE, ax, ay, az, bx, by, bz, headingX, headingZ);
         if (lastRoad != null) {
             return lastRoad.points;
@@ -78,18 +90,19 @@ public final class WalkPlanner {
         return lastRoad;
     }
 
-    /** 两点一线（旧行为），路网算不出来时兜底。 */
+    /** 两点一线（路网算不出来时兜底），航点数量上限 MAX_STRAIGHT_WAYPOINTS (R5)。 */
     public static List<double[]> straightPath(ClientLevel level, double ax, double ay, double az,
                                               double bx, double by, double bz) {
         List<double[]> pts = new ArrayList<>();
         double dx = bx - ax;
         double dz = bz - az;
         double dist = Math.sqrt(dx * dx + dz * dz);
-        if (dist < 0.5) {
+        if (!Double.isFinite(dist) || dist < 0.5) {
             pts.add(new double[]{bx, by, bz});
             return pts;
         }
-        int n = Math.max(1, (int) Math.ceil(dist / 12.0));
+        double step = Math.max(12.0, dist / MAX_STRAIGHT_WAYPOINTS);
+        int n = Math.max(1, Math.min(MAX_STRAIGHT_WAYPOINTS, (int) Math.ceil(dist / step)));
         for (int i = 0; i <= n; i++) {
             double t = (double) i / n;
             double x = ax + dx * t;
