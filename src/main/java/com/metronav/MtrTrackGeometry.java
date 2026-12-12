@@ -13,6 +13,7 @@ import org.mtr.core.data.Position;
 import org.mtr.core.data.Rail;
 import org.mtr.core.data.Route;
 import org.mtr.core.data.RoutePlatformData;
+import org.mtr.core.data.SimplifiedRoute;
 import org.mtr.core.data.Station;
 import org.mtr.core.simulation.Simulator;
 import org.mtr.core.tool.Angle;
@@ -67,28 +68,36 @@ public final class MtrTrackGeometry {
     private MtrTrackGeometry() {}
 
     public static final int CACHE_MAGIC = 0x4D4E5443; // "MNTC"
-    public static final int CACHE_VERSION = 2;
+    public static final int CACHE_VERSION = 3;
     private static final double CURVE_SAMPLE_STEP = 8.0;
     private static final double RAIL_SIMPLIFY_EPS = 0.25;
     private static final double CURVE_SIMPLIFY_EPS = 1.0;
 
-    // G7: Bounded A* budgets (per-hop and cross-hop global budget per background pass)
+    // G7: Bounded A* & async build budgets (zero heavy CPU work under CACHE_LOCK or main thread)
     public static final int MAX_ASTAR_EXPANSIONS_PER_HOP = 4000;
     public static final int MAX_TOTAL_ASTAR_EXPANSIONS = 12000;
     private static final int MAX_ASTAR_HOPS_PER_PASS = 6;
     private static final int MAX_HARVEST_RAILS_PER_TICK = 256;
+    private static final int MAX_RECONCILE_HEXIDS_PER_TICK = 2048;
     private static final int MAX_HARVEST_VEHICLES_PER_TICK = 64;
+    public static final int MAX_SIM_RAILS_PER_BUILD = 2048;
+    public static final int MAX_SIM_DEPOT_HOPS_PER_BUILD = 256;
+    private static final long MAX_SIM_BUILD_BUDGET_MS = 1500L;
 
-    // G8 / G1: Hard memory, disk, and TTL bounds
+    // G8 / G1 / G14: Hard memory, disk, rail-fingerprint, and flush retention bounds
     public static final int MAX_CACHED_RAILS = 20000;
     public static final int MAX_CACHED_HOPS = 8000;
     public static final int MAX_POINTS_PER_RAIL = 512;
     public static final int MAX_POINTS_PER_HOP = 2048;
+    public static final int MAX_RAIL_HEXIDS_PER_HOP = 256;
     public static final long MAX_DISK_CACHE_BYTES = 16L * 1024L * 1024L;
     public static final long CACHE_TTL_MS = 14L * 24L * 3600L * 1000L;
     private static final long DISK_SAVE_INTERVAL_MS = 15000L;
     private static final long SIM_REFRESH_MIN_MS = 2500L;
     private static final long SIM_BUILD_TIMEOUT_MS = 10000L;
+    private static final long CLIENT_REFRESH_MIN_MS = 1000L;
+    private static final int MAX_PENDING_DISK_FLUSHES = 4;
+    private static final int MAX_DISK_FLUSH_RETRIES = 3;
 
     public static final class PosKey {
         public final long x, y, z;
@@ -185,6 +194,23 @@ public final class MtrTrackGeometry {
                     && Math.abs(speed1Mps - o.speed1Mps) <= 0.5
                     && Math.abs(speed2Mps - o.speed2Mps) <= 0.5;
         }
+
+        /** Deterministic geometry fingerprint for G1 middle-track edit detection. */
+        public long geometryHash() {
+            long h = 0xcbf29ce484222325L;
+            if (hexId != null) h = mix(h, WorldIdentity.fnv1a64(hexId));
+            if (pos1 != null) h = mix(mix(mix(h, pos1.x), pos1.y), pos1.z);
+            if (pos2 != null) h = mix(mix(mix(h, pos2.x), pos2.y), pos2.z);
+            h = mix(h, angle1);
+            h = mix(h, angle2);
+            int flags = (allow1To2 ? 1 : 0) | (allow2To1 ? 2 : 0) | (canTurnBack ? 4 : 0)
+                    | (isSiding ? 8 : 0) | (isPlatform ? 16 : 0);
+            h = mix(h, flags);
+            h = mix(h, Math.round(length * 4.0));
+            h = mix(h, Math.round(speed1Mps * 2.0));
+            h = mix(h, Math.round(speed2Mps * 2.0));
+            return h == 0L ? 1L : h;
+        }
     }
 
     public static final class CachedHop {
@@ -192,12 +218,78 @@ public final class MtrTrackGeometry {
         public final long endpointHash;
         public final long lastSeenMs;
         public final boolean authoritative;
+        public final long railFingerprint;
+        public final List<String> railHexIds;
 
         public CachedHop(List<double[]> points, long endpointHash, long lastSeenMs, boolean authoritative) {
+            this(points, endpointHash, lastSeenMs, authoritative, 0L, Collections.emptyList());
+        }
+
+        public CachedHop(List<double[]> points, long endpointHash, long lastSeenMs, boolean authoritative,
+                         long railFingerprint, List<String> railHexIds) {
             this.points = points;
             this.endpointHash = endpointHash;
             this.lastSeenMs = lastSeenMs;
             this.authoritative = authoritative;
+            this.railFingerprint = railFingerprint;
+            if (railHexIds == null || railHexIds.isEmpty()) {
+                this.railHexIds = Collections.emptyList();
+            } else {
+                int lim = Math.min(railHexIds.size(), MAX_RAIL_HEXIDS_PER_HOP);
+                List<String> copy = new ArrayList<>(lim);
+                for (int i = 0; i < lim; i++) {
+                    String hx = railHexIds.get(i);
+                    if (hx != null && !hx.isEmpty()) copy.add(hx);
+                }
+                this.railHexIds = copy.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(copy);
+            }
+        }
+    }
+
+    private static final class SampledHop {
+        final String hopKey;
+        final List<double[]> points;
+        final long endpointHash;
+        final boolean authoritative;
+        final List<String> railHexIds;
+
+        SampledHop(String hopKey, List<double[]> points, long endpointHash, boolean authoritative, List<String> railHexIds) {
+            this.hopKey = hopKey;
+            this.points = points;
+            this.endpointHash = endpointHash;
+            this.authoritative = authoritative;
+            this.railHexIds = railHexIds != null ? railHexIds : Collections.emptyList();
+        }
+    }
+
+    private static final class AstarPathResult {
+        final List<double[]> points;
+        final List<String> railHexIds;
+
+        AstarPathResult(List<double[]> points, List<String> railHexIds) {
+            this.points = points;
+            this.railHexIds = railHexIds;
+        }
+    }
+
+    private static final class AstarBatchOutcome {
+        final Map<String, CachedHop> solved = new LinkedHashMap<>();
+        final List<String> failedKeys = new ArrayList<>();
+    }
+
+    private static final class PendingDiskFlush {
+        final String worldKey;
+        final Path cacheFile;
+        final List<CachedRail> rails;
+        final Map<String, CachedHop> hops;
+        int attempts;
+        long nextRetryMs;
+
+        PendingDiskFlush(String worldKey, Path cacheFile, List<CachedRail> rails, Map<String, CachedHop> hops) {
+            this.worldKey = worldKey;
+            this.cacheFile = cacheFile;
+            this.rails = rails;
+            this.hops = hops;
         }
     }
 
@@ -219,6 +311,7 @@ public final class MtrTrackGeometry {
     private static final class SnapshotData extends Data {
         final Map<Long, List<PathData>> depotPaths = new HashMap<>();
         final Map<Long, List<RoutePlatformData>> routePlatforms = new HashMap<>();
+        final List<SimplifiedRoute> simplifiedRoutes = new ArrayList<>();
         final Set<String> railHexIds = new HashSet<>();
         final Set<Long> platformIds = new HashSet<>();
     }
@@ -252,11 +345,12 @@ public final class MtrTrackGeometry {
     private static final Map<String, Long> failedHopRevision = new HashMap<>();
     private static final Map<String, Long> failedHopRetryAfterMs = new HashMap<>();
     private static final Map<String, Integer> failedHopAttempts = new HashMap<>();
+    private static final Map<String, PendingDiskFlush> pendingFlushes = new LinkedHashMap<>();
     private static boolean cacheDirty = false;
     private static long lastDiskSaveMs = 0L;
     private static String lastDebugSignature = "";
 
-    // Async singleplayer Simulator index cache (G7: zero 150ms main-thread block)
+    // Async singleplayer Simulator index cache (G7: zero main-thread blocking)
     private static volatile RailwayIndex latestSimIndex = null;
     private static volatile String latestSimWorldKey = "";
     private static volatile long latestSimFingerprint = 0L;
@@ -264,11 +358,30 @@ public final class MtrTrackGeometry {
     private static final AtomicLong ACTIVE_SIM_BUILD_TOKEN = new AtomicLong(0L);
     private static final AtomicLong SIM_TOKEN_SEQ = new AtomicLong(0L);
     private static volatile boolean simForceRefresh = false;
+    private static volatile boolean simHasRemainingWork = false;
 
-    // Async MP A* and client harvest coalescing
+    // Async multiplayer / cold-start client index cache (G7: buildMerged never runs on main thread)
+    private static volatile RailwayIndex latestClientIndex = null;
+    private static volatile String latestClientWorldKey = "";
+    private static volatile long latestClientFingerprint = 0L;
+    private static volatile long lastClientTriggerMs = 0L;
+    private static final AtomicLong ACTIVE_CLIENT_BUILD_TOKEN = new AtomicLong(0L);
+    private static final AtomicLong CLIENT_TOKEN_SEQ = new AtomicLong(0L);
+
+    // Async MP A* and sharded client harvest / reconciliation state (G1 / G7)
     private static final AtomicBoolean mpAstarInFlight = new AtomicBoolean(false);
     private static final AtomicBoolean harvestInFlight = new AtomicBoolean(false);
     private static int harvestRailCursor = 0;
+    private static int mpReconcileCursor = 0;
+    private static double mpReconcileAnchorX = Double.NaN;
+    private static double mpReconcileAnchorZ = Double.NaN;
+    private static boolean mpReconcileAnchorValid = false;
+    private static final Set<String> mpReconcileSeenHexIds = new HashSet<>();
+
+    // Cached reflection handles for Platform position1 / position2 (G16 zero per-call lookup)
+    private static volatile boolean savedRailPosFieldsInit = false;
+    private static Field fieldSavedRailPos1 = null;
+    private static Field fieldSavedRailPos2 = null;
 
     // S7 / G19: Cached Simulator WeakReference per world+dim + retryable reflection with rate-limited warning
     private static volatile long lastSimReflectFailMs = 0L;
@@ -296,27 +409,35 @@ public final class MtrTrackGeometry {
         return findIntegratedSimulator(mc) != null;
     }
 
+    /** Returns true if the current world does not yet have a warmed background RailwayIndex (G7). */
+    public static boolean needsWarmIndex(Minecraft mc) {
+        if (mc == null || mc.level == null) return false;
+        String wk = WorldIdentity.computeWorldKey(mc);
+        if (wk.isEmpty()) return false;
+        if (latestSimIndex != null && wk.equals(latestSimWorldKey)) return false;
+        if (latestClientIndex != null && wk.equals(latestClientWorldKey)) return false;
+        return ACTIVE_SIM_BUILD_TOKEN.get() == 0L && ACTIVE_CLIENT_BUILD_TOKEN.get() == 0L;
+    }
+
     /** Marks the cached singleplayer Simulator index for an immediate background refresh. */
     public static void requestSimRefresh() {
         simForceRefresh = true;
         lastSimTriggerMs = 0L;
     }
 
-    /** Flushes dirty disk cache and resets world-scoped state when disconnecting from a world (G14). */
+    /** Flushes dirty disk cache with failure retention and resets world-scoped state on disconnect (G14). */
     public static void onWorldUnload(Minecraft mc) {
-        final Path cacheFile;
-        final List<CachedRail> railsSnap;
-        final Map<String, CachedHop> hopsSnap;
+        final PendingDiskFlush pendingSnap;
         synchronized (CACHE_LOCK) {
             if (!currentWorldKey.isEmpty() && cacheDirty) {
-                cacheFile = cacheFileForDir(currentCacheDir, currentWorldKey);
-                railsSnap = new ArrayList<>(cachedRails.values());
-                hopsSnap = new HashMap<>(cachedHops);
+                Path cacheFile = cacheFileForDir(currentCacheDir, currentWorldKey);
+                pendingSnap = enqueuePendingFlushLocked(
+                        currentWorldKey, cacheFile,
+                        new ArrayList<>(cachedRails.values()),
+                        new HashMap<>(cachedHops));
                 cacheDirty = false;
             } else {
-                cacheFile = null;
-                railsSnap = null;
-                hopsSnap = null;
+                pendingSnap = null;
             }
             WORLD_EPOCH.incrementAndGet();
             currentWorldKey = "";
@@ -325,48 +446,155 @@ public final class MtrTrackGeometry {
             failedHopRevision.clear();
             failedHopRetryAfterMs.clear();
             failedHopAttempts.clear();
+            mpReconcileSeenHexIds.clear();
             lastDebugSignature = "";
             harvestRailCursor = 0;
+            mpReconcileCursor = 0;
+            mpReconcileAnchorValid = false;
         }
         latestSimIndex = null;
         latestSimWorldKey = "";
         latestSimFingerprint = 0L;
         lastSimTriggerMs = 0L;
+        simHasRemainingWork = false;
+        latestClientIndex = null;
+        latestClientWorldKey = "";
+        latestClientFingerprint = 0L;
+        lastClientTriggerMs = 0L;
         cachedSimLookupKey = "";
         cachedSimRef = new WeakReference<>(null);
         ACTIVE_SIM_BUILD_TOKEN.set(0L);
-        if (cacheFile != null && railsSnap != null && hopsSnap != null) {
-            TRACK_WORKER.execute(() -> writeCacheFile(cacheFile, railsSnap, hopsSnap));
+        ACTIVE_CLIENT_BUILD_TOKEN.set(0L);
+        if (pendingSnap != null) {
+            submitFlushAsync(pendingSnap);
         }
     }
 
-    private static void flushDirtySync(long maxWaitMs) {
-        final Path cacheFile;
-        final List<CachedRail> railsSnap;
-        final Map<String, CachedHop> hopsSnap;
-        synchronized (CACHE_LOCK) {
-            if (currentWorldKey.isEmpty() || !cacheDirty) {
-                return;
-            }
-            cacheFile = cacheFileForDir(currentCacheDir, currentWorldKey);
-            railsSnap = new ArrayList<>(cachedRails.values());
-            hopsSnap = new HashMap<>(cachedHops);
-            cacheDirty = false;
+    private static PendingDiskFlush enqueuePendingFlushLocked(
+            String wk, Path file, List<CachedRail> rails, Map<String, CachedHop> hops
+    ) {
+        if (wk == null || wk.isEmpty() || file == null || rails == null || hops == null) {
+            return null;
         }
-        if (cacheFile == null) return;
+        if (!pendingFlushes.containsKey(wk) && pendingFlushes.size() >= MAX_PENDING_DISK_FLUSHES) {
+            Iterator<String> it = pendingFlushes.keySet().iterator();
+            if (it.hasNext()) {
+                it.next();
+                it.remove();
+            }
+        }
+        PendingDiskFlush snap = new PendingDiskFlush(wk, file, rails, hops);
+        pendingFlushes.put(wk, snap);
+        return snap;
+    }
+
+    private static void submitFlushAsync(PendingDiskFlush snap) {
+        if (snap == null) return;
+        TRACK_WORKER.execute(() -> executeFlushAndTrack(snap));
+    }
+
+    private static boolean executeFlushAndTrack(PendingDiskFlush snap) {
+        if (snap == null) return false;
+        boolean ok = writeCacheFile(snap.cacheFile, snap.rails, snap.hops);
+        synchronized (CACHE_LOCK) {
+            if (ok) {
+                if (pendingFlushes.get(snap.worldKey) == snap) {
+                    pendingFlushes.remove(snap.worldKey);
+                }
+            } else {
+                snap.attempts++;
+                snap.nextRetryMs = System.currentTimeMillis() + 5000L * snap.attempts;
+                if (snap.worldKey.equals(currentWorldKey)) {
+                    // Live world is still active: restore dirty flag so next flush captures latest state
+                    cacheDirty = true;
+                    if (pendingFlushes.get(snap.worldKey) == snap) {
+                        pendingFlushes.remove(snap.worldKey);
+                    }
+                } else if (pendingFlushes.get(snap.worldKey) == null) {
+                    // Retain snapshot for retry / re-entry / shutdown flush (G14)
+                    pendingFlushes.put(snap.worldKey, snap);
+                }
+            }
+        }
+        return ok;
+    }
+
+    /** Unit-testable G14 retention flush: queues snapshot and retains it on write failure for retry. */
+    public static boolean flushSnapshotWithRetention(String worldKey, Path file,
+                                                     Collection<CachedRail> rails,
+                                                     Map<String, CachedHop> hops) {
+        PendingDiskFlush snap;
+        synchronized (CACHE_LOCK) {
+            snap = enqueuePendingFlushLocked(
+                    worldKey, file,
+                    new ArrayList<>(rails != null ? rails : Collections.emptyList()),
+                    new HashMap<>(hops != null ? hops : Collections.emptyMap()));
+        }
+        return executeFlushAndTrack(snap);
+    }
+
+    /** Returns count of retained unflushed snapshots awaiting retry or shutdown flush (G14). */
+    public static int pendingFlushCount() {
+        synchronized (CACHE_LOCK) {
+            return pendingFlushes.size();
+        }
+    }
+
+    /** Retries all retained pending disk flushes synchronously (used by shutdown hook and tests, G14). */
+    public static boolean retryPendingFlushesSync() {
+        List<PendingDiskFlush> snaps;
+        synchronized (CACHE_LOCK) {
+            if (pendingFlushes.isEmpty()) return true;
+            snaps = new ArrayList<>(pendingFlushes.values());
+        }
+        boolean allOk = true;
+        for (PendingDiskFlush snap : snaps) {
+            if (!executeFlushAndTrack(snap)) {
+                allOk = false;
+            }
+        }
+        return allOk;
+    }
+
+    private static void flushDirtySync(long maxWaitMs) {
+        List<PendingDiskFlush> toFlush = new ArrayList<>();
+        synchronized (CACHE_LOCK) {
+            if (!currentWorldKey.isEmpty() && cacheDirty) {
+                Path cacheFile = cacheFileForDir(currentCacheDir, currentWorldKey);
+                PendingDiskFlush cur = enqueuePendingFlushLocked(
+                        currentWorldKey, cacheFile,
+                        new ArrayList<>(cachedRails.values()),
+                        new HashMap<>(cachedHops));
+                cacheDirty = false;
+                if (cur != null) {
+                    toFlush.add(cur);
+                }
+            }
+            for (PendingDiskFlush p : pendingFlushes.values()) {
+                if (!toFlush.contains(p)) {
+                    toFlush.add(p);
+                }
+            }
+        }
+        if (toFlush.isEmpty()) return;
         try {
-            Future<?> fut = TRACK_WORKER.submit(() -> writeCacheFile(cacheFile, railsSnap, hopsSnap));
+            Future<?> fut = TRACK_WORKER.submit(() -> {
+                for (PendingDiskFlush snap : toFlush) {
+                    executeFlushAndTrack(snap);
+                }
+            });
             fut.get(maxWaitMs, TimeUnit.MILLISECONDS);
         } catch (Throwable ignored) {
             // Direct fallback write if worker was busy during shutdown
-            writeCacheFile(cacheFile, railsSnap, hopsSnap);
+            for (PendingDiskFlush snap : toFlush) {
+                executeFlushAndTrack(snap);
+            }
         }
     }
 
     /**
-     * Fast change fingerprint (G16): mixes world key, collection sizes, cache revision,
-     * AND a bounded route-stop/platform/depot-generation checksum so editing stops or moving
-     * platforms without changing collection sizes invalidates the fingerprint immediately.
+     * Fast change fingerprint (G16): mixes world key, collection sizes, station bounds,
+     * platform endpoint coordinates, full route stop IDs, depot generation timestamps, and cache revision.
      */
     public static long fastFingerprint(Minecraft mc) {
         if (mc == null || mc.level == null) {
@@ -394,9 +622,18 @@ public final class MtrTrackGeometry {
             if (simIdx != null) {
                 h = mix(h, System.identityHashCode(simIdx));
             }
+            RailwayIndex clientIdx = latestClientIndex;
+            if (clientIdx != null) {
+                h = mix(h, System.identityHashCode(clientIdx));
+            }
         } catch (Throwable ignored) {
         }
         return h;
+    }
+
+    /** Unit-testable G16 data checksum including platform coordinates and full route stop lists. */
+    public static long computeDataChecksum(Data d) {
+        return mixDataChecksum(1469598103934665603L, d, 128);
     }
 
     private static long mixDataChecksum(long h, Data d, int maxRouteSample) {
@@ -406,7 +643,7 @@ public final class MtrTrackGeometry {
             h = mix(h, d.platforms != null ? d.platforms.size() : 0);
             h = mix(h, d.routes != null ? d.routes.size() : 0);
             h = mix(h, d.rails != null ? d.rails.size() : 0);
-            // G16: Mix station names/colors and route names/colors/endpoints so same-count edits invalidate fingerprint
+            // G16: Mix station names/colors/bounds
             if (d.stations != null && !d.stations.isEmpty()) {
                 int sc = 0;
                 for (Station st : d.stations) {
@@ -415,9 +652,49 @@ public final class MtrTrackGeometry {
                     h = mix(h, st.getColor());
                     String nm = st.getName();
                     if (nm != null) h = mix(h, nm.hashCode());
-                    if (++sc >= 64) break;
+                    h = mix(h, st.getMinX());
+                    h = mix(h, st.getMaxX());
+                    h = mix(h, st.getMinZ());
+                    h = mix(h, st.getMaxZ());
+                    if (++sc >= 256) break;
                 }
             }
+            // G16: Mix platform coordinates (position1/position2 or midpoint) so moving platforms without changing counts invalidates fingerprint
+            if (d.platforms != null && !d.platforms.isEmpty()) {
+                int pSize = d.platforms.size();
+                int stride = Math.max(1, pSize / 1024);
+                int idx = 0;
+                int pc = 0;
+                for (Platform p : d.platforms) {
+                    if (p == null) continue;
+                    if (idx++ % stride != 0) continue;
+                    h = mix(h, p.getId());
+                    PosKey[] ends = platformEndpoints(p);
+                    if (ends != null) {
+                        h = mix(mix(mix(h, ends[0].x), ends[0].y), ends[0].z);
+                        h = mix(mix(mix(h, ends[1].x), ends[1].y), ends[1].z);
+                    } else {
+                        Position mid = p.getMidPosition();
+                        if (mid != null) {
+                            h = mix(mix(mix(h, mid.getX()), mid.getY()), mid.getZ());
+                        }
+                    }
+                    if (++pc >= 1024) break;
+                }
+            } else if (d.platformIdToPosition != null && !d.platformIdToPosition.isEmpty()) {
+                final long[] acc = new long[]{h};
+                final int[] cnt = new int[]{0};
+                d.platformIdToPosition.forEach((Long pid, Position pos) -> {
+                    if (cnt[0] >= 1024 || pid == null || pos == null) return;
+                    long v = acc[0];
+                    v = mix(v, pid);
+                    v = mix(mix(mix(v, pos.getX()), pos.getY()), pos.getZ());
+                    acc[0] = v;
+                    cnt[0]++;
+                });
+                h = acc[0];
+            }
+            // G16: Mix route metadata and ALL stop platform IDs (catches intermediate stop edits without changing count)
             if (d.routes != null && !d.routes.isEmpty()) {
                 int count = 0;
                 for (Route r : d.routes) {
@@ -429,11 +706,12 @@ public final class MtrTrackGeometry {
                     List<RoutePlatformData> rpds = r.getRoutePlatforms();
                     int rsz = rpds != null ? rpds.size() : 0;
                     h = mix(h, rsz);
-                    if (rsz > 0) {
-                        Platform p0 = rpds.get(0) != null ? rpds.get(0).getPlatform() : null;
-                        Platform pL = rpds.get(rsz - 1) != null ? rpds.get(rsz - 1).getPlatform() : null;
-                        if (p0 != null) h = mix(h, p0.getId());
-                        if (pL != null) h = mix(h, pL.getId());
+                    for (int k = 0; k < rsz; k++) {
+                        RoutePlatformData rpd = rpds.get(k);
+                        Platform p = rpd != null ? rpd.getPlatform() : null;
+                        if (p != null) {
+                            h = mix(h, p.getId());
+                        }
                     }
                     if (++count >= maxRouteSample) break;
                 }
@@ -458,6 +736,10 @@ public final class MtrTrackGeometry {
     /**
      * Passively harvests a bounded batch of loaded rails & live vehicle PathData off the main thread (G7/G11).
      * Main thread only copies at most 256 rail refs + 64 vehicle path snapshots (< 0.1ms).
+    /**
+     * Passively harvests a bounded batch of loaded rails & live vehicle PathData off the main thread (G1/G7/G11).
+     * Main thread only copies bounded rail/vehicle refs (< 0.1ms); ALL heavy sampling runs unlocked on TRACK_WORKER,
+     * and deleted-rail reconciliation shards across up to 2048 rails per pass so large networks (>256 rails) always reconcile.
      */
     public static boolean harvestClientData(Minecraft mc) {
         if (mc == null || mc.level == null) {
@@ -474,8 +756,9 @@ public final class MtrTrackGeometry {
         final double playerZ = mc.player != null ? mc.player.getZ() : Double.NaN;
 
         List<Rail> railBatch = new ArrayList<>();
-        Set<String> loadedRailHexIds = new HashSet<>();
-        boolean fullRailSweep = false;
+        List<Rail> reconcileShard = new ArrayList<>();
+        boolean startsSweep = false;
+        boolean finishesSweep = false;
         List<List<PathData>> vehiclePaths = new ArrayList<>();
         Map<Long, Platform> platformSnap = new HashMap<>();
 
@@ -487,14 +770,6 @@ public final class MtrTrackGeometry {
                     int total = allRails.size();
                     if (total <= MAX_HARVEST_RAILS_PER_TICK) {
                         railBatch.addAll(allRails);
-                        fullRailSweep = true;
-                        for (Rail r : allRails) {
-                            try {
-                                String hx = r.getHexId();
-                                if (hx != null && !hx.isEmpty()) loadedRailHexIds.add(hx);
-                            } catch (Throwable ignored) {
-                            }
-                        }
                     } else {
                         int start = harvestRailCursor % total;
                         for (int i = 0; i < MAX_HARVEST_RAILS_PER_TICK; i++) {
@@ -502,6 +777,22 @@ public final class MtrTrackGeometry {
                         }
                         harvestRailCursor = (start + MAX_HARVEST_RAILS_PER_TICK) % total;
                     }
+                    // G1: Sharded reconciliation over ALL loaded rails (works regardless of total > 256)
+                    if (mpReconcileCursor >= total) {
+                        mpReconcileCursor = 0;
+                    }
+                    startsSweep = (mpReconcileCursor == 0);
+                    int end = Math.min(total, mpReconcileCursor + MAX_RECONCILE_HEXIDS_PER_TICK);
+                    for (int i = mpReconcileCursor; i < end; i++) {
+                        reconcileShard.add(allRails.get(i));
+                    }
+                    finishesSweep = (end >= total);
+                    mpReconcileCursor = finishesSweep ? 0 : end;
+                } else {
+                    // Loaded rails dropped to empty around player: allow single-pass nearby reconciliation
+                    startsSweep = true;
+                    finishesSweep = true;
+                    mpReconcileCursor = 0;
                 }
                 if (inst.vehicles != null && !inst.vehicles.isEmpty()) {
                     int vc = 0;
@@ -520,30 +811,98 @@ public final class MtrTrackGeometry {
         } catch (Throwable ignored) {
         }
 
-        if (railBatch.isEmpty() && vehiclePaths.isEmpty()) {
+        final boolean fStartsSweep = startsSweep;
+        final boolean fFinishesSweep = finishesSweep;
+        if (railBatch.isEmpty() && vehiclePaths.isEmpty() && !fFinishesSweep) {
             harvestInFlight.set(false);
             return false;
         }
 
-        final boolean doReconcile = fullRailSweep && Double.isFinite(playerX) && Double.isFinite(playerZ);
         TRACK_WORKER.execute(() -> {
             try {
-                boolean changed = false;
                 long now = System.currentTimeMillis();
+                // 1. Brief lock: snapshot existing CachedRail entries for fast unchanged check
+                Map<String, CachedRail> existingSnap = new HashMap<>(railBatch.size() * 2 + 16);
                 synchronized (CACHE_LOCK) {
                     if (WORLD_EPOCH.get() != epoch || !wk.equals(currentWorldKey)) {
                         return;
                     }
                     for (Rail r : railBatch) {
-                        if (harvestRailLocked(r, now)) {
+                        if (r == null) continue;
+                        try {
+                            String hx = r.getHexId();
+                            if (hx != null && !hx.isEmpty()) {
+                                CachedRail ex = cachedRails.get(hx);
+                                if (ex != null) existingSnap.put(hx, ex);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+
+                // 2. UNLOCKED heavy sampling: RailMath + PathData + shard hexIds (zero CACHE_LOCK hold)
+                List<CachedRail> sampledRails = new ArrayList<>();
+                List<String> touchedUnchanged = new ArrayList<>();
+                for (Rail r : railBatch) {
+                    sampleRailUnlocked(r, existingSnap, now, sampledRails, touchedUnchanged);
+                }
+                List<SampledHop> sampledHops = new ArrayList<>();
+                for (List<PathData> vp : vehiclePaths) {
+                    samplePathListUnlocked(vp, 0L, platformSnap, null, existingSnap, now,
+                            sampledRails, touchedUnchanged, sampledHops, null, 0L);
+                }
+                List<String> shardHexIds = new ArrayList<>(reconcileShard.size());
+                for (Rail r : reconcileShard) {
+                    if (r == null) continue;
+                    try {
+                        String hx = r.getHexId();
+                        if (hx != null && !hx.isEmpty()) shardHexIds.add(hx);
+                    } catch (Throwable ignored) {
+                    }
+                }
+
+                // 3. Brief lock: commit sampled rails/hops, sharded MP reconciliation, and rail-fingerprint invalidation
+                boolean changed = false;
+                List<PendingDiskFlush> flushesToRun = null;
+                synchronized (CACHE_LOCK) {
+                    if (WORLD_EPOCH.get() != epoch || !wk.equals(currentWorldKey)) {
+                        return;
+                    }
+                    Set<String> mutatedRailHexIds = new HashSet<>();
+                    for (String hx : touchedUnchanged) {
+                        CachedRail ex = cachedRails.get(hx);
+                        if (ex != null && now - ex.lastSeenMs > 3600_000L) {
+                            cachedRails.put(hx, ex.withLastSeen(now));
+                        }
+                    }
+                    for (CachedRail updated : sampledRails) {
+                        if (commitRailLocked(updated, mutatedRailHexIds)) {
                             changed = true;
                         }
                     }
-                    if (doReconcile && reconcileNearbyMpRailsLocked(playerX, playerZ, loadedRailHexIds)) {
-                        changed = true;
+                    if (fStartsSweep) {
+                        mpReconcileSeenHexIds.clear();
+                        mpReconcileAnchorX = playerX;
+                        mpReconcileAnchorZ = playerZ;
+                        mpReconcileAnchorValid = Double.isFinite(playerX) && Double.isFinite(playerZ);
                     }
-                    for (List<PathData> vp : vehiclePaths) {
-                        if (harvestPathListLocked(vp, 0L, platformSnap, null, now)) {
+                    mpReconcileSeenHexIds.addAll(shardHexIds);
+                    if (fFinishesSweep && mpReconcileAnchorValid && Double.isFinite(playerX) && Double.isFinite(playerZ)) {
+                        if (reconcileNearbyMpRailsLocked(mpReconcileAnchorX, mpReconcileAnchorZ,
+                                playerX, playerZ, mpReconcileSeenHexIds, mutatedRailHexIds)) {
+                            changed = true;
+                        }
+                        mpReconcileSeenHexIds.clear();
+                        mpReconcileAnchorValid = false;
+                    }
+                    if (!mutatedRailHexIds.isEmpty()) {
+                        if (invalidateHopsReferencingRailsLocked(mutatedRailHexIds)) {
+                            changed = true;
+                        }
+                    }
+                    for (SampledHop sh : sampledHops) {
+                        long rf = computeHopRailFingerprint(sh.railHexIds, cachedRails);
+                        if (upsertHopLocked(sh.hopKey, sh.points, sh.endpointHash, now, sh.authoritative, rf, sh.railHexIds)) {
                             changed = true;
                         }
                     }
@@ -551,7 +910,14 @@ public final class MtrTrackGeometry {
                         cacheDirty = true;
                         CACHE_REVISION.incrementAndGet();
                     }
-                    maybeFlushDiskCacheLocked(cacheDir, wk);
+                    flushesToRun = collectDueFlushesLocked(cacheDir, wk, now);
+                }
+
+                // 4. UNLOCKED: disk flush & UI generation bump
+                if (flushesToRun != null) {
+                    for (PendingDiskFlush f : flushesToRun) {
+                        executeFlushAndTrack(f);
+                    }
                 }
                 if (changed) {
                     MtrBridge.bumpDataGeneration();
@@ -565,24 +931,25 @@ public final class MtrTrackGeometry {
     }
 
     /**
-     * Builds or returns the unified {@link RailwayIndex} without ever blocking the main/render thread (G7).
+     * Returns the unified {@link RailwayIndex} without EVER running {@code buildMerged}, A*, or holding
+     * {@code CACHE_LOCK} across heavy work on the main/render thread (G7).
      * <ul>
-     *   <li>Singleplayer: returns the latest asynchronously built Simulator index immediately, and triggers
-     *       a non-blocking Simulator snapshot + background build whenever data changes.</li>
-     *   <li>Multiplayer: merges live {@code inst} (priority 1) + {@code dash} (priority 2), attaches all
-     *       cached curved polylines in O(hops), and offloads any missing-hop A* to the background worker.</li>
+     *   <li>Singleplayer: returns {@code latestSimIndex} immediately and refreshes asynchronously with budgets.</li>
+     *   <li>Multiplayer / cold-start: returns {@code latestClientIndex} immediately and triggers an async
+     *       {@code RailwayIndex.buildMerged} + unlocked curve attach on {@code TRACK_WORKER}.</li>
      * </ul>
      */
     public static RailwayIndex buildFullIndex(Minecraft mc) {
         ensureWorldCache(mc);
         String wk = WorldIdentity.computeWorldKey(mc);
         long epoch = WORLD_EPOCH.get();
+        long now = System.currentTimeMillis();
 
         Simulator sim = findIntegratedSimulator(mc);
         if (sim != null) {
             long simFp = computeSimQuickFingerprint(sim);
-            long now = System.currentTimeMillis();
             boolean needRefresh = simForceRefresh
+                    || (simHasRemainingWork && now - lastSimTriggerMs >= SIM_REFRESH_MIN_MS)
                     || latestSimIndex == null
                     || !wk.equals(latestSimWorldKey)
                     || (simFp != latestSimFingerprint && now - lastSimTriggerMs >= SIM_REFRESH_MIN_MS);
@@ -594,46 +961,163 @@ public final class MtrTrackGeometry {
             }
         }
 
-        // Fast non-blocking multiplayer / cold-start path (G5: fresher inst BEFORE stale dash)
-        List<Data> sources = new ArrayList<>(2);
+        // G7: Multiplayer / SP cold-start builds run asynchronously off the main thread
+        MinecraftClientData inst = null;
+        MinecraftClientData dash = null;
         try {
-            MinecraftClientData inst = MinecraftClientData.getInstance();
-            if (inst != null) {
-                sources.add(inst);
+            inst = MinecraftClientData.getInstance();
+        } catch (Throwable ignored) {
+        }
+        try {
+            dash = MinecraftClientData.getDashboardInstance();
+        } catch (Throwable ignored) {
+        }
+        long clientFp = computeClientQuickFingerprint(inst, dash);
+        boolean needClientRefresh = latestClientIndex == null
+                || !wk.equals(latestClientWorldKey)
+                || (clientFp != latestClientFingerprint && now - lastClientTriggerMs >= CLIENT_REFRESH_MIN_MS);
+        if (needClientRefresh && (inst != null || dash != null)) {
+            dispatchAsyncClientIndexBuild(mc, inst, dash, wk, epoch, clientFp);
+        }
+        RailwayIndex cached = latestClientIndex;
+        if (cached != null && wk.equals(latestClientWorldKey)) {
+            return cached;
+        }
+        return new RailwayIndex();
+    }
+
+    private static long computeClientQuickFingerprint(MinecraftClientData inst, MinecraftClientData dash) {
+        long h = 1469598103934665603L;
+        if (inst != null) {
+            h = mixDataChecksum(h, inst, 64);
+            h = mix(h, inst.simplifiedRoutes != null ? inst.simplifiedRoutes.size() : 0);
+        }
+        if (dash != null) {
+            h = mixDataChecksum(h, dash, 64);
+        }
+        h = mix(h, CACHE_REVISION.get());
+        return h;
+    }
+
+    private static SnapshotData captureClientDataSnapshot(MinecraftClientData src) {
+        if (src == null) return null;
+        SnapshotData snap = new SnapshotData();
+        try {
+            snap.stations.addAll(safeCopy(src.stations));
+            snap.platforms.addAll(safeCopy(src.platforms));
+            snap.routes.addAll(safeCopy(src.routes));
+            snap.depots.addAll(safeCopy(src.depots));
+            if (src.stationIdMap != null) {
+                snap.stationIdMap.putAll(src.stationIdMap);
+            }
+            if (src.platformIdMap != null) {
+                snap.platformIdMap.putAll(src.platformIdMap);
+            }
+            if (src.routeIdMap != null) {
+                snap.routeIdMap.putAll(src.routeIdMap);
+            }
+            if (src.platformIdToPosition != null) {
+                snap.platformIdToPosition.putAll(src.platformIdToPosition);
+            }
+            for (Route r : snap.routes) {
+                if (r == null) continue;
+                try {
+                    List<RoutePlatformData> rpds = r.getRoutePlatforms();
+                    if (rpds != null) {
+                        snap.routePlatforms.put(r.getId(), new ArrayList<>(rpds));
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (src.simplifiedRoutes != null) {
+                snap.simplifiedRoutes.addAll(safeCopy(src.simplifiedRoutes));
+            }
+            Object mapObj = readField(src, "simplifiedRouteIdMap");
+            if (mapObj instanceof Map) {
+                for (Object val : safeCopy(((Map<?, ?>) mapObj).values())) {
+                    if (val instanceof SimplifiedRoute) {
+                        snap.simplifiedRoutes.add((SimplifiedRoute) val);
+                    }
+                }
             }
         } catch (Throwable ignored) {
         }
-        try {
-            MinecraftClientData dash = MinecraftClientData.getDashboardInstance();
-            if (dash != null) {
-                sources.add(dash);
+        return snap;
+    }
+
+    private static void dispatchAsyncClientIndexBuild(
+            Minecraft mc, MinecraftClientData inst, MinecraftClientData dash,
+            String wk, long epoch, long clientFp
+    ) {
+        long now = System.currentTimeMillis();
+        long curToken = ACTIVE_CLIENT_BUILD_TOKEN.get();
+        if (curToken != 0L && now - lastClientTriggerMs < SIM_BUILD_TIMEOUT_MS) {
+            return;
+        }
+        final long myToken = CLIENT_TOKEN_SEQ.incrementAndGet();
+        if (!ACTIVE_CLIENT_BUILD_TOKEN.compareAndSet(curToken, myToken)) {
+            return;
+        }
+        lastClientTriggerMs = now;
+        final Path cacheDir = cacheDirFor(mc);
+
+        // Main thread ONLY takes shallow reference snapshots (G5: fresher inst BEFORE stale dash)
+        final List<Data> snapSources = new ArrayList<>(2);
+        final Map<Long, List<RoutePlatformData>> mergedRoutePlats = new HashMap<>();
+        final List<SimplifiedRoute> mergedSimplified = new ArrayList<>();
+        SnapshotData instSnap = captureClientDataSnapshot(inst);
+        if (instSnap != null) {
+            snapSources.add(instSnap);
+            mergedRoutePlats.putAll(instSnap.routePlatforms);
+            mergedSimplified.addAll(instSnap.simplifiedRoutes);
+        }
+        SnapshotData dashSnap = captureClientDataSnapshot(dash);
+        if (dashSnap != null) {
+            snapSources.add(dashSnap);
+            for (Map.Entry<Long, List<RoutePlatformData>> e : dashSnap.routePlatforms.entrySet()) {
+                List<RoutePlatformData> prev = mergedRoutePlats.get(e.getKey());
+                if (prev == null || (prev.size() < 2 && e.getValue().size() >= 2)) {
+                    mergedRoutePlats.put(e.getKey(), e.getValue());
+                }
             }
-        } catch (Throwable ignored) {
+            mergedSimplified.addAll(dashSnap.simplifiedRoutes);
         }
 
-        RailwayIndex index = RailwayIndex.buildMerged(sources);
-        if (index.routes.isEmpty()) {
-            return index;
-        }
-
-        Map<Long, Platform> platformById = collectPlatforms(sources);
-        List<PendingHopRequest> missingHops = new ArrayList<>();
-        synchronized (CACHE_LOCK) {
-            attachCachedCurvesLocked(index, platformById, missingHops);
-        }
-        if (!missingHops.isEmpty()) {
-            dispatchAsyncMpAstar(cacheDirFor(mc), wk, epoch, missingHops);
-        }
-        try {
-            MtrLiveTracker.updateStationPlatforms(index);
-        } catch (Throwable ignored) {
-        }
-        return index;
+        TRACK_WORKER.execute(() -> {
+            try {
+                if (WORLD_EPOCH.get() != epoch || !wk.equals(currentWorldKey)) {
+                    return;
+                }
+                RailwayIndex built = RailwayIndex.buildMerged(snapSources, mergedRoutePlats, mergedSimplified);
+                List<PendingHopRequest> missingHops = new ArrayList<>();
+                if (!built.routes.isEmpty()) {
+                    Map<Long, Platform> platformById = collectPlatforms(snapSources);
+                    attachCachedCurvesUnlocked(built, platformById, missingHops, epoch, wk);
+                }
+                if (WORLD_EPOCH.get() != epoch || !wk.equals(currentWorldKey)) {
+                    return;
+                }
+                latestClientIndex = built;
+                latestClientWorldKey = wk;
+                latestClientFingerprint = clientFp;
+                try {
+                    MtrLiveTracker.updateStationPlatforms(built);
+                } catch (Throwable ignored) {
+                }
+                MtrBridge.bumpDataGeneration();
+                if (!missingHops.isEmpty()) {
+                    dispatchAsyncMpAstar(cacheDir, wk, epoch, missingHops);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                ACTIVE_CLIENT_BUILD_TOKEN.compareAndSet(myToken, 0L);
+            }
+        });
     }
 
     /**
      * Pure synchronous builder from pre-captured {@link Data} snapshots (used by background worker
-     * and offline verification tests).
+     * and offline verification tests). Heavy sampling, curve attachment, and A* all run OUTSIDE {@code CACHE_LOCK}.
      */
     public static RailwayIndex buildIndexFromSources(
             List<? extends Data> sources,
@@ -641,6 +1125,21 @@ public final class MtrTrackGeometry {
             Map<Long, List<PathData>> depotPathSnapshots,
             Set<String> authoritativeRailHexIds,
             Set<Long> authoritativePlatformIds
+    ) {
+        return buildIndexFromSources(sources, routePlatformSnapshots, depotPathSnapshots,
+                authoritativeRailHexIds, authoritativePlatformIds, 0, 0, 0L, null);
+    }
+
+    private static RailwayIndex buildIndexFromSources(
+            List<? extends Data> sources,
+            Map<Long, List<RoutePlatformData>> routePlatformSnapshots,
+            Map<Long, List<PathData>> depotPathSnapshots,
+            Set<String> authoritativeRailHexIds,
+            Set<Long> authoritativePlatformIds,
+            int maxRailSamples,
+            int maxDepotHops,
+            long deadlineMs,
+            boolean[] budgetHitOut
     ) {
         RailwayIndex index = RailwayIndex.buildMerged(sources, routePlatformSnapshots);
         if (index.routes.isEmpty()) {
@@ -656,47 +1155,116 @@ public final class MtrTrackGeometry {
         // G17: Collect valid consecutive platform pairs across known routes so Depot paths never cache depot/siding detours as direct hops
         Set<String> knownRouteHops = collectKnownRouteHopKeys(index);
         long now = System.currentTimeMillis();
+
+        // 1. Brief lock: snapshot existing rails for unchanged-rail fast-path
+        Map<String, CachedRail> existingRailsSnap;
         synchronized (CACHE_LOCK) {
-            boolean changed = false;
-            for (Data src : sources) {
-                if (src != null && src.rails != null) {
-                    for (Rail r : safeCopy(src.rails)) {
-                        if (harvestRailLocked(r, now)) {
-                            changed = true;
-                        }
-                    }
+            existingRailsSnap = new HashMap<>(cachedRails);
+        }
+
+        // 2. UNLOCKED heavy sampling: rails + depot paths (with explicit G7 budgets)
+        List<CachedRail> sampledRails = new ArrayList<>();
+        List<String> touchedUnchanged = new ArrayList<>();
+        List<SampledHop> sampledHops = new ArrayList<>();
+        int railsSampledCount = 0;
+        boolean budgetHit = false;
+
+        outerRails:
+        for (Data src : sources) {
+            if (src == null || src.rails == null) continue;
+            for (Rail r : safeCopy(src.rails)) {
+                if ((maxRailSamples > 0 && railsSampledCount >= maxRailSamples)
+                        || (deadlineMs > 0L && System.currentTimeMillis() >= deadlineMs)) {
+                    budgetHit = true;
+                    break outerRails;
+                }
+                int before = sampledRails.size();
+                sampleRailUnlocked(r, existingRailsSnap, now, sampledRails, touchedUnchanged);
+                if (sampledRails.size() > before) {
+                    railsSampledCount++;
+                }
+            }
+        }
+
+        int[] depotHopBudget = maxDepotHops > 0 ? new int[]{maxDepotHops} : null;
+        for (Depot d : allDepots) {
+            if ((depotHopBudget != null && depotHopBudget[0] <= 0)
+                    || (deadlineMs > 0L && System.currentTimeMillis() >= deadlineMs)) {
+                budgetHit = true;
+                break;
+            }
+            try {
+                List<PathData> dp = (depotPathSnapshots != null && depotPathSnapshots.containsKey(d.getId()))
+                        ? depotPathSnapshots.get(d.getId())
+                        : safeCopy(d.getPath());
+                if (dp == null || dp.isEmpty()) continue;
+                long firstPid = findDepotFirstPlatformId(d, sources, routePlatformSnapshots);
+                samplePathListUnlocked(dp, firstPid, platformById, knownRouteHops, existingRailsSnap,
+                        now, sampledRails, touchedUnchanged, sampledHops, depotHopBudget, deadlineMs);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (budgetHitOut != null && budgetHitOut.length > 0) {
+            budgetHitOut[0] = budgetHit;
+        }
+
+        // 3. Brief lock: commit sampled rails, Simulator reconciliation, rail-fingerprint invalidation, and sampled hops
+        boolean changed = false;
+        synchronized (CACHE_LOCK) {
+            Set<String> mutatedRailHexIds = new HashSet<>();
+            for (String hx : touchedUnchanged) {
+                CachedRail ex = cachedRails.get(hx);
+                if (ex != null && now - ex.lastSeenMs > 3600_000L) {
+                    cachedRails.put(hx, ex.withLastSeen(now));
+                }
+            }
+            for (CachedRail updated : sampledRails) {
+                if (commitRailLocked(updated, mutatedRailHexIds)) {
+                    changed = true;
                 }
             }
             if (authoritativeRailHexIds != null && authoritativePlatformIds != null) {
-                if (reconcileSimulatorLocked(authoritativeRailHexIds, authoritativePlatformIds, platformById)) {
+                if (reconcileSimulatorLocked(authoritativeRailHexIds, authoritativePlatformIds, platformById, mutatedRailHexIds)) {
                     changed = true;
                 }
             }
-            for (Depot d : allDepots) {
-                try {
-                    List<PathData> dp = (depotPathSnapshots != null && depotPathSnapshots.containsKey(d.getId()))
-                            ? depotPathSnapshots.get(d.getId())
-                            : safeCopy(d.getPath());
-                    if (dp == null || dp.isEmpty()) continue;
-                    long firstPid = findDepotFirstPlatformId(d, sources, routePlatformSnapshots);
-                    if (harvestPathListLocked(dp, firstPid, platformById, knownRouteHops, now)) {
-                        changed = true;
-                    }
-                } catch (Throwable ignored) {
+            if (!mutatedRailHexIds.isEmpty()) {
+                if (invalidateHopsReferencingRailsLocked(mutatedRailHexIds)) {
+                    changed = true;
                 }
             }
-            List<PendingHopRequest> missingHops = new ArrayList<>();
-            attachCachedCurvesLocked(index, platformById, missingHops);
-            if (!missingHops.isEmpty() && !cachedRails.isEmpty()) {
-                if (solveMissingHopsLocked(missingHops, now)) {
+            for (SampledHop sh : sampledHops) {
+                long rf = computeHopRailFingerprint(sh.railHexIds, cachedRails);
+                if (upsertHopLocked(sh.hopKey, sh.points, sh.endpointHash, now, sh.authoritative, rf, sh.railHexIds)) {
                     changed = true;
-                    // Re-attach newly solved curves immediately
-                    attachCachedCurvesLocked(index, platformById, null);
                 }
             }
             if (changed) {
                 cacheDirty = true;
                 CACHE_REVISION.incrementAndGet();
+            }
+        }
+
+        // 4. UNLOCKED curve attachment + optional UNLOCKED A* for missing hops
+        List<PendingHopRequest> missingHops = new ArrayList<>();
+        attachCachedCurvesUnlocked(index, platformById, missingHops, -1L, null);
+        if (!missingHops.isEmpty() && (deadlineMs == 0L || System.currentTimeMillis() < deadlineMs)) {
+            List<CachedRail> railsSnap;
+            Map<String, CachedRail> railMapSnap;
+            Set<String> existingHopKeys;
+            long curRev;
+            synchronized (CACHE_LOCK) {
+                railsSnap = cachedRails.isEmpty() ? Collections.emptyList() : new ArrayList<>(cachedRails.values());
+                railMapSnap = cachedRails.isEmpty() ? Collections.emptyMap() : new HashMap<>(cachedRails);
+                existingHopKeys = new HashSet<>(cachedHops.keySet());
+                curRev = CACHE_REVISION.get();
+            }
+            if (!railsSnap.isEmpty()) {
+                AstarBatchOutcome outcome = solveMissingHopsUnlocked(missingHops, railsSnap, railMapSnap, existingHopKeys, now);
+                boolean solvedAny = commitAstarOutcomeLocked(outcome, curRev, now, -1L, null);
+                if (solvedAny) {
+                    attachCachedCurvesUnlocked(index, platformById, null, -1L, null);
+                }
             }
         }
         return index;
@@ -780,19 +1348,34 @@ public final class MtrTrackGeometry {
                         if (WORLD_EPOCH.get() != epoch) {
                             return;
                         }
+                        long deadline = System.currentTimeMillis() + MAX_SIM_BUILD_BUDGET_MS;
+                        boolean[] budgetHit = new boolean[]{false};
                         RailwayIndex built = buildIndexFromSources(
                                 Collections.singletonList(finalSnap),
                                 finalSnap.routePlatforms,
                                 finalSnap.depotPaths,
                                 finalSnap.railHexIds,
-                                finalSnap.platformIds
+                                finalSnap.platformIds,
+                                MAX_SIM_RAILS_PER_BUILD,
+                                MAX_SIM_DEPOT_HOPS_PER_BUILD,
+                                deadline,
+                                budgetHit
                         );
+                        List<PendingDiskFlush> flushesToRun;
+                        int railsCount;
                         synchronized (CACHE_LOCK) {
                             if (WORLD_EPOCH.get() != epoch || !wk.equals(currentWorldKey)) {
                                 return;
                             }
-                            maybeFlushDiskCacheLocked(cacheDir, wk);
+                            railsCount = cachedRails.size();
+                            flushesToRun = collectDueFlushesLocked(cacheDir, wk, System.currentTimeMillis());
                         }
+                        if (flushesToRun != null) {
+                            for (PendingDiskFlush f : flushesToRun) {
+                                executeFlushAndTrack(f);
+                            }
+                        }
+                        simHasRemainingWork = budgetHit[0];
                         latestSimIndex = built;
                         latestSimWorldKey = wk;
                         latestSimFingerprint = simFp;
@@ -803,13 +1386,14 @@ public final class MtrTrackGeometry {
                         MtrBridge.bumpDataGeneration();
                         String sig = built.stations.size() + "/" + built.routes.size()
                                 + "/" + built.curvedHopsLoaded + "/" + built.totalHopsLoaded
-                                + "/" + cachedRails.size() + "/sim";
+                                + "/" + railsCount + "/sim";
                         if (!sig.equals(lastDebugSignature)) {
                             lastDebugSignature = sig;
                             NavigationSession.debugLog("RailwayIndex async-sim loaded: stations=" + built.stations.size()
                                     + " routes=" + built.routes.size()
                                     + " curves=" + built.curvedHopsLoaded + "/" + built.totalHopsLoaded
-                                    + " cachedRails=" + cachedRails.size());
+                                    + " cachedRails=" + railsCount
+                                    + (budgetHit[0] ? " (incremental)" : ""));
                         }
                     } catch (Throwable ignored) {
                     } finally {
@@ -828,17 +1412,38 @@ public final class MtrTrackGeometry {
         }
         TRACK_WORKER.execute(() -> {
             try {
-                boolean solvedAny;
                 long now = System.currentTimeMillis();
+                // 1. Brief lock: snapshot rails + existing hop keys
+                List<CachedRail> railsSnap;
+                Map<String, CachedRail> railMapSnap;
+                Set<String> existingHopKeys;
+                long curRev;
                 synchronized (CACHE_LOCK) {
-                    if (WORLD_EPOCH.get() != epoch || !wk.equals(currentWorldKey)) {
+                    if (WORLD_EPOCH.get() != epoch || !wk.equals(currentWorldKey) || cachedRails.isEmpty()) {
                         return;
                     }
-                    solvedAny = solveMissingHopsLocked(requests, now);
-                    if (solvedAny) {
-                        cacheDirty = true;
-                        CACHE_REVISION.incrementAndGet();
-                        maybeFlushDiskCacheLocked(cacheDir, wk);
+                    railsSnap = new ArrayList<>(cachedRails.values());
+                    railMapSnap = new HashMap<>(cachedRails);
+                    existingHopKeys = new HashSet<>(cachedHops.keySet());
+                    curRev = CACHE_REVISION.get();
+                }
+
+                // 2. UNLOCKED A*: zero CACHE_LOCK contention while running rail graph search
+                AstarBatchOutcome outcome = solveMissingHopsUnlocked(requests, railsSnap, railMapSnap, existingHopKeys, now);
+
+                // 3. Brief lock: commit solved hops & flush if due
+                boolean solvedAny = commitAstarOutcomeLocked(outcome, curRev, now, epoch, wk);
+                List<PendingDiskFlush> flushesToRun = null;
+                if (solvedAny) {
+                    synchronized (CACHE_LOCK) {
+                        if (WORLD_EPOCH.get() == epoch && wk.equals(currentWorldKey)) {
+                            flushesToRun = collectDueFlushesLocked(cacheDir, wk, System.currentTimeMillis());
+                        }
+                    }
+                }
+                if (flushesToRun != null) {
+                    for (PendingDiskFlush f : flushesToRun) {
+                        executeFlushAndTrack(f);
                     }
                 }
                 if (solvedAny) {
@@ -948,14 +1553,101 @@ public final class MtrTrackGeometry {
         return keys;
     }
 
-    private static void attachCachedCurvesLocked(
+    /** Computes deterministic rail geometry fingerprint for a hop's traversed rail hex IDs (G1). */
+    public static long computeHopRailFingerprint(List<String> railHexIds, Map<String, CachedRail> rails) {
+        if (railHexIds == null || railHexIds.isEmpty() || rails == null || rails.isEmpty()) {
+            return 0L;
+        }
+        long h = 0xcbf29ce484222325L;
+        for (int i = 0; i < railHexIds.size(); i++) {
+            String hx = railHexIds.get(i);
+            CachedRail r = rails.get(hx);
+            if (r == null) {
+                return 0L;
+            }
+            h = mix(h, WorldIdentity.fnv1a64(hx));
+            h = mix(h, r.geometryHash());
+        }
+        return h == 0L ? 1L : h;
+    }
+
+    private static long computeHopRailFingerprintFromHashes(List<String> railHexIds, Map<String, Long> railGeomHashes) {
+        if (railHexIds == null || railHexIds.isEmpty() || railGeomHashes == null || railGeomHashes.isEmpty()) {
+            return 0L;
+        }
+        long h = 0xcbf29ce484222325L;
+        for (int i = 0; i < railHexIds.size(); i++) {
+            String hx = railHexIds.get(i);
+            Long gh = railGeomHashes.get(hx);
+            if (gh == null) {
+                return 0L;
+            }
+            h = mix(h, WorldIdentity.fnv1a64(hx));
+            h = mix(h, gh.longValue());
+        }
+        return h == 0L ? 1L : h;
+    }
+
+    /**
+     * G6: Only allow reusing a same-direction station-pair fallback curve across distinct platform IDs
+     * when BOTH endpoints physically coincide (<= 4.0m XZ) with the donor curve (never parallel offset tracks).
+     */
+    public static boolean canReuseSameDirectionFallback(double[] startMid, double[] endMid, List<double[]> donorCurve) {
+        if (startMid == null || endMid == null || donorCurve == null || donorCurve.size() < 2) {
+            return false;
+        }
+        double[] cStart = donorCurve.get(0);
+        double[] cEnd = donorCurve.get(donorCurve.size() - 1);
+        double dStartSq = (startMid[0] - cStart[0]) * (startMid[0] - cStart[0])
+                + (startMid[2] - cStart[2]) * (startMid[2] - cStart[2]);
+        double dEndSq = (endMid[0] - cEnd[0]) * (endMid[0] - cEnd[0])
+                + (endMid[2] - cEnd[2]) * (endMid[2] - cEnd[2]);
+        return dStartSq <= 16.0 && dEndSq <= 16.0;
+    }
+
+    /**
+     * G7 / G6 / G1: Attaches cached curves completely OUTSIDE {@code CACHE_LOCK}.
+     * Only acquires {@code CACHE_LOCK} briefly to snapshot hops/rail hashes and commit any stale-hop evictions.
+     */
+    private static void attachCachedCurvesUnlocked(
             RailwayIndex index,
             Map<Long, Platform> platformById,
-            List<PendingHopRequest> missingOut
+            List<PendingHopRequest> missingOut,
+            long expectedEpoch,
+            String expectedWorldKey
     ) {
+        final Map<String, CachedHop> hopsSnap;
+        final Map<String, Long> railGeomHashesSnap;
+        final Map<String, Long> failedRevSnap;
+        final Map<String, Long> failedRetrySnap;
+        final boolean hasRails;
+        final long curRev;
+        synchronized (CACHE_LOCK) {
+            if (expectedEpoch >= 0L && (WORLD_EPOCH.get() != expectedEpoch
+                    || (expectedWorldKey != null && !expectedWorldKey.equals(currentWorldKey)))) {
+                return;
+            }
+            hopsSnap = new HashMap<>(cachedHops);
+            hasRails = !cachedRails.isEmpty();
+            curRev = CACHE_REVISION.get();
+            railGeomHashesSnap = new HashMap<>(cachedRails.size() * 2 + 1);
+            for (Map.Entry<String, CachedRail> re : cachedRails.entrySet()) {
+                if (re.getValue() != null) {
+                    railGeomHashesSnap.put(re.getKey(), re.getValue().geometryHash());
+                }
+            }
+            if (missingOut != null) {
+                failedRevSnap = new HashMap<>(failedHopRevision);
+                failedRetrySnap = new HashMap<>(failedHopRetryAfterMs);
+            } else {
+                failedRevSnap = Collections.emptyMap();
+                failedRetrySnap = Collections.emptyMap();
+            }
+        }
+
         // G6: Isolate fallback curves by station pair + color + express mode + base line name
         Map<String, List<double[]>> stationColorCurve = new HashMap<>();
-        long curRev = CACHE_REVISION.get();
+        Set<String> staleHopKeys = new HashSet<>();
         long nowMs = System.currentTimeMillis();
         int totalHops = 0;
         int curvedHops = 0;
@@ -981,15 +1673,20 @@ public final class MtrTrackGeometry {
                     Platform platB = platformById.get(pB);
                     long curHash = computeHopEndpointHash(platA, platB);
 
-                    CachedHop ch = cachedHops.get(hopKey);
+                    CachedHop ch = hopsSnap.get(hopKey);
                     if (ch != null) {
-                        // G1: Invalidate stale hop immediately if either platform moved
-                        if (curHash != 0L && ch.endpointHash != 0L && ch.endpointHash != curHash) {
-                            cachedHops.remove(hopKey);
-                            failedHopRevision.remove(hopKey);
-                            failedHopRetryAfterMs.remove(hopKey);
-                            failedHopAttempts.remove(hopKey);
-                            cacheDirty = true;
+                        // G1: Invalidate stale hop if either platform moved OR intermediate rails changed geometry
+                        boolean endpointStale = curHash != 0L && ch.endpointHash != 0L && ch.endpointHash != curHash;
+                        boolean railFpStale = false;
+                        if (!endpointStale && ch.railFingerprint != 0L && !ch.railHexIds.isEmpty()) {
+                            long liveRf = computeHopRailFingerprintFromHashes(ch.railHexIds, railGeomHashesSnap);
+                            if (liveRf != 0L && liveRf != ch.railFingerprint) {
+                                railFpStale = true;
+                            }
+                        }
+                        if (endpointStale || railFpStale) {
+                            staleHopKeys.add(hopKey);
+                            hopsSnap.remove(hopKey);
                             ch = null;
                         } else {
                             curve = ch.points;
@@ -997,12 +1694,13 @@ public final class MtrTrackGeometry {
                     }
 
                     if (curve == null && missingOut != null && missingOut.size() < MAX_ASTAR_HOPS_PER_PASS
-                            && !cachedRails.isEmpty() && platA != null && platB != null
+                            && hasRails && platA != null && platB != null
                             && queuedKeys.add(hopKey)) {
-                        Long failedAt = failedHopRevision.get(hopKey);
-                        long retryAfter = failedHopRetryAfterMs.getOrDefault(hopKey, 0L);
+                        Long failedAt = failedRevSnap.get(hopKey);
+                        long retryAfter = failedRetrySnap.getOrDefault(hopKey, 0L);
                         // G7: Respect both revision watermark AND exponential retry cooldown
-                        if ((failedAt == null || failedAt.longValue() != curRev) && nowMs >= retryAfter) {
+                        if (staleHopKeys.contains(hopKey)
+                                || ((failedAt == null || failedAt.longValue() != curRev) && nowMs >= retryAfter)) {
                             PosKey[] aEnds = platformEndpoints(platA);
                             PosKey[] bEnds = platformEndpoints(platB);
                             if (aEnds != null && bEnds != null) {
@@ -1024,7 +1722,10 @@ public final class MtrTrackGeometry {
             }
         }
 
-        // Second pass: reuse same-direction or reversed curve ONLY for same station pair + color + express + line family (G6)
+        // Second pass (G6):
+        // 1) Allow exact reversed platform pair (pB->pA) ONLY (true single-track bidirectional rail).
+        // 2) Allow same-direction station-pair fallback ONLY for platform-less SimplifiedRoutes OR physically coincident tracks (<=4m).
+        // 3) NEVER mirror opposite-direction parallel tracks (sB>sA) across distinct platform IDs.
         for (RailwayIndex.RouteNode rn : index.routes.values()) {
             int n = rn.stationIds.size();
             String expTag = rn.express ? "E" : "L";
@@ -1032,23 +1733,58 @@ public final class MtrTrackGeometry {
             for (int i = 0; i < rn.hopCurves.size(); i++) {
                 if (rn.hopCurves.get(i) != null) continue;
                 int j = (i + 1) % n;
+                long pA = i < rn.platformIds.size() ? rn.platformIds.get(i) : 0L;
+                long pB = j < rn.platformIds.size() ? rn.platformIds.get(j) : 0L;
+
+                // 1) Exact reversed physical platform pair (single-track bidirectional)
+                if (pA != 0L && pB != 0L) {
+                    CachedHop revPlatHop = hopsSnap.get(pB + "->" + pA);
+                    if (revPlatHop != null && revPlatHop.points != null && revPlatHop.points.size() >= 2) {
+                        List<double[]> revPts = revPlatHop.points;
+                        List<double[]> flipped = new ArrayList<>(revPts.size());
+                        for (int k = revPts.size() - 1; k >= 0; k--) {
+                            flipped.add(revPts.get(k));
+                        }
+                        rn.hopCurves.set(i, flipped);
+                        curvedHops++;
+                        continue;
+                    }
+                }
+
+                // 2) Same-direction fallback ONLY if platform-less OR endpoints physically coincide (<=4m)
                 long sA = rn.stationIds.get(i);
                 long sB = rn.stationIds.get(j);
                 int col = rn.color & 0xFFFFFF;
                 List<double[]> same = stationColorCurve.get(sA + ">" + sB + "|" + col + "|" + expTag + "|" + lineFam);
                 if (same != null && same.size() >= 2) {
-                    rn.hopCurves.set(i, same);
-                    curvedHops++;
-                    continue;
-                }
-                List<double[]> rev = stationColorCurve.get(sB + ">" + sA + "|" + col + "|" + expTag + "|" + lineFam);
-                if (rev != null && rev.size() >= 2) {
-                    List<double[]> flipped = new ArrayList<>(rev.size());
-                    for (int k = rev.size() - 1; k >= 0; k--) {
-                        flipped.add(rev.get(k));
+                    boolean allow = false;
+                    if (pA == 0L || pB == 0L) {
+                        allow = true;
+                    } else {
+                        double[] startMid = platformMidPoint(platformById.get(pA));
+                        double[] endMid = platformMidPoint(platformById.get(pB));
+                        allow = canReuseSameDirectionFallback(startMid, endMid, same);
                     }
-                    rn.hopCurves.set(i, flipped);
-                    curvedHops++;
+                    if (allow) {
+                        rn.hopCurves.set(i, same);
+                        curvedHops++;
+                    }
+                }
+            }
+        }
+
+        if (!staleHopKeys.isEmpty()) {
+            synchronized (CACHE_LOCK) {
+                if (expectedEpoch < 0L || (WORLD_EPOCH.get() == expectedEpoch
+                        && (expectedWorldKey == null || expectedWorldKey.equals(currentWorldKey)))) {
+                    for (String hk : staleHopKeys) {
+                        cachedHops.remove(hk);
+                        failedHopRevision.remove(hk);
+                        failedHopRetryAfterMs.remove(hk);
+                        failedHopAttempts.remove(hk);
+                    }
+                    cacheDirty = true;
+                    CACHE_REVISION.incrementAndGet();
                 }
             }
         }
@@ -1057,35 +1793,75 @@ public final class MtrTrackGeometry {
         index.curvedHopsLoaded = curvedHops;
     }
 
-    private static boolean solveMissingHopsLocked(List<PendingHopRequest> requests, long nowMs) {
-        if (requests == null || requests.isEmpty() || cachedRails.isEmpty()) {
-            return false;
+    /** G7: Runs adjacency build + bounded rail graph A* completely OUTSIDE {@code CACHE_LOCK}. */
+    private static AstarBatchOutcome solveMissingHopsUnlocked(
+            List<PendingHopRequest> requests,
+            List<CachedRail> railsSnap,
+            Map<String, CachedRail> railMapSnap,
+            Set<String> existingHopKeys,
+            long nowMs
+    ) {
+        AstarBatchOutcome outcome = new AstarBatchOutcome();
+        if (requests == null || requests.isEmpty() || railsSnap == null || railsSnap.isEmpty()) {
+            return outcome;
         }
-        Map<PosKey, List<CachedRail>> railAdj = buildAdjacency(cachedRails.values());
+        Map<PosKey, List<CachedRail>> railAdj = buildAdjacency(railsSnap);
         int[] globalBudget = new int[]{MAX_TOTAL_ASTAR_EXPANSIONS};
-        long curRev = CACHE_REVISION.get();
-        boolean solvedAny = false;
 
         for (PendingHopRequest req : requests) {
             if (globalBudget[0] <= 0) {
                 break;
             }
-            if (cachedHops.containsKey(req.hopKey)) {
+            if (existingHopKeys.contains(req.hopKey) || outcome.solved.containsKey(req.hopKey)) {
                 continue;
             }
-            List<double[]> curve = findRailGraphPath(req.a1, req.a2, req.b1, req.b2, railAdj, globalBudget);
-            if (curve != null && curve.size() >= 2) {
-                cachedHops.put(req.hopKey, new CachedHop(clampPolyline(curve, MAX_POINTS_PER_HOP), req.endpointHash, nowMs, false));
-                failedHopRevision.remove(req.hopKey);
-                failedHopRetryAfterMs.remove(req.hopKey);
-                failedHopAttempts.remove(req.hopKey);
-                solvedAny = true;
+            AstarPathResult res = findRailGraphPathWithRails(req.a1, req.a2, req.b1, req.b2, railAdj, globalBudget);
+            if (res != null && res.points != null && res.points.size() >= 2) {
+                long rf = computeHopRailFingerprint(res.railHexIds, railMapSnap);
+                outcome.solved.put(req.hopKey, new CachedHop(
+                        clampPolyline(res.points, MAX_POINTS_PER_HOP),
+                        req.endpointHash, nowMs, false, rf, res.railHexIds));
             } else if (globalBudget[0] > 0) {
-                failedHopRevision.put(req.hopKey, curRev);
-                int attempts = Math.min(4, failedHopAttempts.getOrDefault(req.hopKey, 0) + 1);
-                failedHopAttempts.put(req.hopKey, attempts);
+                outcome.failedKeys.add(req.hopKey);
+            }
+        }
+        return outcome;
+    }
+
+    private static boolean commitAstarOutcomeLocked(
+            AstarBatchOutcome outcome, long curRev, long nowMs, long expectedEpoch, String expectedWorldKey
+    ) {
+        if (outcome == null || (outcome.solved.isEmpty() && outcome.failedKeys.isEmpty())) {
+            return false;
+        }
+        boolean solvedAny = false;
+        synchronized (CACHE_LOCK) {
+            if (expectedEpoch >= 0L && (WORLD_EPOCH.get() != expectedEpoch
+                    || (expectedWorldKey != null && !expectedWorldKey.equals(currentWorldKey)))) {
+                return false;
+            }
+            for (Map.Entry<String, CachedHop> e : outcome.solved.entrySet()) {
+                CachedHop existing = cachedHops.get(e.getKey());
+                if (existing != null && existing.authoritative) {
+                    continue;
+                }
+                cachedHops.put(e.getKey(), e.getValue());
+                failedHopRevision.remove(e.getKey());
+                failedHopRetryAfterMs.remove(e.getKey());
+                failedHopAttempts.remove(e.getKey());
+                solvedAny = true;
+            }
+            for (String hk : outcome.failedKeys) {
+                if (cachedHops.containsKey(hk)) continue;
+                failedHopRevision.put(hk, curRev);
+                int attempts = Math.min(4, failedHopAttempts.getOrDefault(hk, 0) + 1);
+                failedHopAttempts.put(hk, attempts);
                 long backoffMs = 15_000L << Math.min(3, attempts - 1); // 15s, 30s, 60s, 120s
-                failedHopRetryAfterMs.put(req.hopKey, nowMs + backoffMs);
+                failedHopRetryAfterMs.put(hk, nowMs + backoffMs);
+            }
+            if (solvedAny) {
+                cacheDirty = true;
+                CACHE_REVISION.incrementAndGet();
             }
         }
         return solvedAny;
@@ -1162,6 +1938,13 @@ public final class MtrTrackGeometry {
     public static List<double[]> findRailGraphPath(PosKey a1, PosKey a2, PosKey b1, PosKey b2,
                                                    Map<PosKey, List<CachedRail>> adj,
                                                    int[] remainingGlobalBudget) {
+        AstarPathResult res = findRailGraphPathWithRails(a1, a2, b1, b2, adj, remainingGlobalBudget);
+        return res != null ? res.points : null;
+    }
+
+    private static AstarPathResult findRailGraphPathWithRails(PosKey a1, PosKey a2, PosKey b1, PosKey b2,
+                                                              Map<PosKey, List<CachedRail>> adj,
+                                                              int[] remainingGlobalBudget) {
         if (a1 == null || a2 == null || b1 == null || b2 == null || adj == null || adj.isEmpty()) {
             return null;
         }
@@ -1276,8 +2059,12 @@ public final class MtrTrackGeometry {
         }
 
         List<double[]> raw = new ArrayList<>();
+        List<String> usedRailHexIds = new ArrayList<>(Math.min(chain.size(), MAX_RAIL_HEXIDS_PER_HOP));
         appendPointDedup(raw, sx, sy, sz);
         for (SearchNode step : chain) {
+            if (step.rail.hexId != null && !step.rail.hexId.isEmpty() && usedRailHexIds.size() < MAX_RAIL_HEXIDS_PER_HOP) {
+                usedRailHexIds.add(step.rail.hexId);
+            }
             double[][] pts = step.rail.samples;
             if (pts == null || pts.length == 0) continue;
             if (step.forward) {
@@ -1295,24 +2082,28 @@ public final class MtrTrackGeometry {
         if (raw.size() < 2) {
             return null;
         }
-        return clampPolyline(simplifyPolyline(raw, CURVE_SIMPLIFY_EPS), MAX_POINTS_PER_HOP);
+        return new AstarPathResult(
+                clampPolyline(simplifyPolyline(raw, CURVE_SIMPLIFY_EPS), MAX_POINTS_PER_HOP),
+                usedRailHexIds);
     }
 
-    private static boolean harvestRailLocked(Rail rail, long nowMs) {
-        if (rail == null) return false;
+    /** G7: Samples rail geometry completely OUTSIDE {@code CACHE_LOCK}. */
+    private static void sampleRailUnlocked(Rail rail, Map<String, CachedRail> existingSnap, long nowMs,
+                                           List<CachedRail> outUpdated, List<String> outTouchedUnchanged) {
+        if (rail == null) return;
         try {
             String hexId = rail.getHexId();
             if (hexId == null || hexId.isEmpty() || rail.railMath == null) {
-                return false;
+                return;
             }
             double len = rail.railMath.getLength();
             if (!Double.isFinite(len) || len <= 0.05 || len > 50000.0) {
-                return false;
+                return;
             }
             Position p1 = (Position) readField(rail, "position1");
             Position p2 = (Position) readField(rail, "position2");
             if (p1 == null || p2 == null) {
-                return false;
+                return;
             }
             Angle a1 = rail.getStartAngle(p1);
             Angle a2 = rail.getStartAngle(p2);
@@ -1331,7 +2122,7 @@ public final class MtrTrackGeometry {
             int ord2 = a2 != null ? a2.ordinal() : -1;
             boolean turnBack = rail.canTurnBack();
 
-            CachedRail existing = cachedRails.get(hexId);
+            CachedRail existing = existingSnap != null ? existingSnap.get(hexId) : null;
             if (existing != null
                     && Objects.equals(existing.pos1, k1)
                     && Objects.equals(existing.pos2, k2)
@@ -1345,11 +2136,10 @@ public final class MtrTrackGeometry {
                     && Math.abs(existing.length - len) <= 0.25
                     && Math.abs(existing.speed1Mps - sp1Mps) <= 0.5
                     && Math.abs(existing.speed2Mps - sp2Mps) <= 0.5) {
-                // Refresh lastSeen timestamp in-place if stale by > 1 hour (avoids dirtying disk every tick)
-                if (nowMs - existing.lastSeenMs > 3600_000L) {
-                    cachedRails.put(hexId, existing.withLastSeen(nowMs));
+                if (nowMs - existing.lastSeenMs > 3600_000L && outTouchedUnchanged != null) {
+                    outTouchedUnchanged.add(hexId);
                 }
-                return false;
+                return;
             }
 
             // Detect whether RailMath.getPosition(0, false) aligns with p1 or p2
@@ -1369,7 +2159,7 @@ public final class MtrTrackGeometry {
                 }
             }
             if (raw.size() < 2) {
-                return false;
+                return;
             }
             // G12: Light rail simplification so hop-level simplification does not double-stack tolerance
             List<double[]> simp = clampPolyline(simplifyPolyline(raw, RAIL_SIMPLIFY_EPS), MAX_POINTS_PER_RAIL);
@@ -1380,18 +2170,31 @@ public final class MtrTrackGeometry {
             CachedRail updated = new CachedRail(
                     hexId, k1, k2, ord1, ord2, allow12, allow21, turnBack,
                     isSiding, isPlatform, len, sp1Mps, sp2Mps, nowMs, arr);
-            cachedRails.put(hexId, updated);
-            if (existing != null) {
-                // G1: Rail geometry changed -> invalidate non-authoritative A* hops and retry cache
-                invalidateSynthesizedHopsLocked();
+            outUpdated.add(updated);
+            if (existingSnap != null) {
+                existingSnap.put(hexId, updated);
             }
-            failedHopRevision.clear();
-            failedHopRetryAfterMs.clear();
-            failedHopAttempts.clear();
-            return true;
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean commitRailLocked(CachedRail updated, Set<String> mutatedRailHexIds) {
+        if (updated == null || updated.hexId == null || updated.hexId.isEmpty()) return false;
+        CachedRail existing = cachedRails.get(updated.hexId);
+        if (existing != null && existing.sameGeometry(updated)) {
+            if (updated.lastSeenMs - existing.lastSeenMs > 3600_000L) {
+                cachedRails.put(updated.hexId, existing.withLastSeen(updated.lastSeenMs));
+            }
             return false;
         }
+        cachedRails.put(updated.hexId, updated);
+        if (existing != null && mutatedRailHexIds != null) {
+            mutatedRailHexIds.add(updated.hexId);
+        }
+        failedHopRevision.clear();
+        failedHopRetryAfterMs.clear();
+        failedHopAttempts.clear();
+        return true;
     }
 
     private static boolean safeRailBool(Rail r, boolean checkSiding) {
@@ -1404,12 +2207,17 @@ public final class MtrTrackGeometry {
 
     /** G1: Reconciles cached rails and hops against complete authoritative Simulator state. */
     private static boolean reconcileSimulatorLocked(Set<String> activeRailHexIds, Set<Long> activePlatformIds,
-                                                    Map<Long, Platform> platformById) {
+                                                    Map<Long, Platform> platformById,
+                                                    Set<String> mutatedRailHexIds) {
         boolean changed = false;
         boolean railsRemoved = false;
         Iterator<Map.Entry<String, CachedRail>> rit = cachedRails.entrySet().iterator();
         while (rit.hasNext()) {
-            if (!activeRailHexIds.contains(rit.next().getKey())) {
+            Map.Entry<String, CachedRail> re = rit.next();
+            if (!activeRailHexIds.contains(re.getKey())) {
+                if (mutatedRailHexIds != null) {
+                    mutatedRailHexIds.add(re.getKey());
+                }
                 rit.remove();
                 railsRemoved = true;
                 changed = true;
@@ -1442,36 +2250,98 @@ public final class MtrTrackGeometry {
         return changed;
     }
 
-    /** G1: In multiplayer, removes deleted rails whose both endpoints are well inside the player's loaded sync radius. */
-    private static boolean reconcileNearbyMpRailsLocked(double playerX, double playerZ, Set<String> loadedRailHexIds) {
+    /**
+     * G1: Reconciles deleted multiplayer rails whose endpoints stayed within 56m of BOTH sweep start
+     * and sweep end positions across a completed sharded sweep (works for networks of any size > 256 rails).
+     */
+    public static int reconcileMpRailSweep(Map<String, CachedRail> railsMap,
+                                           double anchorX, double anchorZ,
+                                           double currentX, double currentZ,
+                                           Set<String> loadedRailHexIds,
+                                           Set<String> removedOut) {
+        if (railsMap == null || railsMap.isEmpty() || loadedRailHexIds == null) return 0;
         final double radiusSq = 56.0 * 56.0;
-        boolean removed = false;
-        Iterator<Map.Entry<String, CachedRail>> it = cachedRails.entrySet().iterator();
+        int removedCount = 0;
+        Iterator<Map.Entry<String, CachedRail>> it = railsMap.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<String, CachedRail> e = it.next();
             if (loadedRailHexIds.contains(e.getKey())) continue;
             CachedRail r = e.getValue();
-            double d1 = (r.pos1.x - playerX) * (r.pos1.x - playerX) + (r.pos1.z - playerZ) * (r.pos1.z - playerZ);
-            double d2 = (r.pos2.x - playerX) * (r.pos2.x - playerX) + (r.pos2.z - playerZ) * (r.pos2.z - playerZ);
-            if (d1 <= radiusSq && d2 <= radiusSq) {
+            if (r == null || r.pos1 == null || r.pos2 == null) continue;
+            double a1 = (r.pos1.x - anchorX) * (r.pos1.x - anchorX) + (r.pos1.z - anchorZ) * (r.pos1.z - anchorZ);
+            double a2 = (r.pos2.x - anchorX) * (r.pos2.x - anchorX) + (r.pos2.z - anchorZ) * (r.pos2.z - anchorZ);
+            double c1 = (r.pos1.x - currentX) * (r.pos1.x - currentX) + (r.pos1.z - currentZ) * (r.pos1.z - currentZ);
+            double c2 = (r.pos2.x - currentX) * (r.pos2.x - currentX) + (r.pos2.z - currentZ) * (r.pos2.z - currentZ);
+            if (a1 <= radiusSq && a2 <= radiusSq && c1 <= radiusSq && c2 <= radiusSq) {
+                if (removedOut != null) {
+                    removedOut.add(e.getKey());
+                }
                 it.remove();
-                removed = true;
+                removedCount++;
             }
         }
-        if (removed) {
-            invalidateSynthesizedHopsLocked();
-            failedHopRevision.clear();
-        }
-        return removed;
+        return removedCount;
     }
 
-    private static void invalidateSynthesizedHopsLocked() {
-        Iterator<Map.Entry<String, CachedHop>> it = cachedHops.entrySet().iterator();
+    private static boolean reconcileNearbyMpRailsLocked(double anchorX, double anchorZ,
+                                                        double currentX, double currentZ,
+                                                        Set<String> loadedRailHexIds,
+                                                        Set<String> mutatedRailHexIds) {
+        int removed = reconcileMpRailSweep(cachedRails, anchorX, anchorZ, currentX, currentZ, loadedRailHexIds, mutatedRailHexIds);
+        if (removed > 0) {
+            failedHopRevision.clear();
+            failedHopRetryAfterMs.clear();
+            failedHopAttempts.clear();
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * G1: Invalidates EVERY cached hop (BOTH authoritative and synthesized) referencing any mutated or deleted
+     * rail hex ID, plus any legacy synthesized hop lacking rail tracking.
+     */
+    public static int invalidateHopsForMutatedRails(Map<String, CachedHop> hopsMap, Set<String> mutatedRailHexIds) {
+        if (hopsMap == null || hopsMap.isEmpty() || mutatedRailHexIds == null || mutatedRailHexIds.isEmpty()) {
+            return 0;
+        }
+        int invalidated = 0;
+        Iterator<Map.Entry<String, CachedHop>> it = hopsMap.entrySet().iterator();
         while (it.hasNext()) {
-            if (!it.next().getValue().authoritative) {
+            CachedHop ch = it.next().getValue();
+            if (ch == null) {
                 it.remove();
+                invalidated++;
+                continue;
+            }
+            boolean hit = false;
+            if (!ch.railHexIds.isEmpty()) {
+                for (int i = 0; i < ch.railHexIds.size(); i++) {
+                    if (mutatedRailHexIds.contains(ch.railHexIds.get(i))) {
+                        hit = true;
+                        break;
+                    }
+                }
+            } else if (!ch.authoritative) {
+                hit = true;
+            }
+            if (hit) {
+                it.remove();
+                invalidated++;
             }
         }
+        return invalidated;
+    }
+
+    private static boolean invalidateHopsReferencingRailsLocked(Set<String> mutatedRailHexIds) {
+        int removed = invalidateHopsForMutatedRails(cachedHops, mutatedRailHexIds);
+        if (removed > 0) {
+            failedHopRevision.clear();
+            failedHopRetryAfterMs.clear();
+            failedHopAttempts.clear();
+            return true;
+        }
+        return false;
     }
 
     private static long[] parseHopKey(String key) {
@@ -1487,24 +2357,31 @@ public final class MtrTrackGeometry {
 
     /**
      * Extracts curved hop polylines AND individual rail segments from a {@code List<PathData>}
-     * (from {@link Depot#getPath()} or {@link VehicleExtension#vehicleExtraData}).
-     *
-     * <p>G17: Verifies that endpoints are real platforms (never Sidings) and checks consecutive
-     * {@code stopIndex} progression; G1: updates stale cached hops whenever geometry or endpoints change.
+     * completely OUTSIDE {@code CACHE_LOCK} (G7/G17/G1).
      */
-    private static boolean harvestPathListLocked(List<PathData> path, long leadingFirstPlatformId,
-                                                 Map<Long, Platform> platformById,
-                                                 Set<String> knownRouteHops, long nowMs) {
+    private static void samplePathListUnlocked(List<PathData> path, long leadingFirstPlatformId,
+                                               Map<Long, Platform> platformById,
+                                               Set<String> knownRouteHops,
+                                               Map<String, CachedRail> existingRailsSnap,
+                                               long nowMs,
+                                               List<CachedRail> outRails,
+                                               List<String> outTouchedUnchanged,
+                                               List<SampledHop> outHops,
+                                               int[] hopBudget,
+                                               long deadlineMs) {
         if (path == null || path.isEmpty()) {
-            return false;
+            return;
         }
-        boolean learned = false;
         List<Integer> stopIdxs = new ArrayList<>();
         for (int i = 0; i < path.size(); i++) {
             PathData pd = path.get(i);
             if (pd == null) continue;
-            if (harvestPathDataRailLocked(pd, nowMs)) {
-                learned = true;
+            try {
+                Rail r = pd.getRail();
+                if (r != null) {
+                    sampleRailUnlocked(r, existingRailsSnap, nowMs, outRails, outTouchedUnchanged);
+                }
+            } catch (Throwable ignored) {
             }
             long sid = pd.getSavedRailBaseId();
             if (sid != 0L && isValidPlatformStop(pd, sid, platformById)) {
@@ -1512,11 +2389,13 @@ public final class MtrTrackGeometry {
             }
         }
         if (stopIdxs.isEmpty()) {
-            return learned;
+            return;
         }
 
         // First hop of a Depot: Depot.path[0] starts right after the first platform of route 0.
-        if (leadingFirstPlatformId != 0L) {
+        if (leadingFirstPlatformId != 0L
+                && (hopBudget == null || hopBudget[0] > 0)
+                && (deadlineMs <= 0L || System.currentTimeMillis() < deadlineMs)) {
             int firstStopIdx = stopIdxs.get(0);
             PathData targetPd = path.get(firstStopIdx);
             long targetPid = targetPd.getSavedRailBaseId();
@@ -1528,14 +2407,20 @@ public final class MtrTrackGeometry {
                     long epHash = computeHopEndpointHash(pStart, pEnd);
                     double[] startMid = platformMidPoint(pStart);
                     List<double[]> curve = samplePathHop(path, 0, firstStopIdx, startMid, false);
-                    if (curve != null && curve.size() >= 2 && upsertHopLocked(hopKey, curve, epHash, nowMs, true)) {
-                        learned = true;
+                    if (curve != null && curve.size() >= 2) {
+                        List<String> hexIds = collectPathRailHexIds(path, 0, firstStopIdx);
+                        outHops.add(new SampledHop(hopKey, curve, epHash, true, hexIds));
+                        if (hopBudget != null) hopBudget[0]--;
                     }
                 }
             }
         }
 
         for (int k = 0; k + 1 < stopIdxs.size(); k++) {
+            if ((hopBudget != null && hopBudget[0] <= 0)
+                    || (deadlineMs > 0L && System.currentTimeMillis() >= deadlineMs)) {
+                break;
+            }
             int a = stopIdxs.get(k);
             int b = stopIdxs.get(k + 1);
             PathData pdA = path.get(a);
@@ -1558,11 +2443,32 @@ public final class MtrTrackGeometry {
                     platformById != null ? platformById.get(pA) : null,
                     platformById != null ? platformById.get(pB) : null);
             List<double[]> curve = samplePathHop(path, a, b, null, true);
-            if (curve != null && curve.size() >= 2 && upsertHopLocked(hopKey, curve, epHash, nowMs, true)) {
-                learned = true;
+            if (curve != null && curve.size() >= 2) {
+                List<String> hexIds = collectPathRailHexIds(path, a, b);
+                outHops.add(new SampledHop(hopKey, curve, epHash, true, hexIds));
+                if (hopBudget != null) hopBudget[0]--;
             }
         }
-        return learned;
+    }
+
+    private static List<String> collectPathRailHexIds(List<PathData> path, int startIdx, int endIdx) {
+        List<String> out = new ArrayList<>(Math.min(endIdx - startIdx + 1, MAX_RAIL_HEXIDS_PER_HOP));
+        Set<String> seen = new HashSet<>();
+        for (int idx = startIdx; idx <= endIdx && out.size() < MAX_RAIL_HEXIDS_PER_HOP; idx++) {
+            PathData pd = path.get(idx);
+            if (pd == null) continue;
+            try {
+                Rail r = pd.getRail();
+                if (r != null) {
+                    String hx = r.getHexId();
+                    if (hx != null && !hx.isEmpty() && seen.add(hx)) {
+                        out.add(hx);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return out;
     }
 
     private static boolean isValidPlatformStop(PathData pd, long savedRailId, Map<Long, Platform> platformById) {
@@ -1591,18 +2497,21 @@ public final class MtrTrackGeometry {
         }
     }
 
-    private static boolean upsertHopLocked(String hopKey, List<double[]> curve, long epHash, long nowMs, boolean auth) {
+    private static boolean upsertHopLocked(String hopKey, List<double[]> curve, long epHash, long nowMs,
+                                           boolean auth, long railFingerprint, List<String> railHexIds) {
         List<double[]> bounded = clampPolyline(curve, MAX_POINTS_PER_HOP);
         CachedHop prev = cachedHops.get(hopKey);
         if (prev != null && prev.authoritative == auth
                 && (epHash == 0L || prev.endpointHash == epHash)
+                && (railFingerprint == 0L || prev.railFingerprint == railFingerprint)
                 && curvesRoughlyEqual(prev.points, bounded)) {
             if (nowMs - prev.lastSeenMs > 3600_000L) {
-                cachedHops.put(hopKey, new CachedHop(prev.points, prev.endpointHash, nowMs, auth));
+                cachedHops.put(hopKey, new CachedHop(prev.points, prev.endpointHash, nowMs, auth,
+                        prev.railFingerprint, prev.railHexIds));
             }
             return false;
         }
-        cachedHops.put(hopKey, new CachedHop(bounded, epHash, nowMs, auth));
+        cachedHops.put(hopKey, new CachedHop(bounded, epHash, nowMs, auth, railFingerprint, railHexIds));
         failedHopRevision.remove(hopKey);
         return true;
     }
@@ -1617,17 +2526,6 @@ public final class MtrTrackGeometry {
             }
         }
         return true;
-    }
-
-    private static boolean harvestPathDataRailLocked(PathData pd, long nowMs) {
-        try {
-            Rail r = pd.getRail();
-            if (r != null) {
-                return harvestRailLocked(r, nowMs);
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
     }
 
     private static List<double[]> samplePathHop(List<PathData> path, int startIdx, int endIdx,
@@ -1769,10 +2667,38 @@ public final class MtrTrackGeometry {
 
     private static PosKey[] platformEndpoints(Platform p) {
         if (p == null) return null;
-        Object o1 = readField(p, "position1");
-        Object o2 = readField(p, "position2");
-        if (o1 instanceof Position && o2 instanceof Position) {
-            return new PosKey[]{PosKey.of((Position) o1), PosKey.of((Position) o2)};
+        if (!savedRailPosFieldsInit) {
+            Field f1 = null;
+            Field f2 = null;
+            Class<?> c = p.getClass();
+            while (c != null && (f1 == null || f2 == null)) {
+                try {
+                    if (f1 == null) {
+                        f1 = c.getDeclaredField("position1");
+                        f1.setAccessible(true);
+                    }
+                } catch (NoSuchFieldException ignored) {
+                }
+                try {
+                    if (f2 == null) {
+                        f2 = c.getDeclaredField("position2");
+                        f2.setAccessible(true);
+                    }
+                } catch (NoSuchFieldException ignored) {
+                }
+                c = c.getSuperclass();
+            }
+            fieldSavedRailPos1 = f1;
+            fieldSavedRailPos2 = f2;
+            savedRailPosFieldsInit = true;
+        }
+        try {
+            Object o1 = fieldSavedRailPos1 != null ? fieldSavedRailPos1.get(p) : readField(p, "position1");
+            Object o2 = fieldSavedRailPos2 != null ? fieldSavedRailPos2.get(p) : readField(p, "position2");
+            if (o1 instanceof Position && o2 instanceof Position) {
+                return new PosKey[]{PosKey.of((Position) o1), PosKey.of((Position) o2)};
+            }
+        } catch (Throwable ignored) {
         }
         return null;
     }
@@ -1875,9 +2801,7 @@ public final class MtrTrackGeometry {
         if (key.isEmpty()) return;
         Path dir = cacheDirFor(mc);
 
-        final Path saveOldFile;
-        final List<CachedRail> oldRailsSnap;
-        final Map<String, CachedHop> oldHopsSnap;
+        final PendingDiskFlush oldPendingSnap;
         final long newEpoch;
         final Path loadNewFile;
 
@@ -1886,13 +2810,13 @@ public final class MtrTrackGeometry {
                 return;
             }
             if (!currentWorldKey.isEmpty() && cacheDirty) {
-                saveOldFile = cacheFileForDir(currentCacheDir, currentWorldKey);
-                oldRailsSnap = new ArrayList<>(cachedRails.values());
-                oldHopsSnap = new HashMap<>(cachedHops);
+                Path oldFile = cacheFileForDir(currentCacheDir, currentWorldKey);
+                oldPendingSnap = enqueuePendingFlushLocked(
+                        currentWorldKey, oldFile,
+                        new ArrayList<>(cachedRails.values()),
+                        new HashMap<>(cachedHops));
             } else {
-                saveOldFile = null;
-                oldRailsSnap = null;
-                oldHopsSnap = null;
+                oldPendingSnap = null;
             }
             currentWorldKey = key;
             currentCacheDir = dir;
@@ -1900,9 +2824,31 @@ public final class MtrTrackGeometry {
             cachedRails.clear();
             cachedHops.clear();
             failedHopRevision.clear();
+            failedHopRetryAfterMs.clear();
+            failedHopAttempts.clear();
+            mpReconcileSeenHexIds.clear();
             cacheDirty = false;
             lastDebugSignature = "";
             harvestRailCursor = 0;
+            mpReconcileCursor = 0;
+            mpReconcileAnchorValid = false;
+
+            // G14: If the player re-entered a world whose prior flush was still pending/failed, restore immediately
+            PendingDiskFlush reentered = pendingFlushes.remove(key);
+            if (reentered != null) {
+                for (CachedRail r : reentered.rails) {
+                    if (r != null && r.hexId != null) {
+                        cachedRails.put(r.hexId, r);
+                    }
+                }
+                for (Map.Entry<String, CachedHop> he : reentered.hops.entrySet()) {
+                    if (he.getKey() != null && he.getValue() != null) {
+                        cachedHops.put(he.getKey(), he.getValue());
+                    }
+                }
+                cacheDirty = true;
+                CACHE_REVISION.incrementAndGet();
+            }
             loadNewFile = cacheFileForDir(dir, key);
         }
 
@@ -1910,11 +2856,17 @@ public final class MtrTrackGeometry {
         latestSimWorldKey = "";
         latestSimFingerprint = 0L;
         lastSimTriggerMs = 0L;
+        simHasRemainingWork = false;
+        latestClientIndex = null;
+        latestClientWorldKey = "";
+        latestClientFingerprint = 0L;
+        lastClientTriggerMs = 0L;
         ACTIVE_SIM_BUILD_TOKEN.set(0L);
+        ACTIVE_CLIENT_BUILD_TOKEN.set(0L);
 
-        // G7: Offload both old-world flush and new-world binary cache read onto background worker
-        if (saveOldFile != null && oldRailsSnap != null && oldHopsSnap != null) {
-            TRACK_WORKER.execute(() -> writeCacheFile(saveOldFile, oldRailsSnap, oldHopsSnap));
+        // G7 / G14: Offload both old-world retained flush and new-world binary cache read onto background worker
+        if (oldPendingSnap != null) {
+            submitFlushAsync(oldPendingSnap);
         }
         if (loadNewFile != null) {
             TRACK_WORKER.execute(() -> {
@@ -1928,7 +2880,7 @@ public final class MtrTrackGeometry {
                     if (WORLD_EPOCH.get() != newEpoch || !key.equals(currentWorldKey)) {
                         return;
                     }
-                    // Preserve any freshly harvested entries learned while disk load was running
+                    // Preserve any freshly harvested or re-entry-restored entries learned while disk load ran
                     for (Map.Entry<String, CachedRail> e : loadedRails.entrySet()) {
                         if (!cachedRails.containsKey(e.getKey())) {
                             cachedRails.put(e.getKey(), e.getValue());
@@ -1971,29 +2923,31 @@ public final class MtrTrackGeometry {
         return dir.resolve(safe + suffix + ".bin");
     }
 
-    private static void maybeFlushDiskCacheLocked(Path dir, String key) {
-        if (!cacheDirty || key == null || key.isEmpty() || dir == null) return;
-        long now = System.currentTimeMillis();
-        if (now - lastDiskSaveMs < DISK_SAVE_INTERVAL_MS) return;
-        lastDiskSaveMs = now;
-        cacheDirty = false;
-        final long epoch = WORLD_EPOCH.get();
-        final Path file = cacheFileForDir(dir, key);
-        final List<CachedRail> railsSnap = new ArrayList<>(cachedRails.values());
-        final Map<String, CachedHop> hopsSnap = new HashMap<>(cachedHops);
-        if (file != null) {
-            TRACK_WORKER.execute(() -> {
-                boolean ok = writeCacheFile(file, railsSnap, hopsSnap);
-                if (!ok) {
-                    // G14: Restore dirty flag if disk write failed while still in the same world
-                    synchronized (CACHE_LOCK) {
-                        if (WORLD_EPOCH.get() == epoch && key.equals(currentWorldKey)) {
-                            cacheDirty = true;
-                        }
-                    }
-                }
-            });
+    /** Collects current dirty world snapshot (if interval elapsed) plus any due failed-flush retries (G14). */
+    private static List<PendingDiskFlush> collectDueFlushesLocked(Path dir, String key, long now) {
+        List<PendingDiskFlush> due = null;
+        if (cacheDirty && key != null && !key.isEmpty() && dir != null && (now - lastDiskSaveMs >= DISK_SAVE_INTERVAL_MS)) {
+            lastDiskSaveMs = now;
+            cacheDirty = false;
+            Path file = cacheFileForDir(dir, key);
+            PendingDiskFlush cur = enqueuePendingFlushLocked(
+                    key, file,
+                    new ArrayList<>(cachedRails.values()),
+                    new HashMap<>(cachedHops));
+            if (cur != null) {
+                due = new ArrayList<>(2);
+                due.add(cur);
+            }
         }
+        if (!pendingFlushes.isEmpty()) {
+            for (PendingDiskFlush p : pendingFlushes.values()) {
+                if (p.attempts > 0 && p.attempts < MAX_DISK_FLUSH_RETRIES && now >= p.nextRetryMs) {
+                    if (due == null) due = new ArrayList<>(2);
+                    if (!due.contains(p)) due.add(p);
+                }
+            }
+        }
+        return due;
     }
 
     /**
@@ -2064,6 +3018,13 @@ public final class MtrTrackGeometry {
                     out.writeLong(h.endpointHash);
                     out.writeLong(h.lastSeenMs);
                     out.writeBoolean(h.authoritative);
+                    // V3 (G1): Persist intermediate rail fingerprint + rail hex IDs
+                    out.writeLong(h.railFingerprint);
+                    int rcnt = Math.min(h.railHexIds.size(), MAX_RAIL_HEXIDS_PER_HOP);
+                    out.writeInt(rcnt);
+                    for (int r = 0; r < rcnt; r++) {
+                        out.writeUTF(h.railHexIds.get(r));
+                    }
                     List<double[]> pts = clampPolyline(h.points, MAX_POINTS_PER_HOP);
                     out.writeInt(pts.size());
                     for (double[] p : pts) {
@@ -2108,7 +3069,11 @@ public final class MtrTrackGeometry {
                 return false;
             }
             try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
-                if (in.readInt() != CACHE_MAGIC || in.readInt() != CACHE_VERSION) {
+                if (in.readInt() != CACHE_MAGIC) {
+                    return false;
+                }
+                int ver = in.readInt();
+                if (ver != 2 && ver != CACHE_VERSION) {
                     return false;
                 }
                 int railCnt = in.readInt();
@@ -2163,6 +3128,21 @@ public final class MtrTrackGeometry {
                     long epHash = in.readLong();
                     long lastSeen = in.readLong();
                     boolean auth = in.readBoolean();
+                    long railFp = 0L;
+                    List<String> railHexIds = Collections.emptyList();
+                    if (ver >= 3) {
+                        railFp = in.readLong();
+                        int rcnt = in.readInt();
+                        if (rcnt < 0 || rcnt > MAX_RAIL_HEXIDS_PER_HOP) return false;
+                        if (rcnt > 0) {
+                            List<String> ids = new ArrayList<>(rcnt);
+                            for (int r = 0; r < rcnt; r++) {
+                                String hx = in.readUTF();
+                                if (!hx.isEmpty()) ids.add(hx);
+                            }
+                            railHexIds = ids;
+                        }
+                    }
                     int pc = in.readInt();
                     if (pc < 0 || pc > MAX_POINTS_PER_HOP) return false;
                     List<double[]> pts = new ArrayList<>(pc);
@@ -2178,7 +3158,7 @@ public final class MtrTrackGeometry {
                     }
                     boolean expired = lastSeen > 0L && nowMs > lastSeen && (nowMs - lastSeen) > CACHE_TTL_MS;
                     if (ptsValid && !hopKey.isEmpty() && !expired) {
-                        outHops.put(hopKey, new CachedHop(pts, epHash, lastSeen > 0L ? lastSeen : nowMs, auth));
+                        outHops.put(hopKey, new CachedHop(pts, epHash, lastSeen > 0L ? lastSeen : nowMs, auth, railFp, railHexIds));
                     }
                 }
                 return true;

@@ -11,6 +11,7 @@ import org.mtr.mod.client.MinecraftClientData;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class MtrBridge {
     private MtrBridge() {}
@@ -20,7 +21,7 @@ public final class MtrBridge {
     private static boolean expectingDashboardClose = false;
     private static Screen returnScreenAfterSync = null;
     private static String lastWorldKey = "";
-    private static volatile int dataGeneration = 0;
+    private static final AtomicInteger DATA_GENERATION = new AtomicInteger(0);
     private static int harvestTick = 0;
     private static boolean wasInLevel = false;
 
@@ -34,12 +35,12 @@ public final class MtrBridge {
 
     /** Monotonic counter incremented when dashboard sync completes or new rail geometry is learned. */
     public static int dataGeneration() {
-        return dataGeneration;
+        return DATA_GENERATION.get();
     }
 
     /** Thread-safe trigger called by background geometry workers when new curves or snapshots arrive. */
     public static void bumpDataGeneration() {
-        dataGeneration++;
+        DATA_GENERATION.incrementAndGet();
     }
 
     /** Lightweight O(1) data fingerprint to let UI screens skip unnecessary RailwayIndex rebuilds. */
@@ -47,11 +48,12 @@ public final class MtrBridge {
         if (!available()) {
             return 0L;
         }
+        int gen = DATA_GENERATION.get();
         try {
             long fp = MtrTrackGeometry.fastFingerprint(Minecraft.getInstance());
-            return (fp * 31L) ^ ((long) dataGeneration << 32);
+            return (fp * 31L) ^ ((long) gen << 32);
         } catch (Throwable t) {
-            return dataGeneration;
+            return gen;
         }
     }
 
@@ -121,7 +123,7 @@ public final class MtrBridge {
             if (MtrTrackGeometry.hasIntegratedSimulator(mc)) {
                 if (force) {
                     MtrTrackGeometry.requestSimRefresh();
-                    dataGeneration++;
+                    DATA_GENERATION.incrementAndGet();
                 }
                 return;
             }
@@ -201,7 +203,7 @@ public final class MtrBridge {
                 Screen restore = returnScreenAfterSync;
                 returnScreenAfterSync = null;
                 expectingDashboardClose = false;
-                dataGeneration++;
+                DATA_GENERATION.incrementAndGet();
                 mc.setScreen(restore);
                 return;
             }
@@ -210,10 +212,17 @@ public final class MtrBridge {
                 returnScreenAfterSync = null;
             }
         }
-        if (++harvestTick % 40 == 0) {
+        harvestTick++;
+        if (harvestTick % 20 == 0 && MtrTrackGeometry.needsWarmIndex(mc)) {
+            try {
+                MtrTrackGeometry.buildFullIndex(mc);
+            } catch (Throwable ignored) {
+            }
+        }
+        if (harvestTick % 40 == 0) {
             try {
                 if (MtrTrackGeometry.harvestClientData(mc)) {
-                    dataGeneration++;
+                    DATA_GENERATION.incrementAndGet();
                 }
             } catch (Throwable ignored) {
             }

@@ -148,7 +148,7 @@ public class RailwayIndex {
      * so no route is silently dropped by partial sync, missing platform.area, or empty route names.
      */
     public static RailwayIndex buildMerged(List<? extends Data> sources) {
-        return buildMerged(sources, null);
+        return buildMerged(sources, null, null);
     }
 
     /**
@@ -159,8 +159,18 @@ public class RailwayIndex {
      */
     public static RailwayIndex buildMerged(List<? extends Data> sources,
                                            Map<Long, List<RoutePlatformData>> routePlatformSnapshots) {
+        return buildMerged(sources, routePlatformSnapshots, null);
+    }
+
+    /**
+     * Thread-safe overload also accepting pre-copied {@link SimplifiedRoute} snapshots for async
+     * multiplayer/cold-start builds off the main thread (G7/G11).
+     */
+    public static RailwayIndex buildMerged(List<? extends Data> sources,
+                                           Map<Long, List<RoutePlatformData>> routePlatformSnapshots,
+                                           Collection<SimplifiedRoute> extraSimplified) {
         RailwayIndex index = new RailwayIndex();
-        if (sources == null || sources.isEmpty()) {
+        if ((sources == null || sources.isEmpty()) && (extraSimplified == null || extraSimplified.isEmpty())) {
             return index;
         }
 
@@ -249,6 +259,13 @@ public class RailwayIndex {
                             simplifiedById.putIfAbsent(sr.getId(), sr);
                         }
                     }
+                }
+            }
+        }
+        if (extraSimplified != null) {
+            for (SimplifiedRoute sr : extraSimplified) {
+                if (sr != null) {
+                    simplifiedById.putIfAbsent(sr.getId(), sr);
                 }
             }
         }

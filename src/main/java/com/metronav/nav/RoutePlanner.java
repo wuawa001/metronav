@@ -712,10 +712,12 @@ public final class RoutePlanner {
         if (hasMetroLeg(primary) && ctx.pureDirectPlan != null && ctx.pureDirectPlan.estSeconds + 1.0 < primary.estSeconds) {
             Plan pureWalk = ctx.pureDirectPlan;
             pureWalk.strategyKey = "metronav.route.opt.fastest";
-            primary.strategyKey = "metronav.route.opt.less_walk";
             if (seen.add(pureWalk.routeSignature())) {
                 out.set(0, pureWalk);
-                out.add(primary);
+                if (primary.walkDistance() + 30.0 < pureWalk.walkDistance()) {
+                    primary.strategyKey = "metronav.route.opt.less_walk";
+                    out.add(primary);
+                }
                 primary = pureWalk;
             }
         }
@@ -759,26 +761,76 @@ public final class RoutePlanner {
             }
         }
 
-        // R1 final invariant: if any alternative turned out strictly faster than out.get(0), promote it to Fastest
+        // R1 final invariant: promote strictly fastest alternative WITHOUT mislabeling demoted plans
+        promoteFastestAndValidateLabels(out);
+        return out;
+    }
+
+    /**
+     * R1: Ensures {@code out.get(0)} ("fastest") is strictly fastest and that every remaining alternative's
+     * label ("less_transfer" / "less_walk") genuinely holds relative to the promoted fastest plan.
+     * Demoted plans that are Pareto-dominated (slower, not fewer transfers, not less walk) are dropped
+     * instead of receiving a swapped misleading label.
+     */
+    public static void promoteFastestAndValidateLabels(List<Plan> out) {
+        if (out == null || out.size() <= 1) {
+            return;
+        }
         int fastestIdx = 0;
         for (int i = 1; i < out.size(); i++) {
             if (out.get(i).estSeconds + 1.0 < out.get(fastestIdx).estSeconds) {
                 fastestIdx = i;
             }
         }
-        if (fastestIdx > 0) {
-            Plan best = out.remove(fastestIdx);
-            Plan oldFirst = out.get(0);
-            String swappedKey = best.strategyKey;
-            best.strategyKey = "metronav.route.opt.fastest";
-            if ("metronav.route.opt.fastest".equals(oldFirst.strategyKey)) {
-                oldFirst.strategyKey = (swappedKey != null && !"metronav.route.opt.fastest".equals(swappedKey))
-                        ? swappedKey : "metronav.route.opt.less_walk";
+        if (fastestIdx == 0) {
+            return;
+        }
+        Plan best = out.remove(fastestIdx);
+        best.strategyKey = "metronav.route.opt.fastest";
+        boolean bestHasMetro = hasMetroLeg(best);
+
+        List<Plan> validated = new ArrayList<>(out.size() + 1);
+        validated.add(best);
+        Set<String> usedKeys = new HashSet<>();
+        usedKeys.add("metronav.route.opt.fastest");
+
+        // Keep already-labeled non-primary alternatives first if they still satisfy their invariant against `best`
+        List<Plan> demotedPrimaries = new ArrayList<>(1);
+        for (int i = 0; i < out.size(); i++) {
+            Plan p = out.get(i);
+            if ("metronav.route.opt.fastest".equals(p.strategyKey)) {
+                demotedPrimaries.add(p);
+                continue;
             }
-            out.add(0, best);
+            if ("metronav.route.opt.less_transfer".equals(p.strategyKey)) {
+                if (bestHasMetro && p.transferCount() < best.transferCount() && usedKeys.add(p.strategyKey)) {
+                    validated.add(p);
+                }
+            } else if ("metronav.route.opt.less_walk".equals(p.strategyKey)) {
+                if (p.walkDistance() + 30.0 < best.walkDistance() && usedKeys.add(p.strategyKey)) {
+                    validated.add(p);
+                }
+            } else if (p.strategyKey != null && usedKeys.add(p.strategyKey)) {
+                validated.add(p);
+            }
         }
 
-        return out;
+        // Only keep the demoted old primary if it genuinely offers fewer transfers OR >=30m less walk than `best`
+        for (Plan oldPrimary : demotedPrimaries) {
+            if (bestHasMetro && oldPrimary.transferCount() < best.transferCount()
+                    && usedKeys.add("metronav.route.opt.less_transfer")) {
+                oldPrimary.strategyKey = "metronav.route.opt.less_transfer";
+                validated.add(oldPrimary);
+            } else if (oldPrimary.walkDistance() + 30.0 < best.walkDistance()
+                    && usedKeys.add("metronav.route.opt.less_walk")) {
+                oldPrimary.strategyKey = "metronav.route.opt.less_walk";
+                validated.add(oldPrimary);
+            }
+            // Otherwise oldPrimary is Pareto-dominated by `best` -> drop cleanly
+        }
+
+        out.clear();
+        out.addAll(validated);
     }
 
     private static boolean hasMetroLeg(Plan plan) {

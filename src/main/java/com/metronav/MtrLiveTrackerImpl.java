@@ -128,6 +128,7 @@ final class MtrLiveTrackerImpl {
     private static final long MANUAL_REFRESH_COOLDOWN_MS = 2000L;
     private static final int MP_MAX_CONSECUTIVE_TIMEOUTS = 3;
 
+    private static final Object PUBLISH_LOCK = new Object();
     private static volatile String activeWorldKey = "";
     private static final AtomicLong WORLD_EPOCH = new AtomicLong(0L);
     private static volatile long lastManualRefreshMs = 0L;
@@ -140,6 +141,7 @@ final class MtrLiveTrackerImpl {
     private static final AtomicLong SIM_TOKEN_SEQ = new AtomicLong(0L);
     private static volatile String lastLiveLogSig = "";
     private static final Map<Long, double[]> simPrevPosHeading = new HashMap<>();
+    private static long simHeadingEpoch = -1L;
 
     // Multiplayer throttled snapshot + background map-API timetable cache (T4-T9/S1/S2)
     private static volatile List<LiveTrainInfo> cachedMpTrains = Collections.emptyList();
@@ -147,6 +149,7 @@ final class MtrLiveTrackerImpl {
     private static volatile long lastMpMergeTriggerMs = 0L;
     private static final AtomicBoolean mpMergeInFlight = new AtomicBoolean(false);
     private static final Map<Long, double[]> mpPrevPosHeading = new HashMap<>();
+    private static long mpHeadingEpoch = -1L;
 
     // S3: Thread-safe immutable station -> platform IDs snapshot updated from RailwayIndex
     private static volatile Map<Long, long[]> cachedStationPlatforms = Collections.emptyMap();
@@ -243,14 +246,16 @@ final class MtrLiveTrackerImpl {
     }
 
     static void onWorldUnload() {
-        WORLD_EPOCH.incrementAndGet();
-        activeWorldKey = "";
-        cachedSimTrains = Collections.emptyList();
-        cachedSimSnapMs = 0L;
+        synchronized (PUBLISH_LOCK) {
+            WORLD_EPOCH.incrementAndGet();
+            activeWorldKey = "";
+            cachedSimTrains = Collections.emptyList();
+            cachedSimSnapMs = 0L;
+            cachedMpTrains = Collections.emptyList();
+            cachedMpSnapMs = 0L;
+        }
         lastSimTriggerMs = 0L;
         ACTIVE_SIM_TOKEN.set(0L);
-        cachedMpTrains = Collections.emptyList();
-        cachedMpSnapMs = 0L;
         lastMpMergeTriggerMs = 0L;
         cachedStationPlatforms = Collections.emptyMap();
         lastLiveLogSig = "";
@@ -270,10 +275,49 @@ final class MtrLiveTrackerImpl {
             mpDepartures = Collections.emptyList();
             mpDeparturesReceivedLocalMs = 0L;
         }
-        LIVE_WORKER.execute(() -> {
-            simPrevPosHeading.clear();
-            mpPrevPosHeading.clear();
-        });
+    }
+
+    /** Atomically publishes singleplayer snapshot ONLY if world epoch and key still match (T3). */
+    static boolean publishSimTrainsIfCurrent(long reqEpoch, String reqWorldKey, List<LiveTrainInfo> out, long snapMs) {
+        synchronized (PUBLISH_LOCK) {
+            if (WORLD_EPOCH.get() != reqEpoch || reqWorldKey == null || !reqWorldKey.equals(activeWorldKey)) {
+                return false;
+            }
+            cachedSimTrains = (out == null || out.isEmpty()) ? Collections.emptyList() : Collections.unmodifiableList(out);
+            cachedSimSnapMs = snapMs;
+            return true;
+        }
+    }
+
+    /** Atomically publishes multiplayer snapshot ONLY if world epoch and key still match (T3). */
+    static boolean publishMpTrainsIfCurrent(long reqEpoch, String reqWorldKey, List<LiveTrainInfo> out, long snapMs) {
+        synchronized (PUBLISH_LOCK) {
+            if (WORLD_EPOCH.get() != reqEpoch || reqWorldKey == null || !reqWorldKey.equals(activeWorldKey)) {
+                return false;
+            }
+            cachedMpTrains = (out == null || out.isEmpty()) ? Collections.emptyList() : Collections.unmodifiableList(out);
+            cachedMpSnapMs = snapMs;
+            return true;
+        }
+    }
+
+    static long currentWorldEpochForTest() {
+        return WORLD_EPOCH.get();
+    }
+
+    static List<LiveTrainInfo> currentSimTrainsForTest() {
+        return cachedSimTrains;
+    }
+
+    static void switchWorldForTest(String key) {
+        synchronized (PUBLISH_LOCK) {
+            WORLD_EPOCH.incrementAndGet();
+            activeWorldKey = key != null ? key : "";
+            cachedSimTrains = Collections.emptyList();
+            cachedSimSnapMs = 0L;
+            cachedMpTrains = Collections.emptyList();
+            cachedMpSnapMs = 0L;
+        }
     }
 
     static void requestRefresh() {
@@ -315,6 +359,12 @@ final class MtrLiveTrackerImpl {
                 updateStationPlatforms(index);
             }
             checkWorldChange(mc);
+            final String snapWorldKey;
+            final long snapEpoch;
+            synchronized (PUBLISH_LOCK) {
+                snapWorldKey = activeWorldKey;
+                snapEpoch = WORLD_EPOCH.get();
+            }
             long now = System.currentTimeMillis();
 
             Simulator sim = MtrTrackGeometry.findIntegratedSimulator(mc);
@@ -329,7 +379,7 @@ final class MtrLiveTrackerImpl {
                     long nextTok = SIM_TOKEN_SEQ.incrementAndGet();
                     if (ACTIVE_SIM_TOKEN.compareAndSet(0L, nextTok)) {
                         lastSimTriggerMs = now;
-                        dispatchSimulatorSnapshot(sim, activeWorldKey, WORLD_EPOCH.get(), nextTok);
+                        dispatchSimulatorSnapshot(sim, snapWorldKey, snapEpoch, nextTok);
                     }
                 }
                 if (cachedSimSnapMs > 0L && now - cachedSimSnapMs > SIM_CACHE_TTL_MS) {
@@ -341,7 +391,7 @@ final class MtrLiveTrackerImpl {
             maybePollMultiplayerApi(mc, now);
             if (now - lastMpMergeTriggerMs >= MP_MERGE_INTERVAL_MS && mpMergeInFlight.compareAndSet(false, true)) {
                 lastMpMergeTriggerMs = now;
-                dispatchMultiplayerMerge(index, activeWorldKey, WORLD_EPOCH.get(), now);
+                dispatchMultiplayerMerge(index, snapWorldKey, snapEpoch, now);
             }
             if (cachedMpSnapMs > 0L && now - cachedMpSnapMs > 45000L) {
                 return Collections.emptyList();
@@ -354,15 +404,17 @@ final class MtrLiveTrackerImpl {
 
     private static void checkWorldChange(Minecraft mc) {
         String key = WorldIdentity.computeWorldKey(mc);
-        if (key.equals(activeWorldKey)) {
-            return;
+        synchronized (PUBLISH_LOCK) {
+            if (key.equals(activeWorldKey)) {
+                return;
+            }
+            WORLD_EPOCH.incrementAndGet();
+            activeWorldKey = key;
+            cachedSimTrains = Collections.emptyList();
+            cachedSimSnapMs = 0L;
+            cachedMpTrains = Collections.emptyList();
+            cachedMpSnapMs = 0L;
         }
-        WORLD_EPOCH.incrementAndGet();
-        activeWorldKey = key;
-        cachedSimTrains = Collections.emptyList();
-        cachedSimSnapMs = 0L;
-        cachedMpTrains = Collections.emptyList();
-        cachedMpSnapMs = 0L;
         lastSimTriggerMs = 0L;
         ACTIVE_SIM_TOKEN.set(0L);
         lastMpMergeTriggerMs = 0L;
@@ -383,10 +435,6 @@ final class MtrLiveTrackerImpl {
             mpDepartures = Collections.emptyList();
             mpDeparturesReceivedLocalMs = 0L;
         }
-        LIVE_WORKER.execute(() -> {
-            simPrevPosHeading.clear();
-            mpPrevPosHeading.clear();
-        });
     }
 
     private static String mtrDimensionName(Minecraft mc) {
@@ -443,9 +491,15 @@ final class MtrLiveTrackerImpl {
                         if (WORLD_EPOCH.get() != reqEpoch || !reqWorldKey.equals(activeWorldKey)) {
                             return;
                         }
+                        if (simHeadingEpoch != reqEpoch) {
+                            simPrevPosHeading.clear();
+                            simHeadingEpoch = reqEpoch;
+                        }
                         List<LiveTrainInfo> out = buildFromRawSamples(rawSamples, snapMs, simPrevPosHeading);
-                        cachedSimTrains = out.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(out);
-                        cachedSimSnapMs = snapMs;
+                        // T3: Re-verify epoch & worldKey atomically under PUBLISH_LOCK immediately before write
+                        if (!publishSimTrainsIfCurrent(reqEpoch, reqWorldKey, out, snapMs)) {
+                            return;
+                        }
                         String logSig = reqWorldKey + "|sim|" + (out.isEmpty() ? "0" : "ok");
                         if (!logSig.equals(lastLiveLogSig)) {
                             lastLiveLogSig = logSig;
@@ -652,12 +706,14 @@ final class MtrLiveTrackerImpl {
                 if (WORLD_EPOCH.get() != reqEpoch || !reqWorldKey.equals(activeWorldKey)) {
                     return;
                 }
+                if (mpHeadingEpoch != reqEpoch) {
+                    mpPrevPosHeading.clear();
+                    mpHeadingEpoch = reqEpoch;
+                }
                 List<LiveTrainInfo> liveNearby = buildFromRawSamples(nearbyRaw, nowMs, mpPrevPosHeading);
                 List<LiveTrainInfo> merged = mergeMultiplayerTrains(index, liveNearby, nowMs);
-                if (WORLD_EPOCH.get() == reqEpoch && reqWorldKey.equals(activeWorldKey)) {
-                    cachedMpTrains = merged;
-                    cachedMpSnapMs = nowMs;
-                }
+                // T3: Atomic epoch & worldKey re-check under PUBLISH_LOCK before publishing
+                publishMpTrainsIfCurrent(reqEpoch, reqWorldKey, merged, nowMs);
             } catch (Throwable ignored) {
             } finally {
                 mpMergeInFlight.set(false);

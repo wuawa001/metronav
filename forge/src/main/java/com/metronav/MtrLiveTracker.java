@@ -93,10 +93,22 @@ public final class MtrLiveTracker {
         return h > 0L ? -h : h;
     }
 
+    private static final class DedupPair {
+        final int liveIdx;
+        final int simIdx;
+        final double distSq;
+
+        DedupPair(int liveIdx, int simIdx, double distSq) {
+            this.liveIdx = liveIdx;
+            this.simIdx = simIdx;
+            this.distSq = distSq;
+        }
+    }
+
     /**
-     * T6: 1-to-1 greedy nearest assignment between nearby physics vehicles and simulated schedule trains.
-     * Prevents a single live train from falsely killing two close-headway simulated trains while
-     * still matching slight curve/timing differences up to 140m along the same heading.
+     * T6: Global 1-to-1 nearest assignment between nearby physics vehicles and simulated schedule trains,
+     * with tightened radii, forward-heading alignment, and station-sequence compatibility constraints so
+     * close-headway consecutive trains are never falsely merged.
      */
     public static List<LiveTrainInfo> deduplicateSimulatedTrains(
             List<LiveTrainInfo> liveNearby,
@@ -108,32 +120,61 @@ public final class MtrLiveTracker {
         if (liveNearby == null || liveNearby.isEmpty()) {
             return simCandidates;
         }
-        boolean[] claimedSim = new boolean[simCandidates.size()];
+        List<DedupPair> pairs = new ArrayList<>();
         for (int i = 0; i < liveNearby.size(); i++) {
             LiveTrainInfo lv = liveNearby.get(i);
-            int bestIdx = -1;
-            double bestDistSq = Double.POSITIVE_INFINITY;
+            if (lv == null) continue;
             boolean lvHasHeading = (lv.headingX != 0.0 || lv.headingZ != 0.0);
+            String lvNext = lv.nextStation != null ? lv.nextStation.trim() : "";
+            String lvCur = lv.currentStation != null ? lv.currentStation.trim() : "";
             for (int j = 0; j < simCandidates.size(); j++) {
-                if (claimedSim[j]) continue;
                 LiveTrainInfo sim = simCandidates.get(j);
-                if (sim.routeId != lv.routeId) continue;
+                if (sim == null || sim.routeId != lv.routeId) continue;
+
+                // T6: Station-sequence compatibility check (prevents merging trains on disjoint hops)
+                String simNext = sim.nextStation != null ? sim.nextStation.trim() : "";
+                String simCur = sim.currentStation != null ? sim.currentStation.trim() : "";
+                double maxDist;
+                if (!lvNext.isEmpty() && !simNext.isEmpty()) {
+                    if (lvNext.equals(simNext)) {
+                        boolean sameCur = !lvCur.isEmpty() && lvCur.equals(simCur);
+                        maxDist = sameCur ? 90.0 : 80.0;
+                    } else if (lvNext.equals(simCur) || (!lvCur.isEmpty() && lvCur.equals(simNext))) {
+                        // Brief station-boundary handoff window between adjacent hops
+                        maxDist = 55.0;
+                    } else {
+                        continue;
+                    }
+                } else {
+                    maxDist = 75.0;
+                }
+
+                // T6: Heading alignment check (tighten sharply when headings diverge or are unavailable)
+                if (lvHasHeading && (sim.headingX != 0.0 || sim.headingZ != 0.0)) {
+                    double dot = lv.headingX * sim.headingX + lv.headingZ * sim.headingZ;
+                    if (dot < 0.35) {
+                        maxDist = Math.min(maxDist, 35.0);
+                    }
+                } else {
+                    maxDist = Math.min(maxDist, 65.0);
+                }
+
                 double dx = lv.x - sim.x;
                 double dz = lv.z - sim.z;
                 double d2 = dx * dx + dz * dz;
-                boolean sameDir = true;
-                if (lvHasHeading && (sim.headingX != 0.0 || sim.headingZ != 0.0)) {
-                    double dot = lv.headingX * sim.headingX + lv.headingZ * sim.headingZ;
-                    sameDir = dot >= -0.25;
-                }
-                double maxDistSq = sameDir ? (140.0 * 140.0) : (55.0 * 55.0);
-                if (d2 <= maxDistSq && d2 < bestDistSq) {
-                    bestDistSq = d2;
-                    bestIdx = j;
+                if (d2 <= maxDist * maxDist) {
+                    pairs.add(new DedupPair(i, j, d2));
                 }
             }
-            if (bestIdx >= 0) {
-                claimedSim[bestIdx] = true;
+        }
+        pairs.sort((a, b) -> Double.compare(a.distSq, b.distSq));
+        boolean[] claimedLive = new boolean[liveNearby.size()];
+        boolean[] claimedSim = new boolean[simCandidates.size()];
+        for (int k = 0; k < pairs.size(); k++) {
+            DedupPair p = pairs.get(k);
+            if (!claimedLive[p.liveIdx] && !claimedSim[p.simIdx]) {
+                claimedLive[p.liveIdx] = true;
+                claimedSim[p.simIdx] = true;
             }
         }
         List<LiveTrainInfo> out = new ArrayList<>(simCandidates.size());

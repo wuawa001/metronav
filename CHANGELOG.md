@@ -1,6 +1,25 @@
 # Changelog
 
-> 注意：历史版本（`v1.7.9-v42` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v43](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v43)**（Fabric & Forge｜MC 1.20.1 / 1.20.4）。
+> 注意：历史版本（`v1.7.9-v43` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v44](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v44)**（Fabric & Forge｜MC 1.20.1 / 1.20.4）。
+
+## [1.7.9-v44] — v43 验收 8 项高优残余专项收口（零锁竞争、联机改线指纹与选路标签加固）
+
+- **G7 锁粒度拆分与全异步建表**：
+  - `MtrTrackGeometry` 将轨道采样（`sampleRailUnlocked`）、路径/车辆段采样（`samplePathListUnlocked`）、A* 寻路（`solveMissingHopsUnlocked`）及曲线挂载（`attachCachedCurvesUnlocked`）全部移出 `CACHE_LOCK`，锁仅用于微秒级纯内存快照读取与提交，消除主线程开图与后台 Worker 争锁阻塞；
+  - 单机异步构建新增单轮预算（最多 2048 条新轨、256 条车辆段跳段、1500ms 耗时上限），超大线网自动分批增量收敛；
+  - 联机与冷启动 `RailwayIndex.buildMerged` 全面移出主线程（`dispatchAsyncClientIndexBuild`），主线程仅做浅拷贝与 O(1) 读取缓存，`MtrBridge` 改用 `AtomicInteger` 并支持进图预热。
+- **G1 联机中间改线感知与大线网分片对账**：
+  - 轨道磁盘缓存升级至 `CACHE_VERSION = 3`（向后兼容读取 V2 缓存，升级不丢历史数据），`CachedHop` 持久化途经轨道 `railHexIds` 与几何指纹 `railFingerprint`，任意中间轨改建或拆除即刻失效所有关联跳段（包含权威车辆/车辆段跳段）；
+  - 联机删轨对账取消 `rails <= 256` 限制，改为每轮 2048 轨分片扫描（`reconcileMpRailSweep`），任意规模大线网均可持续清理已拆轨道。
+- **T6 联机列车去重精度收紧**：
+  - `MtrLiveTracker.deduplicateSimulatedTrains` 将同向半径由 140m 收紧至 80-90m（逆向/偏角 `dot < 0.35` 收紧至 35m，无航向 65m），加入下一站/当前站站序兼容校验，并升级为全局按距离升序的 1 对 1 最近邻配对。
+- **R1 多方案晋升标签语义校验**：
+  - 新增 `RoutePlanner.promoteFastestAndValidateLabels`，当备选方案实际耗时短于主方案晋升为「最快」时，不再把原标签互换错贴到换乘更多或步行更多的被降级方案上，仅在真正满足少换乘或少步行 >=30m 时保留，否则直接淘汰帕累托劣解。
+- **G6 / G16 / T3 / G14 边界封口**：
+  - **G6**：取消跨不同站台 ID 的逆向曲线镜像，同向兜底仅对无站台 `SimplifiedRoute` 或双端物理重合（<= 4m）轨道放行，同名同色上下行及平行线不再串曲线（精确反向单线双开站台 `pB->pA` 仍正常复用）；
+  - **G16**：`MtrTrackGeometry.fastFingerprint` 纳入站台端点坐标（缓存 `position1/position2` 反射句柄）、车站边界与线路全部停靠站台 ID，同数量原地移站台立即触发刷新；
+  - **T3**：`MtrLiveTrackerImpl` 引入 `PUBLISH_LOCK`，单人与联机快照写入前均在锁内原子复检 `WORLD_EPOCH` 与 `activeWorldKey`，并将航向表按 epoch 隔离在 Worker 线程内，杜绝切世界闪现旧车；
+  - **G14**：`onWorldUnload` 与 `ensureWorldCache` 引入有界 `pendingFlushes` 保留队列，切世界异步写盘失败不再丢弃脏数据，支持自动重试、重进同一世界立即内存恢复与 JVM 退出同步落盘。
 
 ## [1.7.9-v43] — 轨道缓存失效与异步化、实时列车同步精度及选路交互全面加固（Fabric & Forge｜MC 1.20.1 / 1.20.4）
 
