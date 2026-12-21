@@ -3,7 +3,7 @@
 <p align="center"><img src="logo.png" width="180" alt="MetroNav"></p>
 
 <p align="center">
-  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v51"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=最新版&color=00E5FF" alt="Latest release"></a>
+  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v52"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=最新版&color=00E5FF" alt="Latest release"></a>
   <a href="https://github.com/wuawa001/metronav/releases"><img src="https://img.shields.io/github/downloads/wuawa001/metronav/total?label=下载量&color=00E5FF" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/wuawa001/metronav?color=00E5FF" alt="License"></a>
   <img src="https://img.shields.io/badge/Minecraft-1.20.1%20%7C%201.20.4-62B47A" alt="Minecraft">
@@ -42,19 +42,19 @@
 | 可选模组 | MTR 4.0.5（地铁导航）、Xaero's World Map（地图底图） |
 | Java | 17 及以上 |
 
-### 按版本与加载器选择 JAR（[前往最新推荐版 v1.7.9-v51](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v51)）
+### 按版本与加载器选择 JAR（[前往最新推荐版 v1.7.9-v52](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v52)）
 
 | 平台与用途 | 对应文件 |
 | --- | --- |
-| Minecraft 1.20.4 — **Fabric**（客户端） | `metronav-mc1.20.4-1.7.9-guide-v51.jar` |
-| Minecraft 1.20.4 — **Forge**（客户端） | `metronav-mc1.20.4-1.7.9-forge-v51.jar` |
-| Minecraft 1.20.1 — **Fabric**（客户端） | `metronav-mc1.20.1-1.7.9-fabric-v51.jar` |
-| Minecraft 1.20.1 — **Forge**（客户端） | `metronav-mc1.20.1-1.7.9-forge-v51.jar` |
-| Spigot / Paper / Mohist 1.20.x — **可选服务端配套插件** | `opPNciTY-MapLabels-1.5.0.jar`（[插件文档与源码](plugin/README.md)） |
+| Minecraft 1.20.4 — **Fabric**（客户端） | `metronav-mc1.20.4-1.7.9-guide-v52.jar` |
+| Minecraft 1.20.4 — **Forge**（客户端） | `metronav-mc1.20.4-1.7.9-forge-v52.jar` |
+| Minecraft 1.20.1 — **Fabric**（客户端） | `metronav-mc1.20.1-1.7.9-fabric-v52.jar` |
+| Minecraft 1.20.1 — **Forge**（客户端） | `metronav-mc1.20.1-1.7.9-forge-v52.jar` |
+| Spigot / Paper / Mohist 1.20.x — **可选服务端配套插件** | `opPNciTY-MapLabels-1.5.1.jar`（[插件文档与源码](plugin/README.md)） |
 
 > 本模组为**纯客户端模组**，放入你自己的 `mods` 文件夹即可，**服务器无需安装模组**。
-> 如需开启「全服地名同步 + 新玩家自动获取全城底图（含 Ping 自适应限流）+ 建筑变更实时更新 + 弯曲轨道/列车/好友实时标点」，可将配套插件 `opPNciTY-MapLabels-1.5.0.jar` 放入服务端 `plugins/` 目录，详见 [plugin/README.md](plugin/README.md)。
-> `v1.0.0` ～ `v1.7.9-v50` 历史版本均已过时且**不推荐使用**，请直接下载最新版本 **`v1.7.9-v51`**。
+> 如需开启「全服地名同步 + 新玩家自动获取全城底图（含 Ping 自适应限流）+ 建筑变更实时更新 + 弯曲轨道/列车/好友实时标点」，可将配套插件 `opPNciTY-MapLabels-1.5.1.jar` 放入服务端 `plugins/` 目录，详见 [plugin/README.md](plugin/README.md)。
+> `v1.0.0` ～ `v1.7.9-v51` 历史版本均已过时且**不推荐使用**，请直接下载最新版本 **`v1.7.9-v52`**。
 
 ## 二、安装
 

@@ -995,9 +995,7 @@ public class MapScreen extends Screen {
         rebuildLineEntries();
         this.mapCache.setIndex(this.index);
         if (client != null) {
-            XaeroMapSource xaero = XaeroMapSource.detect(client);
-            this.mapCache.setXaero(xaero);
-            this.mapCache.update(client);
+            this.mapCache.triggerAsyncDetect(client, true);
         }
         updateSearchMatches();
         this.statusText = I18n.tr("metronav.map.status.refreshed", this.index.stations.size(), this.lineEntries.size());
@@ -1032,6 +1030,16 @@ public class MapScreen extends Screen {
             }
             if (client.level != null) {
                 if (!MetroNavConfig.get().schematicMapMode) {
+                    double zX = Math.max(0.05, this.zoom);
+                    double zZ = Math.max(0.05, zoomZ());
+                    double halfW = Math.max(256.0, this.width * 0.5 / zX);
+                    double halfH = Math.max(256.0, this.height * 0.5 / zZ);
+                    this.mapCache.setViewBounds(
+                            Math.floorDiv((int) Math.floor(this.viewCX - halfW), 512),
+                            Math.floorDiv((int) Math.ceil(this.viewCX + halfW), 512),
+                            Math.floorDiv((int) Math.floor(this.viewCZ - halfH), 512),
+                            Math.floorDiv((int) Math.ceil(this.viewCZ + halfH), 512)
+                    );
                     this.mapCache.updateRegion(client.level, (int) Math.floor(this.viewCX), (int) Math.floor(this.viewCZ));
                     this.mapCache.update(client);
                 }
@@ -1215,7 +1223,7 @@ public class MapScreen extends Screen {
             double zZ = zoomZ();
             if (schematicMode) {
                 // 极简纯地铁线网模式：跳过地形切片纹理、Xaero 与 3D 建筑网格，显著提升帧率与线路可读性
-                drawMapGrid(ctx);
+                ctx.drawManaged(() -> drawMapGrid(ctx));
                 drawAllNetworkRoutes(ctx);
             } else if (this.mapCache.hasRegionTiles()) {
                 Matrix4f mat = ctx.pose().last().pose();
@@ -1263,8 +1271,10 @@ public class MapScreen extends Screen {
                 Map3DBuildings.render(ctx, this.viewCX, this.viewCZ, this.zoom, zZ, this.mapTilt, cx, cy, this.width, this.height, TOP);
                 drawAllNetworkRoutes(ctx);
             } else {
-                drawMapGrid(ctx);
-                NavTheme.drawCenteredText(ctx, this.font, I18n.tr("metronav.map.loading"), cx, cy - 8, NavTheme.textPrimary());
+                ctx.drawManaged(() -> {
+                    drawMapGrid(ctx);
+                    NavTheme.drawCenteredText(ctx, this.font, I18n.tr("metronav.map.loading"), cx, cy - 8, NavTheme.textPrimary());
+                });
             }
 
             // Active / Preview / Segment Routes
@@ -1289,7 +1299,7 @@ public class MapScreen extends Screen {
                 this.hoveredTrain = null;
             }
             if (MetroNavConfig.get().showLiveMarkers) {
-                drawServerLiveMarkers(ctx, hmx, hmy);
+                ctx.drawManaged(() -> drawServerLiveMarkers(ctx, hmx, hmy));
             } else {
                 this.hoveredLiveMarker = null;
             }
@@ -1302,72 +1312,64 @@ public class MapScreen extends Screen {
             ctx.disableScissor();
         }
 
-        // Floating HUD Overlays (Apple Maps / Amap glass layers)
-        drawRouteItineraryCard(ctx, mouseX, mouseY);
+        // Floating HUD Overlays (batched via drawManaged; EditBox widgets stay outside drawManaged)
+        ctx.drawManaged(() -> drawRouteItineraryCard(ctx, mouseX, mouseY));
         drawTopFloatingControls(ctx, mouseX, mouseY, delta);
-        drawIncomingShareBanner(ctx, mouseX, mouseY);
-
-        // Top-Right Compass Rose
+        final RailwayIndex.StationNode fHoveredStation = hoveredStation;
+        final boolean fPointerOverUi = pointerOverUi;
         Minecraft client = Minecraft.getInstance();
-        float yaw = (client != null && client.player != null) ? client.player.getYRot() : 0.0f;
-        NavTheme.drawCompassWidget(ctx, this.font, this.width - 22, 22, 14, yaw);
-
-        // Collapsible Floating Line Legend & Filter Card + Single-Line Station Detail Strip / Quick Settings Drawer
-        if (this.lineFilterOpen) {
-            drawLineFilterPanel(ctx, mouseX, mouseY);
-            if (this.filteredLineKeys.size() == 1 && this.rectFilterPanel != null) {
-                drawLineDetailPanel(ctx, mouseX, mouseY);
+        final float yaw = (client != null && client.player != null) ? client.player.getYRot() : 0.0f;
+        ctx.drawManaged(() -> {
+            drawIncomingShareBanner(ctx, mouseX, mouseY);
+            NavTheme.drawCompassWidget(ctx, this.font, this.width - 22, 22, 14, yaw);
+            if (this.lineFilterOpen) {
+                drawLineFilterPanel(ctx, mouseX, mouseY);
+                if (this.filteredLineKeys.size() == 1 && this.rectFilterPanel != null) {
+                    drawLineDetailPanel(ctx, mouseX, mouseY);
+                } else {
+                    this.rectLineDetailPanel = null;
+                }
             } else {
+                this.rectFilterPanel = null;
+                this.rectFilterResetBtn = null;
                 this.rectLineDetailPanel = null;
             }
-        } else {
-            this.rectFilterPanel = null;
-            this.rectFilterResetBtn = null;
-            this.rectLineDetailPanel = null;
-        }
-        if (this.settingsOpen) {
-            drawSettingsPanel(ctx, mouseX, mouseY);
-        } else {
-            this.rectSettingsPanel = null;
-        }
+            if (this.settingsOpen) {
+                drawSettingsPanel(ctx, mouseX, mouseY);
+            } else {
+                this.rectSettingsPanel = null;
+            }
+            drawRightControlDock(ctx, mouseX, mouseY);
+            NavTheme.drawScaleBar(ctx, this.font, this.width - 10, this.height - 6, this.zoom);
+            drawBottomStatusPill(ctx, mouseX, mouseY);
+            if (shouldShowSearchDropdown()) {
+                drawSearchDropdown(ctx, mouseX, mouseY);
+            }
+        });
 
-        // Right-Side Floating Glass Control Dock (+/-/Locate/Overview/Theme/Close)
-        drawRightControlDock(ctx, mouseX, mouseY);
-
-        // Bottom-Right Dynamic Scale Bar
-        NavTheme.drawScaleBar(ctx, this.font, this.width - 10, this.height - 6, this.zoom);
-
-        // Bottom-Left Status & Cursor Coords Pill
-        drawBottomStatusPill(ctx, mouseX, mouseY);
-
-        // Search Autocomplete Dropdown drawn LAST on top of itinerary card
-        if (shouldShowSearchDropdown()) {
-            drawSearchDropdown(ctx, mouseX, mouseY);
-        }
-
-        // Inline Floating Admin Place Label Editor Popup
+        // Inline Floating Admin Place Label Editor Popup (contains EditBox)
         if (this.placeEditorOpen) {
             drawPlaceEditorPopup(ctx, mouseX, mouseY, delta);
         } else {
             this.rectPlaceEditor = null;
         }
 
-        // Pinned Tracked Train Live Telemetry Card (always visible while tracking a train)
-        if (this.trackedTrain != null && !shouldShowSearchDropdown() && !this.placeEditorOpen) {
-            drawPinnedTrackedTrainCard(ctx, this.trackedTrain, mouseX, mouseY);
-        } else {
-            this.rectTrackedTrainCard = null;
-            this.rectTrackedTrainCloseBtn = null;
-        }
-
-        // Hovered Train or Station Detail Tooltip Card (train hover takes priority over station under it)
-        if (!pointerOverUi && !shouldShowSearchDropdown() && !this.placeEditorOpen) {
-            if (this.hoveredTrain != null && (this.trackedTrain == null || this.hoveredTrain.id != this.trackedTrain.id)) {
-                drawHoveredTrainCard(ctx, this.hoveredTrain, mouseX, mouseY);
-            } else if (this.hoveredTrain == null && hoveredStation != null) {
-                drawHoveredStationCard(ctx, hoveredStation, mouseX, mouseY);
+        // Tracked / Hovered Detail Cards
+        ctx.drawManaged(() -> {
+            if (this.trackedTrain != null && !shouldShowSearchDropdown() && !this.placeEditorOpen) {
+                drawPinnedTrackedTrainCard(ctx, this.trackedTrain, mouseX, mouseY);
+            } else {
+                this.rectTrackedTrainCard = null;
+                this.rectTrackedTrainCloseBtn = null;
             }
-        }
+            if (!fPointerOverUi && !shouldShowSearchDropdown() && !this.placeEditorOpen) {
+                if (this.hoveredTrain != null && (this.trackedTrain == null || this.hoveredTrain.id != this.trackedTrain.id)) {
+                    drawHoveredTrainCard(ctx, this.hoveredTrain, mouseX, mouseY);
+                } else if (this.hoveredTrain == null && fHoveredStation != null) {
+                    drawHoveredStationCard(ctx, fHoveredStation, mouseX, mouseY);
+                }
+            }
+        });
     }
 
     private boolean shouldShowSearchDropdown() {
@@ -2306,6 +2308,7 @@ public class MapScreen extends Screen {
 
         // Compact inline status tags at all zoom levels (non-overlapping, capped at 10-16, hoverable & clickable)
         if (!labelCandidates.isEmpty()) {
+            ctx.drawManaged(() -> {
             // Prioritize tracked / boarding / approaching / manual trains before cruising trains
             int nCand = labelCandidates.size();
             Integer[] order = new Integer[nCand];
@@ -2370,6 +2373,7 @@ public class MapScreen extends Screen {
                         ? NavTheme.textGreen() : NavTheme.textPrimary();
                 NavTheme.drawText(ctx, this.font, tag, bx + 5, by + 2, labelHov ? NavTheme.textAccent() : txtCol);
             }
+            });
         }
     }
 
@@ -3036,6 +3040,19 @@ public class MapScreen extends Screen {
         List<double[]> curve = route.hopCurve(hopIdx, false);
         long segKey = (Math.min(idA, idB) * 31L) ^ Math.max(idA, idB) ^ ((long) (route.color & 0xFFFFFF) << 32);
         if (curve != null && curve.size() >= 2) {
+            // O(1) hop-level frustum cull before looping curved segments
+            double[] aabb = route.hopBounds(hopIdx);
+            if (aabb != null) {
+                double zX = this.zoom;
+                double zZ = zoomZ();
+                double wMinX = this.viewCX - (mapCX() + width + 4.0) / zX;
+                double wMaxX = this.viewCX + (this.width - mapCX() + width + 4.0) / zX;
+                double wMinZ = this.viewCZ + (TOP - mapCY() - width - 4.0) / zZ;
+                double wMaxZ = this.viewCZ + (this.height - mapCY() + width + 4.0) / zZ;
+                if (aabb[1] < wMinX || aabb[0] > wMaxX || aabb[3] < wMinZ || aabb[2] > wMaxZ) {
+                    return started;
+                }
+            }
             double[] mid = curve.get(curve.size() / 2);
             long midHash = (Math.round(mid[0] / 24.0) * 1000003L) ^ Math.round(mid[2] / 24.0);
             segKey ^= (midHash * 131L);
@@ -4061,16 +4078,47 @@ public class MapScreen extends Screen {
             Matrix4f mat, BufferBuilder buf, boolean started,
             double x0, double z0, double x1, double z1, int color, float size
     ) {
-        double sx0 = mapCX() + (x0 - this.viewCX) * this.zoom;
-        double sy0 = mapCY() + (z0 - this.viewCZ) * zoomZ();
-        double sx1 = mapCX() + (x1 - this.viewCX) * this.zoom;
-        double sy1 = mapCY() + (z1 - this.viewCZ) * zoomZ();
+        double mcx = mapCX();
+        double mcy = mapCY();
+        double zX = this.zoom;
+        double zZ = zoomZ();
+        double sx0 = mcx + (x0 - this.viewCX) * zX;
+        double sy0 = mcy + (z0 - this.viewCZ) * zZ;
+        double sx1 = mcx + (x1 - this.viewCX) * zX;
+        double sy1 = mcy + (z1 - this.viewCZ) * zZ;
         double dx = sx1 - sx0;
         double dy = sy1 - sy0;
-        double[] t = new double[]{0.0, 1.0};
-        if (!clipLineAxis(sx0, dx, -size, this.width + size, t)
-                || !clipLineAxis(sy0, dy, TOP - size, this.height + size, t)) {
-            return started;
+        double tMin = 0.0;
+        double tMax = 1.0;
+        double minX = -size, maxX = this.width + size;
+        if (dx == 0.0) {
+            if (sx0 < minX || sx0 > maxX) return started;
+        } else {
+            double a0 = (minX - sx0) / dx;
+            double a1 = (maxX - sx0) / dx;
+            if (dx > 0.0) {
+                if (a0 > tMin) tMin = a0;
+                if (a1 < tMax) tMax = a1;
+            } else {
+                if (a1 > tMin) tMin = a1;
+                if (a0 < tMax) tMax = a0;
+            }
+            if (tMin > tMax) return started;
+        }
+        double minY = TOP - size, maxY = this.height + size;
+        if (dy == 0.0) {
+            if (sy0 < minY || sy0 > maxY) return started;
+        } else {
+            double b0 = (minY - sy0) / dy;
+            double b1 = (maxY - sy0) / dy;
+            if (dy > 0.0) {
+                if (b0 > tMin) tMin = b0;
+                if (b1 < tMax) tMax = b1;
+            } else {
+                if (b1 > tMin) tMin = b1;
+                if (b0 < tMax) tMax = b0;
+            }
+            if (tMin > tMax) return started;
         }
         if (!started) {
             buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
@@ -4080,10 +4128,10 @@ public class MapScreen extends Screen {
         int r = (color >>> 16) & 0xFF;
         int g = (color >>> 8) & 0xFF;
         int b = color & 0xFF;
-        float cx0 = (float) (sx0 + dx * t[0]);
-        float cy0 = (float) (sy0 + dy * t[0]);
-        float cx1 = (float) (sx0 + dx * t[1]);
-        float cy1 = (float) (sy0 + dy * t[1]);
+        float cx0 = (float) (sx0 + dx * tMin);
+        float cy0 = (float) (sy0 + dy * tMin);
+        float cx1 = (float) (sx0 + dx * tMax);
+        float cy1 = (float) (sy0 + dy * tMax);
         emitQuad(mat, buf, cx0, cy0, cx1, cy1, Math.max(0.5f, size * 0.5f), r, g, b, a);
         return true;
     }

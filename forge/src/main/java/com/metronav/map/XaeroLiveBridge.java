@@ -6,6 +6,8 @@ import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.Tesselator;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
@@ -38,6 +40,11 @@ public final class XaeroLiveBridge {
     private static Method mGetGlColorTexture;
     private static Method mGetTileChunk;
     private static Method mHasHadTerrain;
+    private static MethodHandle mhGetLeaf;
+    private static MethodHandle mhGetTexture;
+    private static MethodHandle mhGetGlColorTexture;
+    private static MethodHandle mhGetTileChunk;
+    private static MethodHandle mhHasHadTerrain;
     private static Method mGetMainId;
     private static Method mGetMainFolderPath;
     private static Method mGetCurrentMultiworld;
@@ -79,6 +86,15 @@ public final class XaeroLiveBridge {
             mGetGlColorTexture = cRegTex.getMethod("getGlColorTexture");
             mGetTileChunk = cLeafTex.getMethod("getTileChunk");
             mHasHadTerrain = cTileChunk.getMethod("hasHadTerrain");
+            try {
+                MethodHandles.Lookup lk = MethodHandles.publicLookup();
+                mhGetLeaf = lk.unreflect(mGetLeaf);
+                mhGetTexture = lk.unreflect(mGetTexture);
+                mhGetGlColorTexture = lk.unreflect(mGetGlColorTexture);
+                mhGetTileChunk = lk.unreflect(mGetTileChunk);
+                mhHasHadTerrain = lk.unreflect(mHasHadTerrain);
+            } catch (Throwable ignored) {
+            }
             try {
                 mGetMainId = cWorld.getMethod("getMainId");
             } catch (Throwable ignored) {
@@ -330,7 +346,6 @@ public final class XaeroLiveBridge {
             boolean hasPlayer = mc != null && mc.player != null;
             int playerRx = hasPlayer ? Math.floorDiv((int) Math.floor(mc.player.getX()), 512) : 0;
             int playerRz = hasPlayer ? Math.floorDiv((int) Math.floor(mc.player.getZ()), 512) : 0;
-            boolean zoomedOut = zoom < 0.45;
 
             final ShaderInstance activeShader = mapShader;
             RenderSystem.setShader(() -> activeShader);
@@ -340,15 +355,17 @@ public final class XaeroLiveBridge {
             try {
                 for (int rx = minRx; rx <= maxRx; rx++) {
                     for (int rz = minRz; rz <= maxRz; rz++) {
-                        // When zoomed out, disk RegionTiles already render 512x512 regions in 1 draw call each;
-                        // only overlay live 64x64 GPU sub-tiles near the player or where no disk tile exists yet.
-                        if (zoomedOut && mapCache.hasRegionTile(rx, rz)) {
-                            if (!hasPlayer || Math.abs(rx - playerRx) > 1 || Math.abs(rz - playerRz) > 1) {
+                        // Disk RegionTiles already draw each 512x512 region in 1 draw call; only overlay
+                        // Xaero's 64x64 live GPU subtiles on the player's own region or where no disk tile exists.
+                        if (mapCache.hasRegionTile(rx, rz)) {
+                            if (!hasPlayer || rx != playerRx || rz != playerRz) {
                                 continue;
                             }
                         }
                         // Integer.MAX_VALUE is Xaero's surface caveLayer constant
-                        Object region = mGetLeaf.invoke(layered, Integer.MAX_VALUE, rx, rz);
+                        Object region = mhGetLeaf != null
+                                ? mhGetLeaf.invoke(layered, Integer.MAX_VALUE, rx, rz)
+                                : mGetLeaf.invoke(layered, Integer.MAX_VALUE, rx, rz);
                         if (region == null) {
                             continue;
                         }
@@ -368,15 +385,24 @@ public final class XaeroLiveBridge {
                                 if (ozEnd <= topY || oz >= screenH) {
                                     continue;
                                 }
-                                Object tex = mGetTexture.invoke(region, tx, tz);
+                                Object tex = mhGetTexture != null
+                                        ? mhGetTexture.invoke(region, tx, tz)
+                                        : mGetTexture.invoke(region, tx, tz);
                                 if (tex == null) {
                                     continue;
                                 }
-                                Object chunk = mGetTileChunk.invoke(tex);
-                                if (chunk != null && !Boolean.TRUE.equals(mHasHadTerrain.invoke(chunk))) {
-                                    continue;
+                                Object chunk = mhGetTileChunk != null
+                                        ? mhGetTileChunk.invoke(tex)
+                                        : mGetTileChunk.invoke(tex);
+                                if (chunk != null) {
+                                    boolean had = mhHasHadTerrain != null
+                                            ? (boolean) mhHasHadTerrain.invoke(chunk)
+                                            : Boolean.TRUE.equals(mHasHadTerrain.invoke(chunk));
+                                    if (!had) continue;
                                 }
-                                int glTex = ((Integer) mGetGlColorTexture.invoke(tex)).intValue();
+                                int glTex = mhGetGlColorTexture != null
+                                        ? (int) mhGetGlColorTexture.invoke(tex)
+                                        : ((Integer) mGetGlColorTexture.invoke(tex)).intValue();
                                 if (glTex <= 0) {
                                     continue;
                                 }

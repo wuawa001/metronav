@@ -1231,8 +1231,9 @@ final class MtrLiveTrackerImpl {
                     ? ArrivalsCacheClient.INSTANCE.requestArrivals(pids)
                     : null;
             if (raw == null || raw.isEmpty()) {
-                return MtrLiveTracker.estimateArrivalsFromLiveTrains(
-                        index, stationId, getLiveTrains(index), preferRouteId, preferLineName, maxCount);
+                return index == null ? Collections.emptyList()
+                        : MtrLiveTracker.estimateArrivalsFromLiveTrains(
+                                index, stationId, getLiveTrains(index), preferRouteId, preferLineName, maxCount);
             }
             long nowServerMs = System.currentTimeMillis() + ArrivalsCacheClient.INSTANCE.getMillisOffset();
             String normPrefer = (preferLineName != null && !preferLineName.isEmpty())
@@ -1296,7 +1297,7 @@ final class MtrLiveTrackerImpl {
                     out.add(source.get(i));
                 }
             }
-            if (out.size() < maxCount) {
+            if (out.size() < maxCount && index != null) {
                 List<MtrLiveTracker.NextArrival> est = MtrLiveTracker.estimateArrivalsFromLiveTrains(
                         index, stationId, getLiveTrains(index), preferRouteId, preferLineName, maxCount);
                 if (!est.isEmpty()) {
@@ -1316,8 +1317,9 @@ final class MtrLiveTrackerImpl {
             }
             return out;
         } catch (Throwable ignored) {
-            return MtrLiveTracker.estimateArrivalsFromLiveTrains(
-                    index, stationId, getLiveTrains(index), preferRouteId, preferLineName, maxCount);
+            return index == null ? Collections.emptyList()
+                    : MtrLiveTracker.estimateArrivalsFromLiveTrains(
+                            index, stationId, getLiveTrains(index), preferRouteId, preferLineName, maxCount);
         }
     }
 

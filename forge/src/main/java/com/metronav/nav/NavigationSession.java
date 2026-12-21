@@ -41,8 +41,13 @@ public class NavigationSession {
         debugLog(msg);
     }
 
-    /** 异步写入 logs/metronav-debug.log 并按 2MB 上限轮转，避免阻塞渲染主线程与日志无限膨胀。 */
+    private static final boolean DEBUG_LOG = Boolean.getBoolean("metronav.debug");
+
+    /** 仅在 -Dmetronav.debug=true 开启时异步写 logs/metronav-debug.log，平时零磁盘 I/O。 */
     public static void debugLog(String msg) {
+        if (!DEBUG_LOG) {
+            return;
+        }
         final String line = System.currentTimeMillis() + " " + msg + System.lineSeparator();
         final Path logPath;
         try {
@@ -207,6 +212,9 @@ public class NavigationSession {
     private double chain = 0;
     /** cum[i] = 从 0 号航点走到 i 号航点的累计链长；用来把「整段剩余」换算成「到第 k 个点还有多远」。 */
     private double[] cum = new double[0];
+    private double[] tailTravelSec = new double[0];
+    private int[] tailBoardings = new int[0];
+    private int[] tailTransfers = new int[0];
     private boolean offRoute = false;
     private int offRouteTicks = 0;
 
@@ -578,13 +586,39 @@ public class NavigationSession {
 
     private void recomputeChain() {
         chain = 0;
-        cum = new double[waypoints.size()];
-        for (int i = 0; i + 1 < waypoints.size(); i++) {
+        int n = waypoints.size();
+        cum = new double[n];
+        tailTravelSec = new double[n];
+        tailBoardings = new int[n];
+        tailTransfers = new int[n];
+        for (int i = 0; i + 1 < n; i++) {
             chain += waypoints.get(i).distanceTo(waypoints.get(i + 1));
             cum[i + 1] = chain;
         }
-        if (waypoints.size() == 1) {
+        if (n == 1) {
             cum[0] = 0;
+        }
+        for (int i = n - 2; i >= 0; i--) {
+            Waypoint a = waypoints.get(i);
+            Waypoint b = waypoints.get(i + 1);
+            tailTravelSec[i] = tailTravelSec[i + 1] + a.distanceTo(b) / speedOf(b);
+        }
+        int bAcc = 0;
+        int tAcc = 0;
+        for (int i = n - 1; i >= 0; i--) {
+            Waypoint w = waypoints.get(i);
+            if (w.isMetro()) {
+                boolean legStart = i == 0 || waypoints.get(i - 1).legIndex != w.legIndex;
+                if (legStart) {
+                    if (w.transfer) {
+                        tAcc++;
+                    } else if (i == 0 || !waypoints.get(i - 1).isMetro()) {
+                        bAcc++;
+                    }
+                }
+            }
+            tailBoardings[i] = bAcc;
+            tailTransfers[i] = tAcc;
         }
     }
 
@@ -1625,22 +1659,17 @@ public class NavigationSession {
     }
 
     public double remainingDistance(double px, double pz) {
-        List<Waypoint> wps = remainingWaypoints();
-        if (wps.isEmpty()) {
+        int n = waypoints.size();
+        if (!active || nextIndex >= n) {
             return 0;
         }
-        if (wps.size() == 1) {
-            return wps.get(0).distanceTo(px, pz);
+        int rem = n - nextIndex;
+        Waypoint a = waypoints.get(nextIndex);
+        if (rem == 1) {
+            return a.distanceTo(px, pz);
         }
-        // 只投影到「当前这一段」：横向偏移 + 该段剩余 + 后面所有段的长度。
-        // 在全部剩余段里取最近投影会让玩家直接跳到几百米外的下一段（地铁航点很稀疏），
-        // 距离会莫名其妙变小；只看当前段则始终单调、也和实际要走的路线一致。
-        Waypoint a = wps.get(0);
-        Waypoint b = wps.get(1);
-        double tail = 0;
-        for (int i = 1; i + 1 < wps.size(); i++) {
-            tail += wps.get(i).distanceTo(wps.get(i + 1));
-        }
+        Waypoint b = waypoints.get(nextIndex + 1);
+        double tail = (nextIndex + 1 < cum.length) ? Math.max(0.0, chain - cum[nextIndex + 1]) : 0.0;
         double vx = b.x - a.x;
         double vz = b.z - a.z;
         double len2 = vx * vx + vz * vz;
@@ -1660,33 +1689,17 @@ public class NavigationSession {
     }
 
     public double remainingSeconds(double px, double py, double pz) {
-        List<Waypoint> wps = remainingWaypoints();
-        if (wps.isEmpty()) {
+        int n = waypoints.size();
+        if (!active || nextIndex >= n) {
             return 0;
         }
-        double sec = wps.get(0).distanceTo(px, pz) / speedOf(wps.get(0));
-        for (int i = 0; i + 1 < wps.size(); i++) {
-            Waypoint a = wps.get(i);
-            Waypoint b = wps.get(i + 1);
-            sec += a.distanceTo(b) / speedOf(b);
-        }
-        // 候车 / 换乘时间：规划器把这些算进了 estSeconds，HUD 不加就会比地图上的预计少一半
-        MetroNavConfig cfg = MetroNavConfig.get();
-        for (int i = 0; i < wps.size(); i++) {
-            Waypoint w = wps.get(i);
-            if (!w.isMetro()) {
-                continue;
-            }
-            int full = nextIndex + i;
-            boolean legStart = full == 0 || waypoints.get(full - 1).legIndex != w.legIndex;
-            if (!legStart) {
-                continue;
-            }
-            if (w.transfer) {
-                sec += cfg.transferPenaltySeconds;
-            } else if (full == 0 || !waypoints.get(full - 1).isMetro()) {
-                sec += cfg.boardingPenaltySeconds;
-            }
+        Waypoint first = waypoints.get(nextIndex);
+        double sec = first.distanceTo(px, pz) / speedOf(first);
+        if (nextIndex < tailTravelSec.length) {
+            sec += tailTravelSec[nextIndex];
+            MetroNavConfig cfg = MetroNavConfig.get();
+            sec += tailBoardings[nextIndex] * cfg.boardingPenaltySeconds;
+            sec += tailTransfers[nextIndex] * cfg.transferPenaltySeconds;
         }
         return sec;
     }

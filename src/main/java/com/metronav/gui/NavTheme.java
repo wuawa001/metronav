@@ -226,15 +226,17 @@ public final class NavTheme {
         if (maxWidth <= 8) return "";
         if (font.width(s) <= maxWidth) return s;
         String ellipsis = "...";
-        int ew = font.width(ellipsis);
-        int avail = Math.max(0, maxWidth - ew);
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (font.width(sb.toString() + c) > avail) break;
-            sb.append(c);
+        int avail = Math.max(0, maxWidth - font.width(ellipsis));
+        int lo = 0, hi = s.length();
+        while (lo < hi) {
+            int mid = (lo + hi + 1) >>> 1;
+            if (font.width(s.substring(0, mid)) <= avail) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
         }
-        return sb.append(ellipsis).toString();
+        return s.substring(0, lo) + ellipsis;
     }
 
     // -------------------------------------------------------------------------

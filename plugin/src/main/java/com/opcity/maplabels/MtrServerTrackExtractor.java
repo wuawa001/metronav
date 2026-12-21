@@ -150,13 +150,25 @@ final class MtrServerTrackExtractor {
         }
     }
 
+    private static volatile Field fInitMain = null;
+    private static volatile Field fMainSimulators = null;
+    private static volatile Field fSimDimension = null;
+    private static volatile Method mSimRun = null;
+    private static volatile Class<?> cachedVecClass = null;
+    private static volatile Method mVecX = null, mVecY = null, mVecZ = null;
+    private static volatile Field fVecX = null, fVecY = null, fVecZ = null;
+
     /** 通过 {@code sim.run(...)} 线程安全快照服务端全部真实物理列车状态（用于 0x05 实时遥测）。 */
     static List<LiveTrainSample> extractLiveTrainsViaSimRun(Object sim, long timeoutMs) {
         if (sim == null) return null;
         final List<LiveTrainSample>[] holder = new List[1];
         final CountDownLatch latch = new CountDownLatch(1);
         try {
-            Method runMethod = findMethod(sim.getClass(), "run", Runnable.class);
+            Method runMethod = mSimRun;
+            if (runMethod == null || !runMethod.getDeclaringClass().isInstance(sim)) {
+                runMethod = findMethod(sim.getClass(), "run", Runnable.class);
+                mSimRun = runMethod;
+            }
             if (runMethod == null) {
                 return extractLiveTrainsDirect(sim);
             }
@@ -492,19 +504,31 @@ final class MtrServerTrackExtractor {
     static Map<String, Object> findSimulators() {
         Map<String, Object> out = new LinkedHashMap<>();
         try {
-            Class<?> initCls = loadClassSafe("org.mtr.mod.Init");
-            if (initCls == null) return out;
-            Field mainField = findField(initCls, "main");
-            if (mainField == null) return out;
+            Field mainField = fInitMain;
+            if (mainField == null) {
+                Class<?> initCls = loadClassSafe("org.mtr.mod.Init");
+                if (initCls == null) return out;
+                mainField = findField(initCls, "main");
+                if (mainField == null) return out;
+                fInitMain = mainField;
+            }
             Object mainObj = mainField.get(null);
             if (mainObj == null) return out;
-            Field simsField = findField(mainObj.getClass(), "simulators");
-            if (simsField == null) return out;
+            Field simsField = fMainSimulators;
+            if (simsField == null || !simsField.getDeclaringClass().isInstance(mainObj)) {
+                simsField = findField(mainObj.getClass(), "simulators");
+                if (simsField == null) return out;
+                fMainSimulators = simsField;
+            }
             Object simsObj = simsField.get(mainObj);
             if (!(simsObj instanceof Iterable<?>)) return out;
             for (Object sim : (Iterable<?>) simsObj) {
                 if (sim == null) continue;
-                Field dimField = findField(sim.getClass(), "dimension");
+                Field dimField = fSimDimension;
+                if (dimField == null || !dimField.getDeclaringClass().isInstance(sim)) {
+                    dimField = findField(sim.getClass(), "dimension");
+                    fSimDimension = dimField;
+                }
                 Object dimObj = dimField != null ? dimField.get(sim) : null;
                 if (dimObj instanceof String && !((String) dimObj).isEmpty()) {
                     out.put((String) dimObj, sim);
@@ -1300,18 +1324,31 @@ final class MtrServerTrackExtractor {
     private static double[] readVector(Object vecObj) {
         if (vecObj == null) return null;
         try {
-            double x = invokeDouble(vecObj, "x", Double.NaN);
-            double y = invokeDouble(vecObj, "y", Double.NaN);
-            double z = invokeDouble(vecObj, "z", Double.NaN);
-            if (!Double.isFinite(x) || !Double.isFinite(z)) {
-                Object fx = readField(vecObj, "x");
-                Object fy = readField(vecObj, "y");
-                Object fz = readField(vecObj, "z");
-                if (fx instanceof Number && fy instanceof Number && fz instanceof Number) {
-                    x = ((Number) fx).doubleValue();
-                    y = ((Number) fy).doubleValue();
-                    z = ((Number) fz).doubleValue();
-                }
+            Class<?> vc = vecObj.getClass();
+            if (vc != cachedVecClass) {
+                mVecX = findMethod(vc, "x");
+                mVecY = findMethod(vc, "y");
+                mVecZ = findMethod(vc, "z");
+                fVecX = mVecX == null ? findField(vc, "x") : null;
+                fVecY = mVecY == null ? findField(vc, "y") : null;
+                fVecZ = mVecZ == null ? findField(vc, "z") : null;
+                cachedVecClass = vc;
+            }
+            double x = Double.NaN, y = Double.NaN, z = Double.NaN;
+            if (mVecX != null && mVecZ != null) {
+                Object ox = mVecX.invoke(vecObj);
+                Object oy = mVecY != null ? mVecY.invoke(vecObj) : null;
+                Object oz = mVecZ.invoke(vecObj);
+                if (ox instanceof Number) x = ((Number) ox).doubleValue();
+                if (oy instanceof Number) y = ((Number) oy).doubleValue();
+                if (oz instanceof Number) z = ((Number) oz).doubleValue();
+            } else if (fVecX != null && fVecZ != null) {
+                Object ox = fVecX.get(vecObj);
+                Object oy = fVecY != null ? fVecY.get(vecObj) : null;
+                Object oz = fVecZ.get(vecObj);
+                if (ox instanceof Number) x = ((Number) ox).doubleValue();
+                if (oy instanceof Number) y = ((Number) oy).doubleValue();
+                if (oz instanceof Number) z = ((Number) oz).doubleValue();
             }
             if (!Double.isFinite(x) || !Double.isFinite(z)) return null;
             return new double[]{x, Double.isFinite(y) ? y : 64.0, z};

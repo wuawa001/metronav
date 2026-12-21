@@ -241,9 +241,12 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         volatile int lastSentTrackCrc;
         volatile long liveTrainsSubUntilMs;
         volatile byte[] pendingLiveTrainsPkt;
+        volatile byte[] lastSentLiveTrainsPkt;
         volatile byte[] pendingLiveMarkersPkt;
+        volatile byte[] lastSentLiveMarkersPkt;
         double byteBudget;
         int baselinePingMs = -1;
+        int lastSampledPingMs = 0;
         int pausedTicks;
         int idleTicks;
 
@@ -261,7 +264,9 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
             this.regionStreams.clear();
             this.queuedRegionKeys.clear();
             this.pendingLiveTrainsPkt = null;
+            this.lastSentLiveTrainsPkt = null;
             this.pendingLiveMarkersPkt = null;
+            this.lastSentLiveMarkersPkt = null;
             this.pausedTicks = 0;
         }
     }
@@ -1295,7 +1300,12 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
             } else if (type == PKT_LIVE_TRAINS) {
                 if (!this.liveTrainsSyncEnabled) return;
                 PlayerSendState st = getOrCreateState(player.getUniqueId());
-                st.liveTrainsSubUntilMs = System.currentTimeMillis() + LIVE_TRAINS_SUB_TTL_MS;
+                long nowMs = System.currentTimeMillis();
+                if (nowMs >= st.liveTrainsSubUntilMs) {
+                    st.lastSentLiveTrainsPkt = null;
+                    st.lastSentLiveMarkersPkt = null;
+                }
+                st.liveTrainsSubUntilMs = nowMs + LIVE_TRAINS_SUB_TTL_MS;
             }
         } catch (Throwable ignored) {}
     }
@@ -1339,7 +1349,9 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
                     for (UUID uid : we.getValue()) {
                         PlayerSendState st = this.sendStates.get(uid);
                         if (st != null && System.currentTimeMillis() < st.liveTrainsSubUntilMs) {
-                            // 单槽最新覆盖：永远只发最新一帧，永不在队列中积压陈旧车速包
+                            // 内容无变化时不重复推包，节省晚高峰下行带宽
+                            if (java.util.Arrays.equals(st.lastSentLiveTrainsPkt, pkt)) continue;
+                            st.lastSentLiveTrainsPkt = pkt;
                             st.pendingLiveTrainsPkt = pkt;
                         }
                     }
@@ -1400,6 +1412,24 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         if (subs == null || subs.isEmpty()) return;
 
         LiveMarkerEntry phoneEvent = queryActivePhoneEventMarker();
+        String phoneEventWorld = phoneEvent != null ? queryPhoneEventWorld() : "";
+        // 每个世界仅预采样一次可见玩家位置，避免多开图玩家 O(S*P) 重复取 Location
+        Map<World, List<Player>> worldPlayers = new java.util.HashMap<>();
+        Map<UUID, int[]> playerBlockXZ = new java.util.HashMap<>();
+        for (Player viewer : subs) {
+            World vw = viewer.getWorld();
+            if (vw == null || worldPlayers.containsKey(vw)) continue;
+            List<Player> visible = new ArrayList<>();
+            for (Player pl : vw.getPlayers()) {
+                if (!pl.isOnline() || pl.getGameMode() == org.bukkit.GameMode.SPECTATOR) continue;
+                if (this.hiddenFromMap.contains(pl.getUniqueId())) continue;
+                Location loc = pl.getLocation();
+                visible.add(pl);
+                playerBlockXZ.put(pl.getUniqueId(), new int[]{loc.getBlockX(), loc.getBlockZ()});
+            }
+            worldPlayers.put(vw, visible);
+        }
+
         for (Player viewer : subs) {
             World vw = viewer.getWorld();
             if (vw == null) continue;
@@ -1407,7 +1437,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
             List<LiveMarkerEntry> list = new ArrayList<>();
 
             // 1. Active city subway event / sprint race in same world
-            if (phoneEvent != null && wn.equals(phoneEvent.label.isEmpty() ? "" : queryPhoneEventWorld())) {
+            if (phoneEvent != null && wn.equals(phoneEventWorld)) {
                 list.add(phoneEvent);
             }
 
@@ -1418,20 +1448,26 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
             }
 
             // 3. Other visible online players in same world (respecting /maplabel hide & spectator/vanish)
-            for (Player other : vw.getPlayers()) {
-                if (other.getUniqueId().equals(viewer.getUniqueId())) continue;
-                if (!other.isOnline() || other.getGameMode() == org.bukkit.GameMode.SPECTATOR) continue;
-                if (this.hiddenFromMap.contains(other.getUniqueId())) continue;
-                if (!viewer.canSee(other)) continue;
-                Location loc = other.getLocation();
-                list.add(new LiveMarkerEntry(MARKER_PLAYER, loc.getBlockX(), loc.getBlockZ(), 0x38BDF8, other.getName()));
-                if (list.size() >= 60) break;
+            List<Player> candidates = worldPlayers.get(vw);
+            if (candidates != null) {
+                for (Player other : candidates) {
+                    if (other.getUniqueId().equals(viewer.getUniqueId())) continue;
+                    if (!viewer.canSee(other)) continue;
+                    int[] xz = playerBlockXZ.get(other.getUniqueId());
+                    if (xz == null) continue;
+                    list.add(new LiveMarkerEntry(MARKER_PLAYER, xz[0], xz[1], 0x38BDF8, other.getName()));
+                    if (list.size() >= 60) break;
+                }
             }
 
             PlayerSendState st = this.sendStates.get(viewer.getUniqueId());
             if (st != null && now < st.liveTrainsSubUntilMs) {
                 try {
-                    st.pendingLiveMarkersPkt = encodeLiveMarkersPacket(list);
+                    byte[] pkt = encodeLiveMarkersPacket(list);
+                    if (!java.util.Arrays.equals(st.lastSentLiveMarkersPkt, pkt)) {
+                        st.lastSentLiveMarkersPkt = pkt;
+                        st.pendingLiveMarkersPkt = pkt;
+                    }
                 } catch (IOException ignored) {
                 }
             }
@@ -1439,29 +1475,63 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     }
 
     private volatile String cachedPhoneEventWorld = "";
+    private volatile org.bukkit.plugin.Plugin cachedPhonePlugin = null;
+    private volatile java.lang.reflect.Method mPhoneLife = null;
+    private volatile java.lang.reflect.Method mPhoneActiveMarker = null;
+    private volatile java.lang.reflect.Field fMarkerWorld = null;
+    private volatile java.lang.reflect.Field fMarkerX = null;
+    private volatile java.lang.reflect.Field fMarkerZ = null;
+    private volatile java.lang.reflect.Field fMarkerLabel = null;
+    private volatile java.lang.reflect.Field fMarkerKind = null;
+
+    private volatile org.bukkit.plugin.Plugin cachedVehiclesPlugin = null;
+    private volatile java.lang.reflect.Method mVehManager = null;
+    private volatile java.lang.reflect.Method mVehOfOwner = null;
+    private volatile java.lang.reflect.Field fVehSeat = null;
+    private volatile java.lang.reflect.Field fVehData = null;
+    private volatile java.lang.reflect.Field fVehPlate = null;
 
     private String queryPhoneEventWorld() {
         return this.cachedPhoneEventWorld;
     }
 
-    /** Zero-compile-dependency reflection bridge to opPNciTYPhone 1.4.0 activeEventMarker(). */
+    /** Zero-compile-dependency cached reflection bridge to opPNciTYPhone 1.4.0 activeEventMarker(). */
     private LiveMarkerEntry queryActivePhoneEventMarker() {
         try {
             org.bukkit.plugin.Plugin ph = Bukkit.getPluginManager().getPlugin("opPNciTYPhone");
-            if (ph == null || !ph.isEnabled()) return null;
-            Object life = ph.getClass().getMethod("life").invoke(ph);
+            if (ph == null || !ph.isEnabled()) {
+                this.cachedPhonePlugin = null;
+                return null;
+            }
+            if (ph != this.cachedPhonePlugin) {
+                this.mPhoneLife = ph.getClass().getMethod("life");
+                this.mPhoneActiveMarker = null;
+                this.fMarkerWorld = null;
+                this.cachedPhonePlugin = ph;
+            }
+            Object life = this.mPhoneLife.invoke(ph);
             if (life == null) return null;
-            Object m = life.getClass().getMethod("activeEventMarker").invoke(life);
+            if (this.mPhoneActiveMarker == null) {
+                this.mPhoneActiveMarker = life.getClass().getMethod("activeEventMarker");
+            }
+            Object m = this.mPhoneActiveMarker.invoke(life);
             if (m == null) {
                 this.cachedPhoneEventWorld = "";
                 return null;
             }
-            Class<?> mc = m.getClass();
-            String wn = String.valueOf(mc.getField("worldName").get(m));
-            int x = mc.getField("x").getInt(m);
-            int z = mc.getField("z").getInt(m);
-            String lbl = String.valueOf(mc.getField("label").get(m));
-            int kindCode = mc.getField("kindCode").getInt(m);
+            if (this.fMarkerWorld == null) {
+                Class<?> mc = m.getClass();
+                this.fMarkerWorld = mc.getField("worldName");
+                this.fMarkerX = mc.getField("x");
+                this.fMarkerZ = mc.getField("z");
+                this.fMarkerLabel = mc.getField("label");
+                this.fMarkerKind = mc.getField("kindCode");
+            }
+            String wn = String.valueOf(this.fMarkerWorld.get(m));
+            int x = this.fMarkerX.getInt(m);
+            int z = this.fMarkerZ.getInt(m);
+            String lbl = String.valueOf(this.fMarkerLabel.get(m));
+            int kindCode = this.fMarkerKind.getInt(m);
             this.cachedPhoneEventWorld = wn;
             int rgb = kindCode == 1 ? 0x22C55E : 0xEF4444;
             return new LiveMarkerEntry(MARKER_EVENT, x, z, rgb, lbl);
@@ -1470,21 +1540,44 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         }
     }
 
-    /** Zero-compile-dependency reflection bridge to opPNciTYVehicles ActiveVehicle position. */
+    /** Zero-compile-dependency cached reflection bridge to opPNciTYVehicles ActiveVehicle position. */
     private LiveMarkerEntry queryPlayerVehicleMarker(UUID ownerUid, String worldName) {
         try {
             org.bukkit.plugin.Plugin vp = Bukkit.getPluginManager().getPlugin("opPNciTYVehicles");
-            if (vp == null || !vp.isEnabled()) return null;
-            Object mgr = vp.getClass().getMethod("manager").invoke(vp);
+            if (vp == null || !vp.isEnabled()) {
+                this.cachedVehiclesPlugin = null;
+                return null;
+            }
+            if (vp != this.cachedVehiclesPlugin) {
+                this.mVehManager = vp.getClass().getMethod("manager");
+                this.mVehOfOwner = null;
+                this.fVehSeat = null;
+                this.fVehData = null;
+                this.fVehPlate = null;
+                this.cachedVehiclesPlugin = vp;
+            }
+            Object mgr = this.mVehManager.invoke(vp);
             if (mgr == null) return null;
-            Object av = mgr.getClass().getMethod("ofOwner", UUID.class).invoke(mgr, ownerUid);
+            if (this.mVehOfOwner == null) {
+                this.mVehOfOwner = mgr.getClass().getMethod("ofOwner", UUID.class);
+            }
+            Object av = this.mVehOfOwner.invoke(mgr, ownerUid);
             if (av == null) return null;
-            Object seat = av.getClass().getField("seat").get(av);
+            if (this.fVehSeat == null) {
+                Class<?> avc = av.getClass();
+                this.fVehSeat = avc.getField("seat");
+                this.fVehData = avc.getField("data");
+            }
+            Object seat = this.fVehSeat.get(av);
             if (!(seat instanceof org.bukkit.entity.Entity ent) || !ent.isValid()) return null;
             Location loc = ent.getLocation();
             if (loc.getWorld() == null || !loc.getWorld().getName().equals(worldName)) return null;
-            Object data = av.getClass().getField("data").get(av);
-            String plate = data != null ? String.valueOf(data.getClass().getField("plate").get(data)) : "我的载具";
+            Object data = this.fVehData.get(av);
+            String plate = "我的载具";
+            if (data != null) {
+                if (this.fVehPlate == null) this.fVehPlate = data.getClass().getField("plate");
+                plate = String.valueOf(this.fVehPlate.get(data));
+            }
             return new LiveMarkerEntry(MARKER_VEHICLE, loc.getBlockX(), loc.getBlockZ(), 0xF59E0B, plate);
         } catch (Throwable ignored) {
             return null;
@@ -1715,7 +1808,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         double maxPlayerBucket = Math.max(this.regionChunkBytes + 64.0, bytesPerTickPlayerBase * 2.0);
         double maxGlobalBucket = Math.max(this.regionChunkBytes + 64.0, bytesPerTickGlobal * 2.0);
 
-        List<Map.Entry<UUID, PlayerSendState>> active = new ArrayList<>();
+        List<Map.Entry<UUID, PlayerSendState>> active = null;
         for (Map.Entry<UUID, PlayerSendState> e : this.sendStates.entrySet()) {
             UUID uid = e.getKey();
             PlayerSendState st = e.getValue();
@@ -1730,14 +1823,18 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
                 this.liveSyncInFlight.remove(uid);
                 continue;
             }
-            int ping = safeGetPing(p);
             if (st.isIdle()) {
                 st.idleTicks++;
                 st.pausedTicks = 0;
-                updateBaselinePing(st, ping, true);
+                if ((st.idleTicks % 20) == 1) {
+                    st.lastSampledPingMs = safeGetPing(p);
+                    updateBaselinePing(st, st.lastSampledPingMs, true);
+                }
                 st.byteBudget = Math.min(maxPlayerBucket, st.byteBudget + bytesPerTickPlayerBase);
                 continue;
             }
+            int ping = safeGetPing(p);
+            st.lastSampledPingMs = ping;
             st.idleTicks = 0;
             updateBaselinePing(st, ping, false);
             double rate = computeEffectiveBytesPerTick(
@@ -1767,11 +1864,12 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
             }
             st.pausedTicks = 0;
             st.byteBudget = Math.min(maxPlayerBucket, st.byteBudget + rate);
+            if (active == null) active = new ArrayList<>();
             active.add(e);
         }
 
         this.globalByteBudget = Math.min(maxGlobalBucket, this.globalByteBudget + bytesPerTickGlobal);
-        if (active.isEmpty() || this.globalByteBudget <= 0.0) {
+        if (active == null || active.isEmpty() || this.globalByteBudget <= 0.0) {
             return;
         }
 

@@ -1,5 +1,6 @@
 package com.metronav.map;
 
+import com.metronav.MetroNavConfig;
 import com.metronav.nav.RailwayIndex;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -10,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.world.level.block.Blocks;
@@ -55,7 +57,12 @@ public class MapCache {
 
     private final Map<Long, RegionTile> regionTiles = new LinkedHashMap<>(256, 0.75f, true);
     private final Set<Long> xaeroApplied = new HashSet<>();
+    private final Set<Long> dirtyTexRegions = new HashSet<>();
     private final Map<Long, Long> dirty3dRegions = new HashMap<>();
+    private final AtomicBoolean detectInFlight = new AtomicBoolean(false);
+    private int detectBackoffStep = 0;
+    private int viewMinRx = 0, viewMaxRx = 0, viewMinRz = 0, viewMaxRz = 0;
+    private boolean viewBoundsSet = false;
     private long lastSampleTileKey = Long.MIN_VALUE;
     private RegionTile lastSampleTile = null;
 
@@ -135,10 +142,13 @@ public class MapCache {
         if (!key.equals(this.lastWorldKey)) {
             this.lastWorldKey = key;
             this.lastDetectTryMs = 0L;
+            this.detectBackoffStep = 0;
+            this.viewBoundsSet = false;
             this.regionSet = false;
             this.texSize = 512;
             this.xaero = null;
             this.xaeroApplied.clear();
+            this.dirtyTexRegions.clear();
             if (!this.regionTiles.isEmpty()) {
                 for (RegionTile tile : this.regionTiles.values()) {
                     try {
@@ -190,6 +200,42 @@ public class MapCache {
         }
     }
 
+    public void setViewBounds(int minRx, int maxRx, int minRz, int maxRz) {
+        this.viewMinRx = minRx;
+        this.viewMaxRx = maxRx;
+        this.viewMinRz = minRz;
+        this.viewMaxRz = maxRz;
+        this.viewBoundsSet = true;
+    }
+
+    /** Runs XaeroMapSource.detect off the render thread to eliminate periodic 2s Files.walk hitches. */
+    public void triggerAsyncDetect(Minecraft client, boolean force) {
+        if (client == null || client.level == null) return;
+        if (!force && this.xaero != null) return;
+        if (!this.detectInFlight.compareAndSet(false, true)) return;
+        final String expectedWorldKey = this.lastWorldKey;
+        XaeroMapSource.runAsync(() -> {
+            try {
+                XaeroMapSource detected = XaeroMapSource.detect(client);
+                client.execute(() -> {
+                    if (!expectedWorldKey.equals(this.lastWorldKey)) return;
+                    if (detected != null) {
+                        if (force) {
+                            this.xaero = null;
+                        }
+                        setXaero(detected);
+                        this.detectBackoffStep = 0;
+                    } else {
+                        this.detectBackoffStep = Math.min(4, this.detectBackoffStep + 1);
+                    }
+                });
+            } catch (Throwable ignored) {
+            } finally {
+                this.detectInFlight.set(false);
+            }
+        });
+    }
+
     public void backgroundTick(Minecraft client) {
         if (client == null || client.level == null || client.player == null) {
             return;
@@ -201,17 +247,35 @@ public class MapCache {
         this.lastBgTickMs = now;
         checkWorldChange(client);
         Map3DBuildings.backgroundTick(client);
-        if (this.xaero == null && now - this.lastDetectTryMs >= 2000L) {
+        long backoffMs = switch (this.detectBackoffStep) {
+            case 0 -> 2000L;
+            case 1 -> 5000L;
+            case 2 -> 12000L;
+            default -> 30000L;
+        };
+        if (this.xaero == null && now - this.lastDetectTryMs >= backoffMs) {
             this.lastDetectTryMs = now;
-            XaeroMapSource detected = XaeroMapSource.detect(client);
-            if (detected != null) {
-                setXaero(detected);
-            }
+            triggerAsyncDetect(client, false);
         }
-        if (this.xaero != null) {
-            uploadReadyXaeroRegions(client, 4);
+        flushDirtyTextures();
+        if (this.xaero != null && !MetroNavConfig.get().schematicMapMode) {
+            // While MapScreen is closed, keep only the player's local 3x3 ring uploaded (for RoadGraph height sampling)
+            int prx = Math.floorDiv((int) Math.floor(client.player.getX()), 512);
+            int prz = Math.floorDiv((int) Math.floor(client.player.getZ()), 512);
+            uploadXaeroRegionBox(client, prx - 1, prx + 1, prz - 1, prz + 1, 2);
         }
         flushDirty3dRegions(now);
+    }
+
+    private void flushDirtyTextures() {
+        if (this.dirtyTexRegions.isEmpty()) return;
+        for (Long k : this.dirtyTexRegions) {
+            RegionTile tile = this.regionTiles.get(k);
+            if (tile != null && tile.tex != null) {
+                tile.tex.upload();
+            }
+        }
+        this.dirtyTexRegions.clear();
     }
 
     /** 实时应用服务端推送的 16x16 区块颜色与高度补丁：即时更新 2D 纹理与避障高度，并节流重建该区域 3D 建筑网格。 */
@@ -250,12 +314,18 @@ public class MapCache {
                 tile.img.setPixelRGBA(gx0 + lx, gz, abgr256[srcRow + lx]);
             }
         }
-        tile.tex.upload();
-        this.dirty3dRegions.put(k, System.currentTimeMillis());
+        this.dirtyTexRegions.add(k);
+        if (MetroNavConfig.get().map3dBuildings) {
+            this.dirty3dRegions.put(k, System.currentTimeMillis());
+        }
     }
 
     private void flushDirty3dRegions(long now) {
         if (this.dirty3dRegions.isEmpty()) return;
+        if (!MetroNavConfig.get().map3dBuildings) {
+            this.dirty3dRegions.clear();
+            return;
+        }
         Long picked = null;
         for (Map.Entry<Long, Long> e : this.dirty3dRegions.entrySet()) {
             if (now - e.getValue() >= 1000L) {
@@ -278,9 +348,7 @@ public class MapCache {
             }
         }
         short[] hCopy = heights.clone();
-        Thread t = new Thread(() -> Map3DMesh.ingest(rx, rz, hCopy, pixels), "metronav-live3d");
-        t.setDaemon(true);
-        t.start();
+        Map3DMesh.submitIngest(rx, rz, hCopy, pixels);
     }
 
     /** 服务端地图流式同步完成某个 512x512 区域时即时接入 2D 纹理、3D 建筑网格与路网高度表。 */
@@ -385,7 +453,20 @@ public class MapCache {
             return;
         }
         if (this.xaero != null) {
-            uploadReadyXaeroRegions(client, 4);
+            flushDirtyTextures();
+            if (this.viewBoundsSet) {
+                // Viewport-driven loading (+1 ring) prevents eager full-world VRAM bloat and >640 eviction thrash
+                int spanX = this.viewMaxRx - this.viewMinRx + 3;
+                int spanZ = this.viewMaxRz - this.viewMinRz + 3;
+                if ((long) spanX * (long) spanZ <= 400L) {
+                    uploadXaeroRegionBox(client, this.viewMinRx - 1, this.viewMaxRx + 1,
+                            this.viewMinRz - 1, this.viewMaxRz + 1, 4);
+                } else {
+                    uploadReadyXaeroRegions(client, 4);
+                }
+            } else {
+                uploadReadyXaeroRegions(client, 4);
+            }
             flushDirty3dRegions(System.currentTimeMillis());
             return;
         }
@@ -452,57 +533,78 @@ public class MapCache {
         }
     }
 
+    private void uploadXaeroRegionBox(Minecraft client, int minRx, int maxRx, int minRz, int maxRz, int maxUploads) {
+        if (this.xaero == null || client.getTextureManager() == null || maxUploads <= 0) {
+            return;
+        }
+        int remaining = maxUploads;
+        for (int rx = minRx; rx <= maxRx && remaining > 0; rx++) {
+            for (int rz = minRz; rz <= maxRz && remaining > 0; rz++) {
+                if (!this.xaero.hasRegion(rx, rz)) continue;
+                if (tryUploadOneXaeroRegion(client, rx, rz)) {
+                    remaining--;
+                }
+            }
+        }
+    }
+
     private void uploadReadyXaeroRegions(Minecraft client, int maxUploadsPerTick) {
         if (this.xaero == null || client.getTextureManager() == null) {
             return;
         }
         List<long[]> all = this.xaero.getAllRegions();
+        // Avoid thrashing above MAX_REGION_TILES when zoomed all the way out on mega-worlds
+        int cap = Math.min(all.size(), MAX_REGION_TILES - 32);
         int remaining = maxUploadsPerTick;
-        for (int idx = 0, n = all.size(); idx < n && remaining > 0; idx++) {
+        for (int idx = 0; idx < cap && remaining > 0; idx++) {
             long[] reg = all.get(idx);
-            int rx = (int) reg[0];
-            int rz = (int) reg[1];
-            long k = key(rx, rz);
-            if (this.xaeroApplied.contains(k)) {
-                continue;
+            if (tryUploadOneXaeroRegion(client, (int) reg[0], (int) reg[1])) {
+                remaining--;
             }
-            if (this.xaero.isConfirmedEmpty(rx, rz)) {
-                this.xaeroApplied.add(k);
-                continue;
-            }
-            this.xaero.request(rx, rz);
-            int[] px = this.xaero.pollReady(rx, rz);
-            if (px == null) {
-                continue;
-            }
-            NativeImage img = new NativeImage(NativeImage.Format.RGBA, 512, 512, false);
-            for (int i = 0; i < 262144; i++) {
-                img.setPixelRGBA(i & 511, i >>> 9, px[i]);
-            }
-            DynamicTexture tex = new DynamicTexture(img);
-            String rxs = rx < 0 ? "m" + (-rx) : String.valueOf(rx);
-            String rzs = rz < 0 ? "m" + (-rz) : String.valueOf(rz);
-            ResourceLocation loc = new ResourceLocation("metronav", "xreg_" + rxs + "_" + rzs);
-            RegionTile prev = this.regionTiles.get(k);
-            if (prev != null) {
-                try {
-                    if (prev.loc != null) client.getTextureManager().release(prev.loc);
-                } catch (Throwable ignored) {}
-                try {
-                    if (prev.tex != null) prev.tex.close();
-                } catch (Throwable ignored) {}
-            }
-            client.getTextureManager().register(loc, tex);
-            this.regionTiles.put(k, new RegionTile(rx, rz, loc, img, tex));
-            evictExcessRegionTiles(client);
-            if (k == this.lastSampleTileKey) {
-                this.lastSampleTileKey = Long.MIN_VALUE;
-                this.lastSampleTile = null;
-            }
-            this.xaeroApplied.add(k);
-            this.xaero.markUploaded(rx, rz);
-            remaining--;
         }
+    }
+
+    private boolean tryUploadOneXaeroRegion(Minecraft client, int rx, int rz) {
+        long k = key(rx, rz);
+        if (this.xaeroApplied.contains(k)) {
+            return false;
+        }
+        if (this.xaero.isConfirmedEmpty(rx, rz)) {
+            this.xaeroApplied.add(k);
+            return false;
+        }
+        this.xaero.request(rx, rz);
+        int[] px = this.xaero.pollReady(rx, rz);
+        if (px == null) {
+            return false;
+        }
+        NativeImage img = new NativeImage(NativeImage.Format.RGBA, 512, 512, false);
+        for (int i = 0; i < 262144; i++) {
+            img.setPixelRGBA(i & 511, i >>> 9, px[i]);
+        }
+        DynamicTexture tex = new DynamicTexture(img);
+        String rxs = rx < 0 ? "m" + (-rx) : String.valueOf(rx);
+        String rzs = rz < 0 ? "m" + (-rz) : String.valueOf(rz);
+        ResourceLocation loc = new ResourceLocation("metronav", "xreg_" + rxs + "_" + rzs);
+        RegionTile prev = this.regionTiles.get(k);
+        if (prev != null) {
+            try {
+                if (prev.loc != null) client.getTextureManager().release(prev.loc);
+            } catch (Throwable ignored) {}
+            try {
+                if (prev.tex != null) prev.tex.close();
+            } catch (Throwable ignored) {}
+        }
+        client.getTextureManager().register(loc, tex);
+        this.regionTiles.put(k, new RegionTile(rx, rz, loc, img, tex));
+        evictExcessRegionTiles(client);
+        if (k == this.lastSampleTileKey) {
+            this.lastSampleTileKey = Long.MIN_VALUE;
+            this.lastSampleTile = null;
+        }
+        this.xaeroApplied.add(k);
+        this.xaero.markUploaded(rx, rz);
+        return true;
     }
 
     /** 超出宽松上限（640 区域，远高于全城 178 区域）时按 LRU 淘汰最久未访问的瓦片并释放显存。 */

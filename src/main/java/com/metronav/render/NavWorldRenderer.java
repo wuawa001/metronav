@@ -37,11 +37,13 @@ public final class NavWorldRenderer {
             MetroNavConfig cfg = MetroNavConfig.get();
             Camera camera = context.camera();
             PoseStack matrices = context.matrixStack();
-            List<NavigationSession.Waypoint> remaining = session.remainingWaypoints();
+            int curIdx = session.currentIndex();
+            int totalWps = session.waypointCount();
             NavigationSession.Waypoint target = session.currentTarget();
-            if (remaining.isEmpty() || target == null) {
+            if (curIdx >= totalWps || target == null) {
                 return;
             }
+            int remCount = totalWps - curIdx;
 
             Vec3 camPos = camera.getPosition();
             Matrix4f worldMat = matrices.last().pose();
@@ -68,11 +70,11 @@ public final class NavWorldRenderer {
                                 target.x, target.y + 0.16, target.z, 1.25, targetCol, 78);
                         drawLaneRibbonQuad(worldMat, buf, camPos, px, pyDrive + 0.02, pz,
                                 target.x, target.y + 0.18, target.z, 0.55, 0x34D399, 65);
-                        int segLimit = Math.min(remaining.size() - 1, 28);
+                        int segLimit = Math.min(remCount - 1, 28);
                         for (int i = 0; i < segLimit; i++) {
-                            NavigationSession.Waypoint a = remaining.get(i);
-                            NavigationSession.Waypoint b = remaining.get(i + 1);
-                            if (a.legIndex != b.legIndex || !a.isDrive()) continue;
+                            NavigationSession.Waypoint a = session.waypointAt(curIdx + i);
+                            NavigationSession.Waypoint b = session.waypointAt(curIdx + i + 1);
+                            if (a == null || b == null || a.legIndex != b.legIndex || !a.isDrive()) continue;
                             int segCol = a.lineColor != 0 ? a.lineColor : 0x10B981;
                             drawLaneRibbonQuad(worldMat, buf, camPos,
                                     a.x, a.y + 0.16, a.z, b.x, b.y + 0.16, b.z, 1.25, segCol, 68);
@@ -88,9 +90,9 @@ public final class NavWorldRenderer {
                         drawLaneRailsAndChevrons(worldMat, buf, camPos, px, pyDrive + 0.04, pz,
                                 target.x, target.y + 0.20, target.z, 1.25, targetCol, phase);
                         for (int i = 0; i < segLimit; i++) {
-                            NavigationSession.Waypoint a = remaining.get(i);
-                            NavigationSession.Waypoint b = remaining.get(i + 1);
-                            if (a.legIndex != b.legIndex || !a.isDrive()) continue;
+                            NavigationSession.Waypoint a = session.waypointAt(curIdx + i);
+                            NavigationSession.Waypoint b = session.waypointAt(curIdx + i + 1);
+                            if (a == null || b == null || a.legIndex != b.legIndex || !a.isDrive()) continue;
                             int segCol = a.lineColor != 0 ? a.lineColor : 0x10B981;
                             drawLaneRailsAndChevrons(worldMat, buf, camPos,
                                     a.x, a.y + 0.20, a.z, b.x, b.y + 0.20, b.z, 1.25, segCol, phase);
@@ -101,10 +103,11 @@ public final class NavWorldRenderer {
                         buf.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
                         drawLine(worldMat, buf, camPos, px, py, pz,
                                 target.x, ty, target.z, targetCol, 235);
-                        for (int i = 0; i + 1 < remaining.size(); i++) {
-                            NavigationSession.Waypoint a = remaining.get(i);
-                            NavigationSession.Waypoint b = remaining.get(i + 1);
-                            if (a.legIndex != b.legIndex) {
+                        int walkSegLimit = Math.min(remCount - 1, 64);
+                        for (int i = 0; i < walkSegLimit; i++) {
+                            NavigationSession.Waypoint a = session.waypointAt(curIdx + i);
+                            NavigationSession.Waypoint b = session.waypointAt(curIdx + i + 1);
+                            if (a == null || b == null || a.legIndex != b.legIndex) {
                                 continue;
                             }
                             int segCol = a.lineColor != 0 ? a.lineColor : 0x00E5FF;

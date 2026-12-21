@@ -254,30 +254,41 @@ public final class NavHud {
                 boxSubLabel = shortDist(stepDist);
             }
 
+            final int fSignColor = signColor;
+            final int fIconIndex = iconIndex;
+            final int fDirIdx = dirIdx;
+            final String fBoxSubLabel = boxSubLabel;
+            final double fStepDist = stepDist;
+            final boolean fHasLane = hasLane;
+            final int fPidsH = pidsH;
+            final boolean fHasCue = hasCue;
+            final String fCueTag = cueTag;
+            final String fCueText = cueText;
+            final int fCueColor = cueColor;
             ctx.pose().pushPose();
             try {
                 ctx.pose().translate(anchor[0], anchor[1], 0.0f);
                 if (Math.abs(scale - 1.0f) > 0.001f) {
                     ctx.pose().scale(scale, scale, 1.0f);
                 }
-
+                ctx.drawManaged(() -> {
                 // -----------------------------------------------------------------
                 // 1. Top Turn-by-Turn / Transit Frosted-Glass Banner
                 // -----------------------------------------------------------------
                 int borderCol = readout.state == NavReadout.State.OFF_ROUTE ? NavTheme.SIGN_RED : NavTheme.borderBright();
-                NavTheme.drawGlassPanel(ctx, x0, y0, cardW, topCardH, borderCol, signColor);
+                NavTheme.drawGlassPanel(ctx, x0, y0, cardW, topCardH, borderCol, fSignColor);
 
                 // Left Glossy Maneuver Sign Tile (48 x 46)
                 int boxX = x0 + 7;
                 int boxY = y0 + 8;
                 int boxW = 48;
                 int boxH = 46;
-                NavTheme.fillGlossyRoundedRect(ctx, boxX, boxY, boxW, boxH, signColor);
+                NavTheme.fillGlossyRoundedRect(ctx, boxX, boxY, boxW, boxH, fSignColor);
 
-                int iconColor = NavTheme.idealTextColor(signColor);
-                NavTheme.drawManeuverIcon(ctx, boxX + boxW / 2, boxY + 17, iconIndex, iconColor);
+                int iconColor = NavTheme.idealTextColor(fSignColor);
+                NavTheme.drawManeuverIcon(ctx, boxX + boxW / 2, boxY + 17, fIconIndex, iconColor);
 
-                String trimmedSub = NavTheme.truncate(font, boxSubLabel, boxW - 4);
+                String trimmedSub = NavTheme.truncate(font, fBoxSubLabel, boxW - 4);
                 int subW = font.width(trimmedSub);
                 ctx.drawString(font, trimmedSub, boxX + (boxW - subW) / 2, boxY + 34, iconColor, iconColor == 0xFFFFFFFF);
 
@@ -307,8 +318,8 @@ public final class NavHud {
 
                 // Row 2: Primary Action Instruction
                 String mainInst = readout.instruction;
-                if (readout.state == NavReadout.State.STEP && target != null && !target.isMetro() && stepDist >= 1.5) {
-                    mainInst = I18n.tr("metronav.turn." + dirIdx) + " · " + mainInst;
+                if (readout.state == NavReadout.State.STEP && target != null && !target.isMetro() && fStepDist >= 1.5) {
+                    mainInst = I18n.tr("metronav.turn." + fDirIdx) + " · " + mainInst;
                 }
                 String line2 = NavTheme.truncate(font, mainInst, availW);
                 int instColor = readout.state == NavReadout.State.OFF_ROUTE ? NavTheme.textAmber()
@@ -332,13 +343,13 @@ public final class NavHud {
                 // 2. Lane-Level Guidance Bar (Driving) OR Dynamic Metro PIDS LCD Strip (Transit)
                 // -----------------------------------------------------------------
                 int nextY = y0 + topCardH + 4;
-                if (hasLane) {
+                if (fHasLane) {
                     int laneH = 34;
                     drawLaneGuidanceBar(ctx, font, cachedLaneInfo, x0, nextY, cardW, laneH);
                     nextY += laneH + 4;
-                } else if (cachedPidsView != null && pidsH > 0) {
-                    drawMetroPidsStrip(ctx, font, cachedPidsView, x0, nextY, cardW, pidsH);
-                    nextY += pidsH + 4;
+                } else if (cachedPidsView != null && fPidsH > 0) {
+                    drawMetroPidsStrip(ctx, font, cachedPidsView, x0, nextY, cardW, fPidsH);
+                    nextY += fPidsH + 4;
                 }
 
                 // -----------------------------------------------------------------
@@ -364,12 +375,12 @@ public final class NavHud {
                 // -----------------------------------------------------------------
                 // 4. Dedicated "下一站 / 即将动作" Floating Sub-Pill (when relevant)
                 // -----------------------------------------------------------------
-                if (hasCue) {
+                if (fHasCue) {
                     int cueH = 19;
                     NavTheme.drawGlassPanel(ctx, x0, nextY, cardW, cueH, NavTheme.borderSubtle(), 0);
-                    int tagW = NavTheme.drawPillBadge(ctx, font, cueTag, x0 + 6, nextY + 3, cueColor);
+                    int tagW = NavTheme.drawPillBadge(ctx, font, fCueTag, x0 + 6, nextY + 3, fCueColor);
                     NavTheme.drawText(ctx, font,
-                            NavTheme.truncate(font, cueText, cardW - tagW - 18),
+                            NavTheme.truncate(font, fCueText, cardW - tagW - 18),
                             x0 + 11 + tagW, nextY + 5, NavTheme.textPrimary());
                     nextY += cueH + 4;
                 }
@@ -379,7 +390,7 @@ public final class NavHud {
                 // -----------------------------------------------------------------
                 NavTheme.drawGlassPanel(ctx, x0, nextY, cardW, botH, NavTheme.borderSubtle(), 0);
 
-                double remSec = session.remainingSeconds(px, py, pz);
+                double remSec = readout.remSeconds;
                 String etaClock = NavTheme.formatEtaClock(remSec);
                 String etaText = readout.state == NavReadout.State.ARRIVED
                         ? I18n.tr("metronav.hud.eta_arrived")
@@ -401,6 +412,7 @@ public final class NavHud {
                 if (teleX > x0 + 10 + font.width(etaText)) {
                     NavTheme.drawText(ctx, font, midTele, teleX, nextY + 7, NavTheme.textSecondary());
                 }
+                });
             } finally {
                 ctx.pose().popPose();
             }
@@ -409,7 +421,7 @@ public final class NavHud {
             // 6. Top-Center Frosted-Glass Metro Arrival Alert Banner (Always Unscaled Top-Center)
             // -----------------------------------------------------------------
             if (session.hasActiveAlert()) {
-                drawArrivalAlertBanner(ctx, font, session, screenW);
+                ctx.drawManaged(() -> drawArrivalAlertBanner(ctx, font, session, screenW));
             }
         } catch (Throwable ignored) {
         }
@@ -425,7 +437,7 @@ public final class NavHud {
         if (target != null && !target.isMetro()) {
             showLive = session.upcomingStationIndex() > session.currentIndex();
         } else if (readout.state == NavReadout.State.TRANSIT && target != null) {
-            NavigationSession.TransitCue tc = session.transitCue(px, py, pz);
+            NavigationSession.TransitCue tc = readout.transitCue;
             showLive = tc != null && tc.phase == NavigationSession.TransitCue.Phase.RIDE
                     && smoothSpeedMps < 1.5 && target.distanceTo(px, pz) <= Math.max(60.0, target.radius * 1.5);
         }
@@ -578,27 +590,41 @@ public final class NavHud {
         }
     }
 
+    private static int cachedChipsGen = -1;
+    private static String cachedChipsLang = "";
+    private static List<LegChip> cachedChips = java.util.Collections.emptyList();
+
     /** Renders colored rounded capsule pill badges for every leg in the active journey. */
     private static void drawLegPillChain(GuiGraphics ctx, Font font, NavigationSession session, int x, int y, int maxWidth) {
         int count = session.waypointCount();
         NavigationSession.Waypoint curWp = session.currentTarget();
         int activeLeg = curWp != null ? curWp.legIndex : -1;
 
-        List<LegChip> chips = new ArrayList<>();
-        int lastLeg = -999;
-        for (int i = 0; i < count; i++) {
-            NavigationSession.Waypoint w = session.waypointAt(i);
-            if (w == null) continue;
-            if (w.legIndex != lastLeg) {
-                lastLeg = w.legIndex;
-                boolean metro = w.isMetro();
-                boolean drive = w.isDrive();
-                String label = metro
-                        ? (w.lineName != null && !w.lineName.isEmpty() ? w.lineName : I18n.tr("metronav.common.metro"))
-                        : I18n.tr(drive ? "metronav.common.drive" : "metronav.common.walk");
-                int col = metro ? (w.lineColor != 0 ? w.lineColor : 0x2563EB) : (drive ? 0x10B981 : 0x0284C7);
-                chips.add(new LegChip(w.legIndex, label, col, metro));
+        int gen = session.generation();
+        String lang = I18n.activeLang();
+        List<LegChip> chips;
+        if (cachedChipsGen == gen && lang.equals(cachedChipsLang)) {
+            chips = cachedChips;
+        } else {
+            chips = new ArrayList<>();
+            int lastLeg = -999;
+            for (int i = 0; i < count; i++) {
+                NavigationSession.Waypoint w = session.waypointAt(i);
+                if (w == null) continue;
+                if (w.legIndex != lastLeg) {
+                    lastLeg = w.legIndex;
+                    boolean metro = w.isMetro();
+                    boolean drive = w.isDrive();
+                    String label = metro
+                            ? (w.lineName != null && !w.lineName.isEmpty() ? w.lineName : I18n.tr("metronav.common.metro"))
+                            : I18n.tr(drive ? "metronav.common.drive" : "metronav.common.walk");
+                    int col = metro ? (w.lineColor != 0 ? w.lineColor : 0x2563EB) : (drive ? 0x10B981 : 0x0284C7);
+                    chips.add(new LegChip(w.legIndex, label, col, metro));
+                }
             }
+            cachedChips = chips;
+            cachedChipsGen = gen;
+            cachedChipsLang = lang;
         }
 
         if (chips.isEmpty()) {

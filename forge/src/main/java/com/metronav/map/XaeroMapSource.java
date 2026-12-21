@@ -52,7 +52,15 @@ public final class XaeroMapSource {
                 this.allRegions.add(r);
             }
         }
-        startPreloadAll(centerRx, centerRz);
+        preloadLocalRadius(centerRx, centerRz, 1);
+    }
+
+    public static void runAsync(Runnable task) {
+        if (task != null) SHARED_EXEC.submit(task);
+    }
+
+    public boolean hasRegion(int rx, int rz) {
+        return this.regionKeySet.contains(key(rx, rz));
     }
 
     /** 玩家未安装 Xaero 或尚未探索任何区块时，首个服务端底图区域就绪后即时创建底图源。 */
@@ -230,30 +238,23 @@ public final class XaeroMapSource {
         }
     }
 
-    private void startPreloadAll(int centerRx, int centerRz) {
-        if (this.loadedAll) {
-            return;
-        }
+    /** Preloads only a small radius around the player on join to avoid eager ~1 GB full-world decoding. */
+    private void preloadLocalRadius(int centerRx, int centerRz, int radius) {
         this.loadedAll = true;
-        List<long[]> sorted = new ArrayList<>(this.allRegions);
-        sorted.sort((a, b) -> {
-            long dax = a[0] - centerRx;
-            long daz = a[1] - centerRz;
-            long dbx = b[0] - centerRx;
-            long dbz = b[1] - centerRz;
-            return Long.compare(dax * dax + daz * daz, dbx * dbx + dbz * dbz);
-        });
-        for (long[] r : sorted) {
-            enqueue((int) r[0], (int) r[1]);
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                int rx = centerRx + dx;
+                int rz = centerRz + dz;
+                if (this.regionKeySet.contains(key(rx, rz))) {
+                    enqueue(rx, rz);
+                }
+            }
         }
     }
 
     public void request(int rx, int rz) {
-        if (!this.loadedAll) {
-            startPreloadAll(rx, rz);
-        }
         long k = key(rx, rz);
-        if (this.cache.containsKey(k)) {
+        if (!this.regionKeySet.contains(k) || this.cache.containsKey(k)) {
             return;
         }
         enqueue(rx, rz);

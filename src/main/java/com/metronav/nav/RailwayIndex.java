@@ -68,6 +68,37 @@ public class RailwayIndex {
          * 某段暂无轨道数据时对应位置为 null，渲染自动回退直线。
          */
         public final List<List<double[]>> hopCurves = new ArrayList<>();
+        private double[][] hopAabbCache = null;
+        private int hopAabbCount = -1;
+
+        /** Lazily computes & caches [minX, maxX, minZ, maxZ] per hop curve for O(1) map frustum culling. */
+        public double[] hopBounds(int hopIndex) {
+            int sz = hopCurves.size();
+            if (hopIndex < 0 || hopIndex >= sz) return null;
+            if (hopAabbCache == null || hopAabbCount != sz) {
+                hopAabbCache = new double[sz][];
+                hopAabbCount = sz;
+            }
+            double[] box = hopAabbCache[hopIndex];
+            if (box != null) return box.length == 4 ? box : null;
+            List<double[]> pts = hopCurves.get(hopIndex);
+            if (pts == null || pts.size() < 2) {
+                hopAabbCache[hopIndex] = new double[0];
+                return null;
+            }
+            double minX = Double.POSITIVE_INFINITY, maxX = Double.NEGATIVE_INFINITY;
+            double minZ = Double.POSITIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
+            for (int i = 0; i < pts.size(); i++) {
+                double[] p = pts.get(i);
+                if (p[0] < minX) minX = p[0];
+                if (p[0] > maxX) maxX = p[0];
+                if (p[2] < minZ) minZ = p[2];
+                if (p[2] > maxZ) maxZ = p[2];
+            }
+            box = new double[]{minX, maxX, minZ, maxZ};
+            hopAabbCache[hopIndex] = box;
+            return box;
+        }
 
         public RouteNode(long id, String name, int color, TransportMode mode, boolean circular, boolean express) {
             this.id = id;

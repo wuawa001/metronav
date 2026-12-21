@@ -18,10 +18,12 @@ public final class NavReadout {
     public final String distanceLabel;
     public final String nextLabel;
     public final String etaLabel;
+    public final double remSeconds;
     public final double progress;
     public final String hint;
     public final int transitStopsRemaining;
     public final boolean transitAlight;
+    public final NavigationSession.TransitCue transitCue;
 
     private NavReadout(
             State state,
@@ -32,10 +34,12 @@ public final class NavReadout {
             String distanceLabel,
             String nextLabel,
             String etaLabel,
+            double remSeconds,
             double progress,
             String hint,
             int transitStopsRemaining,
-            boolean transitAlight) {
+            boolean transitAlight,
+            NavigationSession.TransitCue transitCue) {
         this.state = state;
         this.header = header;
         this.lineName = lineName == null ? "" : lineName;
@@ -44,10 +48,12 @@ public final class NavReadout {
         this.distanceLabel = distanceLabel == null ? "" : distanceLabel;
         this.nextLabel = nextLabel;
         this.etaLabel = etaLabel == null ? "" : etaLabel;
+        this.remSeconds = remSeconds;
         this.progress = progress;
         this.hint = hint;
         this.transitStopsRemaining = transitStopsRemaining;
         this.transitAlight = transitAlight;
+        this.transitCue = transitCue;
     }
 
     public static NavReadout of(NavigationSession session, double x, double y, double z) {
@@ -65,10 +71,12 @@ public final class NavReadout {
                     "",
                     null,
                     "",
+                    0.0,
                     1.0,
                     null,
                     0,
-                    false
+                    false,
+                    null
             );
         }
         NavigationSession.Waypoint wp = session.currentTarget();
@@ -76,10 +84,11 @@ public final class NavReadout {
             return null;
         }
         double remDist = session.remainingDistance(x, z);
+        double remSec = session.remainingSeconds(x, y, z);
         double chain = session.chainLength();
         double prog = chain > 1.0E-6 ? Math.max(0.0, Math.min(1.0, 1.0 - remDist / chain)) : 0.0;
         String distLabel = NavText.distance(remDist);
-        String etaLabel = I18n.tr("metronav.nav.eta_approx", NavText.duration(session.remainingSeconds(x, y, z)));
+        String etaLabel = I18n.tr("metronav.nav.eta_approx", NavText.duration(remSec));
         String nextLabel = null;
         if (wp.isMetro()) {
             nextLabel = I18n.tr("metronav.nav.dist_to_station", NavText.station(wp.title), NavText.distance(wp.distanceTo(x, z)));
@@ -103,10 +112,12 @@ public final class NavReadout {
                     distLabel,
                     nextLabel,
                     etaLabel,
+                    remSec,
                     prog,
                     I18n.tr(replanned ? "metronav.nav.off_route_hint_replanned" : "metronav.nav.off_route_hint"),
                     0,
-                    false
+                    false,
+                    null
             );
         }
         if (wp.isMetro()) {
@@ -124,10 +135,12 @@ public final class NavReadout {
                     distLabel,
                     nextLabel,
                     etaLabel,
+                    remSec,
                     prog,
                     hint,
                     stopsRem,
-                    alightNow
+                    alightNow,
+                    cue
             );
         }
         String hint = session.upcomingTransfer() != null ? I18n.tr("metronav.nav.next_transfer", session.upcomingTransfer()) : null;
@@ -140,10 +153,12 @@ public final class NavReadout {
                 distLabel,
                 nextLabel,
                 etaLabel,
+                remSec,
                 prog,
                 hint,
                 0,
-                false
+                false,
+                null
         );
     }
 

@@ -36,6 +36,10 @@ public final class I18n {
 
     /** Optional hook for unit tests to simulate a Minecraft/OS language code. */
     private static volatile String testRawLocaleOverride = null;
+    private static volatile String memoCfgRaw = null;
+    private static volatile String memoMcRaw = null;
+    private static volatile String memoActiveLang = LANG_ZH_CN;
+    private static volatile Map<String, String> memoActiveTable = null;
 
     private I18n() {}
 
@@ -89,11 +93,18 @@ public final class I18n {
     }
 
     public static String activeLang() {
-        String cfg = configuredLang();
-        if (!LANG_AUTO.equals(cfg)) {
-            return cfg;
+        String cfgRaw = MetroNavConfig.get().language;
+        String rawLoc = detectRawLocale();
+        if (java.util.Objects.equals(cfgRaw, memoCfgRaw) && java.util.Objects.equals(rawLoc, memoMcRaw)) {
+            return memoActiveLang;
         }
-        return mapToSupported(detectRawLocale());
+        String cfg = normalizeConfig(cfgRaw);
+        String resolved = LANG_AUTO.equals(cfg) ? mapToSupported(rawLoc) : cfg;
+        memoCfgRaw = cfgRaw;
+        memoMcRaw = rawLoc;
+        memoActiveLang = resolved;
+        memoActiveTable = loadTable(resolved);
+        return resolved;
     }
 
     public static boolean isManualOverride() {
@@ -196,7 +207,7 @@ public final class I18n {
     public static String tr(String key) {
         if (key == null) return "";
         String lang = activeLang();
-        Map<String, String> table = loadTable(lang);
+        Map<String, String> table = memoActiveTable != null ? memoActiveTable : loadTable(lang);
         String val = table.get(key);
         if (val != null) return val;
         if (!LANG_EN_US.equals(lang)) {

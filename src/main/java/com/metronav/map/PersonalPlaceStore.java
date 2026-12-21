@@ -143,7 +143,17 @@ public final class PersonalPlaceStore {
         return s.length() > 24 ? s.substring(0, 24).trim() : s;
     }
 
+    private static final java.util.regex.Pattern NON_SAFE_PAT = java.util.regex.Pattern.compile("[^a-z0-9._-]");
+    private static volatile Object cachedLevelRef = null;
+    private static volatile Object cachedDimRef = null;
+    private static volatile String cachedWorldKey = "";
+
     private static String worldKey(Minecraft client) {
+        Object lvl = client != null ? client.level : null;
+        Object dimObj = (lvl != null) ? client.level.dimension() : null;
+        if (lvl != null && lvl == cachedLevelRef && dimObj == cachedDimRef && !cachedWorldKey.isEmpty()) {
+            return cachedWorldKey;
+        }
         String dim = (client.level != null && client.level.dimension() != null)
                 ? client.level.dimension().location().toString()
                 : "overworld";
@@ -153,7 +163,11 @@ public final class PersonalPlaceStore {
         } else if (client.getSingleplayerServer() != null) {
             srv = "sp_" + client.getSingleplayerServer().getWorldData().getLevelName();
         }
-        return (srv + "__" + dim).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]", "_");
+        String out = NON_SAFE_PAT.matcher((srv + "__" + dim).toLowerCase(Locale.ROOT)).replaceAll("_");
+        cachedLevelRef = lvl;
+        cachedDimRef = dimObj;
+        cachedWorldKey = out;
+        return out;
     }
 
     private static Path localFile(Minecraft client, String key) {

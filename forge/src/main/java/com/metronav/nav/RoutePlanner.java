@@ -531,20 +531,23 @@ public final class RoutePlanner {
         final Map<Long, List<double[]>> dWalkCache = new HashMap<>();
         final Map<Long, List<double[]>> oDriveCache = new HashMap<>();
         final Map<Long, List<double[]>> dDriveCache = new HashMap<>();
+        final Map<String, Plan> metroCache = new HashMap<>();
     }
 
     /** 在起终点 600 格内至多 3×3 候选车站组合中选出综合最优的可达地铁方案。 */
     private static MetroCandidate bestMetroCandidate(RailwayIndex index, double px, double pz,
-                                                     double dx, double dz, double accessSpeed, MetroNavConfig cfg) {
+                                                     double dx, double dz, double accessSpeed, MetroNavConfig cfg,
+                                                     Map<String, Plan> metroCache) {
         List<MetroCandidate> top = topMetroCandidates(index, px, pz, dx, dz, accessSpeed, cfg,
-                cfg.transferPenaltySeconds, 1.0, 1);
+                cfg.transferPenaltySeconds, 1.0, 1, metroCache);
         return top.isEmpty() ? null : top.get(0);
     }
 
     /** Returns up to maxK distinct metro candidates sorted by weighted score (R3). */
     private static List<MetroCandidate> topMetroCandidates(RailwayIndex index, double px, double pz,
                                                            double dx, double dz, double accessSpeed, MetroNavConfig cfg,
-                                                           double searchTransferPenalty, double accessWeight, int maxK) {
+                                                           double searchTransferPenalty, double accessWeight, int maxK,
+                                                           Map<String, Plan> metroCache) {
         List<RailwayIndex.StationNode> origins = nearestStations(index, px, pz, 600.0, 3);
         List<RailwayIndex.StationNode> dests = nearestStations(index, dx, dz, 600.0, 3);
         if (origins.isEmpty() || dests.isEmpty() || maxK <= 0) {
@@ -553,6 +556,7 @@ public final class RoutePlanner {
         double sp = Math.max(2.0, accessSpeed);
         double aw = Math.max(0.5, accessWeight);
         double extraTransferBias = Math.max(0.0, searchTransferPenalty - cfg.transferPenaltySeconds);
+        long penKey = Math.round(searchTransferPenalty);
         List<MetroCandidate> all = new ArrayList<>();
         for (RailwayIndex.StationNode o : origins) {
             double d1 = Math.hypot(o.x - px, o.z - pz);
@@ -561,7 +565,18 @@ public final class RoutePlanner {
                     continue;
                 }
                 double d2 = Math.hypot(dx - d.x, dz - d.z);
-                Plan mp = planMetro(index, o.id, d.id, cfg, searchTransferPenalty);
+                Plan mp;
+                if (metroCache != null) {
+                    String ck = o.id + ">" + d.id + "@" + penKey;
+                    if (metroCache.containsKey(ck)) {
+                        mp = metroCache.get(ck);
+                    } else {
+                        mp = planMetro(index, o.id, d.id, cfg, searchTransferPenalty);
+                        metroCache.put(ck, mp);
+                    }
+                } else {
+                    mp = planMetro(index, o.id, d.id, cfg, searchTransferPenalty);
+                }
                 if (mp == null || mp.unreachable || mp.legs.isEmpty()) {
                     continue;
                 }
@@ -687,7 +702,7 @@ public final class RoutePlanner {
             } else if (!primaryHasMetro && Math.hypot(dx - px, dz - pz) >= 220.0) {
                 double driveSpeed = Math.max(4.0, cfg.driveSpeedMps);
                 List<MetroCandidate> cands = topMetroCandidates(index, px, pz, dx, dz, driveSpeed, cfg,
-                        cfg.transferPenaltySeconds, 1.0, 3);
+                        cfg.transferPenaltySeconds, 1.0, 3, ctx.metroCache);
                 for (MetroCandidate mc : cands) {
                     if (mc.estTotalSec > primary.estSeconds * 1.45 + 60.0) continue;
                     Plan pr = assembleDriveMetroPlan(level, px, py, pz, dx, dy, dz, mc, exactDestStation, cfg,
@@ -729,7 +744,7 @@ public final class RoutePlanner {
         if (primaryHasMetro && primary.transferCount() > 0 && out.size() < 3) {
             double highTransferPen = Math.max(cfg.transferPenaltySeconds * 4.0, 720.0);
             List<MetroCandidate> lessXferCands = topMetroCandidates(index, px, pz, dx, dz, walkSpeed, cfg,
-                    highTransferPen, 1.0, 6);
+                    highTransferPen, 1.0, 6, ctx.metroCache);
             for (MetroCandidate mc : lessXferCands) {
                 if (mc.metro.transferCount() >= primary.transferCount()) {
                     continue;
@@ -748,7 +763,7 @@ public final class RoutePlanner {
         // Strategy 3: Less Walking (3x weight on access/egress walk; R3: scan top-6 candidates)
         if (out.size() < 3) {
             List<MetroCandidate> lessWalkCands = topMetroCandidates(index, px, pz, dx, dz, walkSpeed, cfg,
-                    cfg.transferPenaltySeconds, 3.0, 6);
+                    cfg.transferPenaltySeconds, 3.0, 6, ctx.metroCache);
             for (MetroCandidate mc : lessWalkCands) {
                 Plan alt = assembleWalkMetroPlan(level, px, py, pz, dx, dy, dz, mc, exactDestStation, cfg,
                         "metronav.route.opt.less_walk", ctx.oWalkCache, ctx.dWalkCache);
@@ -957,7 +972,7 @@ public final class RoutePlanner {
             if (directDist >= 220.0) {
                 // R13: Generous pre-screen over top-3 candidates so real-road detours never drop valid P+R early
                 List<MetroCandidate> prCands = topMetroCandidates(index, px, pz, dx, dz, driveSpeed, cfg,
-                        cfg.transferPenaltySeconds, 1.0, 3);
+                        cfg.transferPenaltySeconds, 1.0, 3, ctx.metroCache);
                 Plan bestPr = null;
                 for (MetroCandidate mc : prCands) {
                     if (mc.estTotalSec > driveSec * 1.35 + 30.0) continue;
@@ -1013,7 +1028,7 @@ public final class RoutePlanner {
         pureWalk.totalDistance = walkDist;
         ctx.pureDirectPlan = pureWalk;
 
-        MetroCandidate mc = bestMetroCandidate(index, px, pz, dx, dz, walkSpeed, cfg);
+        MetroCandidate mc = bestMetroCandidate(index, px, pz, dx, dz, walkSpeed, cfg, ctx.metroCache);
         RailwayIndex.StationNode originStation = mc != null ? mc.origin : (index != null ? index.nearest(px, py, pz, 600) : null);
         RailwayIndex.StationNode destStation = mc != null ? mc.dest : (index != null ? index.nearest(dx, dy, dz, 600) : null);
 

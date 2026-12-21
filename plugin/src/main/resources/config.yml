@@ -6,10 +6,10 @@ map-sync:
   enabled: true
   # 玩家进服后延迟多少秒再推送底图清单，避开进服区块与 MTR 数据加载高峰
   join-delay-seconds: 6
-  # 单玩家最高同步速率（KB/s），建议按服务器出口带宽设置为 30~80
-  max-kb-per-sec-per-player: 40
+  # 单玩家最高同步速率（KB/s），建议按服务器出口带宽设置为 20~60
+  max-kb-per-sec-per-player: 25
   # 全服总同步速率上限（KB/s），避免多人同时进服挤占总带宽
-  max-kb-per-sec-global: 100
+  max-kb-per-sec-global: 45
   # 单个地图分片大小（字节，4096~20000；越小越不易阻塞心跳与聊天包）
   chunk-bytes: 8192
   # Ping 自适应背压限流：自动监测玩家延迟，避免底图同步拖高游戏 ms

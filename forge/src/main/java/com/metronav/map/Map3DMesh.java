@@ -79,6 +79,15 @@ public final class Map3DMesh {
     private static BufferBuilder uploadBuilder;
     private static long frameCounter = 0L;
 
+    public static void submitIngest(int rx, int rz, short[] heights, int[] pixels) {
+        MESHER.submit(() -> {
+            try {
+                ingest(rx, rz, heights, pixels);
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
     private static long key(int rx, int rz) {
         return (((long) rx) << 32) ^ (rz & 0xffffffffL);
     }
@@ -432,8 +441,6 @@ public final class Map3DMesh {
             return true;
         }
 
-        boolean depthWasOn = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
-        boolean cullWasOn = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         RenderSystem.clear(GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
         RenderSystem.enableDepthTest();
         RenderSystem.depthFunc(GL11.GL_LEQUAL);
@@ -498,9 +505,11 @@ public final class Map3DMesh {
 
         // 清掉深度，避免遮挡之后绘制的路线/图标/界面
         RenderSystem.clear(GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
-        if (!depthWasOn) RenderSystem.disableDepthTest();
-        if (cullWasOn) RenderSystem.enableCull();
-        evictGpu();
+        RenderSystem.disableDepthTest();
+        RenderSystem.enableCull();
+        if (uploads > 0) {
+            evictGpu();
+        }
         return true;
     }
 
