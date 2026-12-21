@@ -1,11 +1,15 @@
 package com.metronav;
 
 import com.metronav.nav.LiveTrainInfo;
+import com.metronav.nav.NavText;
 import com.metronav.nav.RailwayIndex;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Pure-Java (zero {@code org.mtr.*} bytecode references) facade for MTR live train tracking
@@ -227,6 +231,17 @@ public final class MtrLiveTracker {
         }
     }
 
+    /** Receives authoritative server-side MTR physics telemetry pushed via metronav:map 0x05. */
+    public static void onServerLiveTrainsSnapshot(List<LiveTrainInfo> trains) {
+        if (trackerUnsupported || trains == null) return;
+        try {
+            MtrLiveTrackerImpl.onServerLiveTrainsSnapshot(trains);
+        } catch (LinkageError e) {
+            latchUnsupported(e);
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** Compatibility 0-arg entry point. */
     public static List<LiveTrainInfo> getLiveTrains() {
         return getLiveTrains(null);
@@ -264,5 +279,137 @@ public final class MtrLiveTracker {
         } catch (Throwable ignored) {
             return Collections.emptyList();
         }
+    }
+
+    /**
+     * Pure-Java real-time station arrival ETA estimator built directly on live train telemetry (0x05)
+     * and RailwayIndex route topology. Zero extra server traffic; fills multiplayer hover cards cleanly
+     * whenever MTR's client ArrivalsCacheClient returns empty or partial routes.
+     */
+    public static List<NextArrival> estimateArrivalsFromLiveTrains(
+            RailwayIndex index, long stationId, List<LiveTrainInfo> trains,
+            long preferRouteId, String preferLineName, int maxCount) {
+        if (index == null || stationId == 0L || trains == null || trains.isEmpty() || maxCount <= 0) {
+            return Collections.emptyList();
+        }
+        RailwayIndex.StationNode targetSt = index.stations.get(stationId);
+        if (targetSt == null) {
+            return Collections.emptyList();
+        }
+        String normPrefer = (preferLineName != null && !preferLineName.isEmpty())
+                ? NavText.lineName(preferLineName) : "";
+
+        Map<String, NextArrival> bestByLineDest = new HashMap<>();
+        for (int i = 0; i < trains.size(); i++) {
+            LiveTrainInfo tr = trains.get(i);
+            if (tr == null || tr.routeId == 0L || tr.status == LiveTrainInfo.Status.DEPOT) continue;
+            RailwayIndex.RouteNode rn = index.routes.get(tr.routeId);
+            if (rn == null || rn.stationIds == null || rn.stationIds.isEmpty()) continue;
+
+            int targetIdx = -1;
+            for (int k = 0; k < rn.stationIds.size(); k++) {
+                if (rn.stationIds.get(k) == stationId) {
+                    targetIdx = k;
+                    break;
+                }
+            }
+            if (targetIdx < 0) continue;
+
+            String rName = (rn.name != null && !rn.name.isEmpty()) ? rn.name : tr.routeName;
+            if (preferRouteId != 0L && tr.routeId != preferRouteId) {
+                if (normPrefer.isEmpty() || !NavText.lineName(rName).equals(normPrefer)) {
+                    continue;
+                }
+            } else if (!normPrefer.isEmpty() && !NavText.lineName(rName).equals(normPrefer)) {
+                continue;
+            }
+
+            // Locate the train's next stop index along this route
+            int nextIdx = -1;
+            String nextClean = cleanStopName(tr.nextStation);
+            if (!nextClean.isEmpty()) {
+                for (int k = 0; k <= targetIdx; k++) {
+                    RailwayIndex.StationNode sn = index.stations.get(rn.stationIds.get(k));
+                    if (sn != null && cleanStopName(sn.name).equals(nextClean)) {
+                        nextIdx = k;
+                        break;
+                    }
+                }
+            }
+            if (nextIdx < 0) {
+                // Fallback: locate closest preceding station along route
+                double bestD2 = Double.MAX_VALUE;
+                int nearK = -1;
+                for (int k = 0; k <= targetIdx; k++) {
+                    RailwayIndex.StationNode sn = index.stations.get(rn.stationIds.get(k));
+                    if (sn == null) continue;
+                    double d2 = (sn.x - tr.x) * (sn.x - tr.x) + (sn.z - tr.z) * (sn.z - tr.z);
+                    if (d2 < bestD2) {
+                        bestD2 = d2;
+                        nearK = k;
+                    }
+                }
+                if (nearK < 0 || nearK > targetIdx) continue;
+                nextIdx = nearK;
+            }
+            if (nextIdx > targetIdx) continue;
+
+            // Compute remaining distance along stations (with gentle 1.12x curve factor + dwell per intermediate stop)
+            RailwayIndex.StationNode nextSt = index.stations.get(rn.stationIds.get(nextIdx));
+            if (nextSt == null) continue;
+            double segDist = (Double.isFinite(tr.distToStop) && tr.distToStop >= 0.0 && tr.distToStop < 10000.0)
+                    ? tr.distToStop
+                    : Math.hypot(nextSt.x - tr.x, nextSt.z - tr.z) * 1.12;
+            double totalDist = segDist;
+            for (int k = nextIdx; k < targetIdx; k++) {
+                RailwayIndex.StationNode a = index.stations.get(rn.stationIds.get(k));
+                RailwayIndex.StationNode b = index.stations.get(rn.stationIds.get(k + 1));
+                if (a != null && b != null) {
+                    totalDist += Math.hypot(b.x - a.x, b.z - a.z) * 1.12;
+                }
+            }
+            int stopsBetween = targetIdx - nextIdx;
+            double effSpeed = tr.speedMps >= 4.0
+                    ? Math.max(12.0, Math.min(48.0, tr.speedMps * 0.85))
+                    : 20.0;
+            double dwellSec = stopsBetween * 18.0 + (tr.doorsOpen && stopsBetween > 0 ? 8.0 : 0.0);
+            long etaSec = Math.max(0L, Math.round(totalDist / effSpeed + dwellSec));
+            if (etaSec > 3600L) continue;
+            boolean arrivingNow = (stopsBetween == 0) && (tr.doorsOpen || totalDist <= 65.0 || etaSec <= 4L);
+            String dest = (tr.destination != null && !tr.destination.isEmpty()) ? tr.destination : "";
+            if (dest.isEmpty()) {
+                RailwayIndex.StationNode term = index.stations.get(rn.stationIds.get(rn.stationIds.size() - 1));
+                if (term != null) dest = term.name;
+            }
+            int color = rn.color != 0 ? rn.color : tr.color;
+            NextArrival cand = new NextArrival(tr.routeId, rName, dest, "", color, etaSec, arrivingNow, true);
+            String sig = NavText.lineName(rName) + "|" + dest;
+            NextArrival existing = bestByLineDest.get(sig);
+            if (existing == null || cand.etaSeconds < existing.etaSeconds) {
+                bestByLineDest.put(sig, cand);
+            }
+        }
+        if (bestByLineDest.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<NextArrival> out = new ArrayList<>(bestByLineDest.values());
+        out.sort(Comparator.comparingLong(a -> a.etaSeconds));
+        if (out.size() > maxCount) {
+            return out.subList(0, maxCount);
+        }
+        return out;
+    }
+
+    private static String cleanStopName(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        int dbl = s.indexOf("||");
+        if (dbl > 0) s = s.substring(0, dbl).trim();
+        int bar = s.indexOf('|');
+        if (bar >= 0) {
+            String left = s.substring(0, bar).trim();
+            s = !left.isEmpty() ? left : s.substring(bar + 1).replace("|", " ").trim();
+        }
+        return s;
     }
 }

@@ -3,7 +3,7 @@
 <p align="center"><img src="logo.png" width="180" alt="MetroNav"></p>
 
 <p align="center">
-  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v44"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=Latest&color=00E5FF" alt="Latest release"></a>
+  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v51"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=Latest&color=00E5FF" alt="Latest release"></a>
   <a href="https://github.com/wuawa001/metronav/releases"><img src="https://img.shields.io/github/downloads/wuawa001/metronav/total?label=Downloads&color=00E5FF" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/wuawa001/metronav?color=00E5FF" alt="License"></a>
   <img src="https://img.shields.io/badge/Minecraft-1.20.1%20%7C%201.20.4-62B47A" alt="Minecraft">
@@ -24,6 +24,7 @@ A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Mi
 - **Xaero WorldMap integration**: reads Xaero's live GPU textures via XaeroLib's map shader plus Level-0 `.xwmc` / `.xwmc.outdated` / `.zip` caches, with a built-in terrain fallback.
 - **Multiplayer, instant city map & live server sync**: pure client-side mod (no server installation required). When paired with the optional companion plugin [`opPNciTY-MapLabels`](plugin/README.md) in this repo, new players automatically stream the full city map over the existing Minecraft connection (even without Xaero's World Map installed) and receive live 2D/3D block-change updates across the server.
 - **Multi-language UI (Auto + instant in-game switcher)**: automatically follows your Minecraft/system language (`zh_cn`, `zh_tw`, `en_us`, `ja_jp`) and lets you switch languages anytime from the map dock or station directory without reloading resource packs.
+- **Bundled trilingual metro PA, schematic mode & live multiplayer overlays**: includes built-in Mandarin/Cantonese/English station announcements (with volume and mode controls), pure-line schematic view for high FPS, multiplayer live arrival countdowns estimated from server train telemetry, one-click navigation for incoming chat-shared coordinates, and optional server-pushed live markers (`0x06`) for visible friends, player vehicles, and city events.
 - **MTR is optional**: walking navigation works even without MTR.
 
 > 中文说明：[README_zh.md](README_zh.md)
@@ -40,19 +41,19 @@ A **client-side Fabric & Forge mod** that adds map-based navigation for [MTR (Mi
 | Optional | MTR 4.0.5 (metro routing), Xaero's World Map (map backdrop) |
 | Java | 17+ |
 
-### Download the right JAR ([Latest Release v1.7.9-v44](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v44))
+### Download the right JAR ([Latest Release v1.7.9-v51](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v51))
 
 | Target | File |
 | --- | --- |
-| Minecraft 1.20.4 — **Fabric** (Client) | `metronav-mc1.20.4-1.7.9-guide-v44.jar` |
-| Minecraft 1.20.4 — **Forge** (Client) | `metronav-mc1.20.4-1.7.9-forge-v44.jar` |
-| Minecraft 1.20.1 — **Fabric** (Client) | `metronav-mc1.20.1-1.7.9-fabric-v44.jar` |
-| Minecraft 1.20.1 — **Forge** (Client) | `metronav-mc1.20.1-1.7.9-forge-v44.jar` |
-| Spigot / Paper / Mohist 1.20.x — **Optional Server Plugin** | `opPNciTY-MapLabels-1.2.1.jar` ([docs & source](plugin/README.md)) |
+| Minecraft 1.20.4 — **Fabric** (Client) | `metronav-mc1.20.4-1.7.9-guide-v51.jar` |
+| Minecraft 1.20.4 — **Forge** (Client) | `metronav-mc1.20.4-1.7.9-forge-v51.jar` |
+| Minecraft 1.20.1 — **Fabric** (Client) | `metronav-mc1.20.1-1.7.9-fabric-v51.jar` |
+| Minecraft 1.20.1 — **Forge** (Client) | `metronav-mc1.20.1-1.7.9-forge-v51.jar` |
+| Spigot / Paper / Mohist 1.20.x — **Optional Server Plugin** | `opPNciTY-MapLabels-1.5.0.jar` ([docs & source](plugin/README.md)) |
 
 > **Client-side mod** — place the matching MetroNav jar in your client `.minecraft/mods/` folder; servers do **not** need MetroNav installed.
-> **Optional companion plugin** — drop `opPNciTY-MapLabels-1.2.1.jar` into your server's `plugins/` folder to enable server-wide admin place labels, automatic full-city map streaming for new players, and real-time 2D/3D building-change sync. See [plugin/README.md](plugin/README.md).
-> Older releases (`v1.0.0` – `v1.7.9-v43`) are deprecated and not recommended; please use **`v1.7.9-v44`**.
+> **Optional companion plugin** — drop `opPNciTY-MapLabels-1.5.0.jar` into your server's `plugins/` folder to enable server-wide admin place labels, automatic full-city map streaming with Ping-adaptive throttling, real-time 2D/3D building-change sync, curved MTR 4 tracks, live trains, and live friend/vehicle/event markers. See [plugin/README.md](plugin/README.md).
+> Older releases (`v1.0.0` – `v1.7.9-v50`) are deprecated and not recommended; please use **`v1.7.9-v51`**.
 
 ## Installation
 

@@ -2,11 +2,11 @@ package com.metronav.nav;
 
 import com.metronav.I18n;
 import com.metronav.MetroNavConfig;
+import com.metronav.MetroNavSounds;
 import com.metronav.MtrBridge;
 import com.metronav.map.PersonalPlaceStore;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
-import net.minecraft.sounds.SoundEvents;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -254,6 +254,7 @@ public class NavigationSession {
     private static final int WALK_REPLAN_COOLDOWN_TICKS = 60;
     public double totalDistance;
     public double estSeconds;
+    private int lastNextStationWpIdx = -1;
 
     private NavigationSession() {}
 
@@ -438,6 +439,7 @@ public class NavigationSession {
         alertTitle = null;
         alertSub = null;
         alertUntilMs = 0L;
+        lastNextStationWpIdx = -1;
         recomputeChain();
         totalDistance = plan.totalDistance;
         estSeconds = plan.estSeconds;
@@ -550,6 +552,8 @@ public class NavigationSession {
         alertTitle = null;
         alertSub = null;
         alertUntilMs = 0L;
+        lastNextStationWpIdx = -1;
+        MetroNavSounds.stopActive(Minecraft.getInstance());
     }
 
     public boolean hasActiveAlert() {
@@ -889,6 +893,7 @@ public class NavigationSession {
     }
 
     public void tick(Minecraft client) {
+        MetroNavSounds.tick(client);
         if (!active) {
             return;
         }
@@ -911,6 +916,8 @@ public class NavigationSession {
         double py = client.player.getVehicle() != null ? client.player.getVehicle().getY() : client.player.getY();
         double pz = client.player.getZ();
         tickCounter++;
+        // 先于航点推进触发地铁到站预警，避免高速列车一步跨过下车站导致到站播报与横幅被静默跳过
+        updateMetroArrivalAlert(client, px, pz);
         while (nextIndex < waypoints.size()) {
             Waypoint w = waypoints.get(nextIndex);
             if (isReached(w, px, py, pz) || isPassed(w, nextIndex, px, py, pz)) {
@@ -942,6 +949,10 @@ public class NavigationSession {
             return;
         }
         int legId = cur.legIndex;
+        int legStartIdx = nextIndex;
+        while (legStartIdx > 0 && waypoints.get(legStartIdx - 1).legIndex == legId) {
+            legStartIdx--;
+        }
         int alightIdx = nextIndex;
         while (alightIdx + 1 < waypoints.size() && waypoints.get(alightIdx + 1).legIndex == legId) {
             alightIdx++;
@@ -949,6 +960,15 @@ public class NavigationSession {
         Waypoint alightWp = waypoints.get(alightIdx);
         int stopsLeft = alightIdx - nextIndex;
         double distToAlight = alightWp.distanceTo(px, pz);
+
+        // 判断列车是否已驶离上一站站区（避免玩家还在起始站台等车时提前误报下一站）
+        boolean departedPrev = false;
+        if (nextIndex > legStartIdx) {
+            Waypoint prevWp = waypoints.get(nextIndex - 1);
+            double span = prevWp.distanceTo(cur.x, cur.z);
+            double departDist = Math.min(48.0, Math.max(24.0, span * 0.25));
+            departedPrev = prevWp.distanceTo(px, pz) >= departDist && !insideArea(prevWp, px, pz);
+        }
 
         Waypoint nextLegWp = (alightIdx + 1 < waypoints.size()) ? waypoints.get(alightIdx + 1) : null;
         boolean isTransfer = nextLegWp != null && nextLegWp.isMetro();
@@ -958,39 +978,262 @@ public class NavigationSession {
         int arriveKey = legId * 10 + 2;
         long now = System.currentTimeMillis();
 
-        // 1. 到达下车站/换乘站附近：高音叮咚 + 立刻下车横幅
+        // 1. 到达下车站/换乘站附近：报出具体站名与换乘线路 + 立刻下车横幅
         double arriveDist = Math.max(58.0, alightWp.radius + 16.0);
+        String alightTitle = cleanLineName(alightWp.title);
+        String nextLineClean = nextLine != null ? cleanLineName(nextLine) : null;
         if (stopsLeft == 0 && (distToAlight <= arriveDist || insideArea(alightWp, px, pz))) {
             if (lastAlertState != arriveKey) {
                 lastAlertState = arriveKey;
-                alertTitle = I18n.tr(isTransfer ? "metronav.nav.alert_arrived_transfer" : "metronav.nav.alert_arrived", alightWp.title);
+                List<String> txLines = collectTransferLines(alightIdx, cur.lineName, nextLine);
+                alertTitle = I18n.tr(isTransfer ? "metronav.nav.alert_arrived_transfer" : "metronav.nav.alert_arrived", alightTitle);
                 alertSub = isTransfer
-                        ? I18n.tr("metronav.nav.alert_arrived_transfer_sub", nextLine)
-                        : I18n.tr("metronav.nav.alert_arrived_sub", destinationName);
+                        ? I18n.tr("metronav.nav.alert_arrived_transfer_sub", nextLineClean)
+                        : I18n.tr("metronav.nav.alert_arrived_sub", cleanLineName(destinationName));
                 alertColor = cur.lineColor;
                 alertUntilMs = now + 6000L;
-                try {
-                    client.player.playSound(SoundEvents.NOTE_BLOCK_BELL.value(), 1.0F, 1.50F);
-                } catch (Throwable ignored) {}
+                MetroNavSounds.announce(client,
+                        isTransfer ? MetroNavSounds.Kind.ARRIVED_TRANSFER : MetroNavSounds.Kind.ARRIVED_ALIGHT,
+                        alightWp.title, txLines, nextLine,
+                        true, 1.0F, 1.50F);
             }
             return;
         }
 
-        // 2. 提前一站预警（还剩 1 站下车，或 1 站直达且距下车站 <= 180m）
-        if (stopsLeft == 1 || (stopsLeft == 0 && distToAlight <= 180.0)) {
+        // 2. 下一站即为下车站/换乘站（stopsLeft == 0 且已驶离上一站，或距目标站 <= 220m）
+        if (stopsLeft == 0 && (departedPrev || distToAlight <= 220.0)) {
             if (lastAlertState != preKey && lastAlertState != arriveKey) {
                 lastAlertState = preKey;
-                alertTitle = I18n.tr(isTransfer ? "metronav.nav.alert_pre_transfer" : "metronav.nav.alert_pre", alightWp.title);
+                List<String> txLines = collectTransferLines(alightIdx, cur.lineName, nextLine);
+                alertTitle = I18n.tr(isTransfer ? "metronav.nav.alert_pre_transfer" : "metronav.nav.alert_pre", alightTitle);
                 alertSub = isTransfer
-                        ? I18n.tr("metronav.nav.alert_pre_transfer_sub", nextLine)
-                        : I18n.tr("metronav.nav.alert_pre_sub", destinationName);
+                        ? I18n.tr("metronav.nav.alert_pre_transfer_sub", nextLineClean)
+                        : (!txLines.isEmpty()
+                            ? I18n.tr("metronav.nav.alert_pre_sub_tx", String.join("、", txLines))
+                            : I18n.tr("metronav.nav.alert_pre_sub", cleanLineName(destinationName)));
                 alertColor = cur.lineColor;
                 alertUntilMs = now + 6000L;
-                try {
-                    client.player.playSound(SoundEvents.NOTE_BLOCK_BELL.value(), 0.9F, 1.18F);
-                } catch (Throwable ignored) {}
+                MetroNavSounds.announce(client,
+                        isTransfer ? MetroNavSounds.Kind.PRE_TRANSFER : MetroNavSounds.Kind.PRE_ALIGHT,
+                        alightWp.title, txLines, nextLine,
+                        true, 0.9F, 1.18F);
+            }
+            return;
+        }
+
+        // 3. 常规中途下一站报站（驶离前站前往普通经停站时，报出下一站名与该站可换乘路线）
+        if (stopsLeft >= 1 && departedPrev && lastNextStationWpIdx != nextIndex) {
+            lastNextStationWpIdx = nextIndex;
+            List<String> txLines = collectTransferLines(nextIndex, cur.lineName, null);
+            alertTitle = I18n.tr("metronav.nav.alert_next_station", cleanLineName(cur.title));
+            alertSub = !txLines.isEmpty()
+                    ? I18n.tr("metronav.nav.alert_next_station_tx", String.join("、", txLines), stopsLeft)
+                    : I18n.tr("metronav.nav.alert_next_station_sub", stopsLeft);
+            alertColor = cur.lineColor;
+            alertUntilMs = now + 5000L;
+            MetroNavSounds.announce(client, MetroNavSounds.Kind.NEXT_STATION,
+                    cur.title, txLines, null,
+                    false, 0.0F, 1.0F);
+        }
+    }
+
+    /** 车厢动态 LCD 报站条轻量只读快照（仅在航点/路线变化时重建，渲染帧零分配）。 */
+    public static final class PidsView {
+        public final int lineColor;
+        public final String[] stopNames;
+        public final int nextSlot;
+        public final int targetSlot;
+        public final boolean targetIsTransfer;
+        public final boolean hasHiddenMid;
+        public final String[] nextTxLabels;
+        public final int[] nextTxColors;
+
+        PidsView(int lineColor, String[] stopNames, int nextSlot, int targetSlot,
+                 boolean targetIsTransfer, boolean hasHiddenMid, String[] nextTxLabels, int[] nextTxColors) {
+            this.lineColor = lineColor;
+            this.stopNames = stopNames;
+            this.nextSlot = nextSlot;
+            this.targetSlot = targetSlot;
+            this.targetIsTransfer = targetIsTransfer;
+            this.hasHiddenMid = hasHiddenMid;
+            this.nextTxLabels = nextTxLabels;
+            this.nextTxColors = nextTxColors;
+        }
+    }
+
+    /** 为当前地铁段构建最多 4 站的动态 LCD 滑动窗口（仅在航点推进或重新规划时调用）。 */
+    public PidsView buildPidsView() {
+        if (!active || arrived || nextIndex < 0 || nextIndex >= waypoints.size()) {
+            return null;
+        }
+        Waypoint cur = waypoints.get(nextIndex);
+        if (!cur.isMetro()) {
+            return null;
+        }
+        int legId = cur.legIndex;
+        int startIdx = nextIndex;
+        while (startIdx > 0 && waypoints.get(startIdx - 1).legIndex == legId) {
+            startIdx--;
+        }
+        int endIdx = nextIndex;
+        while (endIdx + 1 < waypoints.size() && waypoints.get(endIdx + 1).legIndex == legId) {
+            endIdx++;
+        }
+        int count = endIdx - startIdx + 1;
+        if (count < 2) {
+            return null;
+        }
+        int[] indices;
+        int nextSlot;
+        int targetSlot;
+        boolean hasHiddenMid = false;
+        if (count <= 4) {
+            indices = new int[count];
+            for (int i = 0; i < count; i++) {
+                indices[i] = startIdx + i;
+            }
+            nextSlot = nextIndex - startIdx;
+            targetSlot = count - 1;
+        } else if (nextIndex == startIdx) {
+            indices = new int[]{startIdx, startIdx + 1, startIdx + 2, endIdx};
+            nextSlot = 0;
+            targetSlot = 3;
+            hasHiddenMid = (endIdx > startIdx + 3);
+        } else if (nextIndex >= endIdx - 1) {
+            int base = endIdx - 3;
+            indices = new int[]{base, base + 1, base + 2, endIdx};
+            nextSlot = nextIndex - base;
+            targetSlot = 3;
+        } else {
+            indices = new int[]{nextIndex - 1, nextIndex, nextIndex + 1, endIdx};
+            nextSlot = 1;
+            targetSlot = 3;
+            hasHiddenMid = (endIdx > nextIndex + 2);
+        }
+        String[] names = new String[indices.length];
+        for (int i = 0; i < indices.length; i++) {
+            String rawTitle = cleanLineName(waypoints.get(indices[i]).title);
+            names[i] = rawTitle.isEmpty() ? NavText.station(waypoints.get(indices[i]).title) : rawTitle;
+        }
+        Waypoint afterLeg = (endIdx + 1 < waypoints.size()) ? waypoints.get(endIdx + 1) : null;
+        boolean targetIsTransfer = afterLeg != null && afterLeg.isMetro();
+        String preferredLine = (nextIndex == endIdx && targetIsTransfer) ? afterLeg.lineName : null;
+
+        List<String> txLines = collectTransferLines(nextIndex, cur.lineName, preferredLine);
+        String[] txLabels = new String[txLines.size()];
+        int[] txColors = new int[txLines.size()];
+        for (int i = 0; i < txLines.size(); i++) {
+            txLabels[i] = txLines.get(i);
+            txColors[i] = resolveStationLineColor(nextIndex, txLines.get(i),
+                    (preferredLine != null && i == 0 && afterLeg != null) ? afterLeg.lineColor : 0x3B82F6);
+        }
+        return new PidsView(cur.lineColor, names, nextSlot, targetSlot, targetIsTransfer, hasHiddenMid, txLabels, txColors);
+    }
+
+    private int resolveStationLineColor(int wpIdx, String lineLabel, int fallbackRgb) {
+        if (index != null && wpIdx >= 0 && wpIdx < waypointStation.size()) {
+            long stId = waypointStation.get(wpIdx);
+            java.util.Set<Long> rids = index.routesAtStation.get(stId);
+            if (rids != null) {
+                String wantBase = baseLineName(lineLabel);
+                for (Long rid : rids) {
+                    RailwayIndex.RouteNode rn = index.routes.get(rid);
+                    if (rn != null && rn.name != null && baseLineName(cleanLineName(rn.name)).equals(wantBase)) {
+                        if (rn.color != 0) {
+                            return rn.color;
+                        }
+                    }
+                }
             }
         }
+        return fallbackRgb != 0 ? fallbackRgb : 0x3B82F6;
+    }
+
+    /** 读取某航点车站经过的全部可换乘线路（自动排除当前线、合并上下行与快慢车、按线路号排序，最多 4 条）。 */
+    private List<String> collectTransferLines(int wpIdx, String currentLine, String preferredLine) {
+        List<String> result = new ArrayList<>();
+        String curBase = baseLineName(currentLine);
+        String prefClean = cleanLineName(preferredLine);
+        String prefBase = baseLineName(prefClean);
+        if (!prefClean.isEmpty() && !prefBase.equals(curBase)) {
+            result.add(prefClean);
+        }
+        if (index == null || wpIdx < 0 || wpIdx >= waypointStation.size()) {
+            return result;
+        }
+        long stId = waypointStation.get(wpIdx);
+        if (stId == 0L) {
+            return result;
+        }
+        java.util.Set<Long> rids = index.routesAtStation.get(stId);
+        if (rids == null || rids.isEmpty()) {
+            return result;
+        }
+        java.util.Map<String, String> byBase = new java.util.LinkedHashMap<>();
+        for (Long rid : rids) {
+            RailwayIndex.RouteNode rn = index.routes.get(rid);
+            if (rn == null || rn.name == null || rn.name.isEmpty()) {
+                continue;
+            }
+            String clean = cleanLineName(rn.name);
+            String base = baseLineName(clean);
+            if (clean.isEmpty() || base.equals(curBase) || (!prefBase.isEmpty() && base.equals(prefBase))) {
+                continue;
+            }
+            // 同线既有普车又有快车时，在可换乘清单里保留简洁主线名（如 5号线），避免重复播报「5号线、5号线快车」
+            if (!byBase.containsKey(base) || !rn.express) {
+                byBase.put(base, rn.express ? base : clean);
+            }
+        }
+        List<String> others = new ArrayList<>(byBase.values());
+        others.sort((a, b) -> {
+            int na = extractLineNum(a);
+            int nb = extractLineNum(b);
+            if (na != nb) return Integer.compare(na, nb);
+            return a.compareTo(b);
+        });
+        for (String ln : others) {
+            if (result.size() >= 4) {
+                break;
+            }
+            if (!result.contains(ln)) {
+                result.add(ln);
+            }
+        }
+        return result;
+    }
+
+    private static String cleanLineName(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        int dbl = s.indexOf("||");
+        if (dbl > 0) s = s.substring(0, dbl).trim();
+        int bar = s.indexOf('|');
+        if (bar >= 0) {
+            String left = s.substring(0, bar).trim();
+            s = !left.isEmpty() ? left : s.substring(bar + 1).replace("|", " ").trim();
+        }
+        return s;
+    }
+
+    private static String baseLineName(String raw) {
+        return NavText.baseLineName(cleanLineName(raw));
+    }
+
+    private static int extractLineNum(String s) {
+        if (s == null) return 9999;
+        int n = 0;
+        boolean found = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= '0' && c <= '9') {
+                n = n * 10 + (c - '0');
+                found = true;
+            } else if (found) {
+                break;
+            }
+        }
+        return found ? n : 9999;
     }
 
     /**
@@ -1289,8 +1532,15 @@ public class NavigationSession {
         }
         double py = client.player.getVehicle() != null ? client.player.getVehicle().getY() : client.player.getY();
         if (nextIndex < waypoints.size() && waypoints.get(nextIndex).isDrive()) {
+            int curLeg = waypoints.get(nextIndex).legIndex;
+            int legEnd = nextIndex;
+            while (legEnd + 1 < waypoints.size()
+                    && waypoints.get(legEnd + 1).legIndex == curLeg
+                    && waypoints.get(legEnd + 1).isDrive()) {
+                legEnd++;
+            }
             double yawRad = Math.toRadians(client.player.getYRot());
-            replanCurrentWalkLeg(client.level, px, py, pz, waypoints.size() - 1, -Math.sin(yawRad), Math.cos(yawRad));
+            replanCurrentWalkLeg(client.level, px, py, pz, legEnd, -Math.sin(yawRad), Math.cos(yawRad));
             replans++;
             lastReplanTick = tickCounter;
             lastReplanX = px;

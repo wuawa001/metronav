@@ -1,6 +1,9 @@
 package com.metronav.map;
 
 import com.metronav.I18n;
+import com.metronav.MtrBridge;
+import com.metronav.MtrLiveTracker;
+import com.metronav.nav.LiveTrainInfo;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -40,6 +43,28 @@ public final class ServerMapSync {
     public static final byte PKT_MANIFEST = 0x01;
     public static final byte PKT_REGION = 0x02;
     public static final byte PKT_LIVE_CHUNK = 0x03;
+    public static final byte PKT_TRACK_CURVES = 0x04;
+    public static final byte PKT_LIVE_TRAINS = 0x05;
+    public static final byte PKT_LIVE_MARKERS = 0x06;
+    public static final byte MARKER_PLAYER = 1;
+    public static final byte MARKER_VEHICLE = 2;
+    public static final byte MARKER_EVENT = 3;
+
+    public static final class LiveMarker {
+        public final byte kind;
+        public final int x;
+        public final int z;
+        public final int rgb;
+        public final String label;
+
+        public LiveMarker(byte kind, int x, int z, int rgb, String label) {
+            this.kind = kind;
+            this.x = x;
+            this.z = z;
+            this.rgb = rgb;
+            this.label = label == null ? "" : label;
+        }
+    }
 
     private static final int MAX_IN_FLIGHT = 2;
     private static final long REGION_TIMEOUT_MS = 8000L;
@@ -47,6 +72,8 @@ public final class ServerMapSync {
     private static final int MAX_REGION_BYTES = 4 * 1024 * 1024;
     private static final int MAX_CHUNKS = 256;
     private static final int LIVE_MAGIC = 0x4D4E4C56; // "MNLV"
+    private static final int TRACK_BUNDLE_MAGIC = 0x4D4E5453; // "MNTS"
+    private static final int MAX_TRACK_UNCOMPRESSED = 8 * 1024 * 1024;
 
     private static final ServerMapSync INSTANCE = new ServerMapSync();
 
@@ -70,9 +97,21 @@ public final class ServerMapSync {
         void onLiveChunkPatch(int cx, int cz, int[] abgr, short[] heights);
     }
 
+    @FunctionalInterface
+    public interface TrackCurvesCallback {
+        void onTrackCurvesReady(Map<String, List<double[]>> hopCurves, int bundleCrc);
+    }
+
+    @FunctionalInterface
+    public interface LiveTrainsCallback {
+        void onLiveTrainsReady(List<LiveTrainInfo> trains);
+    }
+
     private volatile Consumer<byte[]> sender;
     private volatile ReadyCallback readyCallback;
     private volatile LivePatchCallback livePatchCallback;
+    private volatile TrackCurvesCallback trackCurvesCallback;
+    private volatile LiveTrainsCallback liveTrainsCallback;
 
     private final Object lock = new Object();
     private final AtomicInteger epoch = new AtomicInteger(0);
@@ -83,6 +122,16 @@ public final class ServerMapSync {
     private long joinTimeMs = 0L;
     private int manifestAttempts = 0;
     private long lastManifestReqMs = 0L;
+    private int trackReqAttempts = 0;
+    private long lastTrackReqMs = 0L;
+    private boolean trackBundleReceived = false;
+    private int trackAsmCrc = 0;
+    private int trackAsmTotal = 0;
+    private byte[][] trackAsmChunks = null;
+    private int trackAsmCount = 0;
+    private volatile long lastLiveTrainsHeartbeatMs = 0L;
+    private volatile java.util.List<LiveMarker> liveMarkers = java.util.Collections.emptyList();
+    private volatile long liveMarkersUpdatedMs = 0L;
     private long lastPumpMs = 0L;
     private boolean manifestReceived = false;
 
@@ -170,6 +219,27 @@ public final class ServerMapSync {
 
     void setLivePatchCallback(LivePatchCallback cb) {
         this.livePatchCallback = cb;
+    }
+
+    void setTrackCurvesCallback(TrackCurvesCallback cb) {
+        this.trackCurvesCallback = cb;
+    }
+
+    void setLiveTrainsCallback(LiveTrainsCallback cb) {
+        this.liveTrainsCallback = cb;
+    }
+
+    /** Sends a 1-byte subscription heartbeat at most every 1.5s while MapScreen is open (0 B/s when closed). */
+    public void heartbeatLiveTrains() {
+        if (this.sessionKey.isEmpty() || this.sender == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - this.lastLiveTrainsHeartbeatMs < 1500L) {
+            return;
+        }
+        this.lastLiveTrainsHeartbeatMs = now;
+        sendBytes(new byte[]{PKT_LIVE_TRAINS});
     }
 
     public boolean isRegionPending(int rx, int rz) {
@@ -276,6 +346,8 @@ public final class ServerMapSync {
         long now = System.currentTimeMillis();
 
         boolean shouldReqManifest = false;
+        boolean shouldReqTracks = false;
+        Path trackDimDir = null;
         synchronized (this.lock) {
             if (!key.equals(this.sessionKey)) {
                 resetLocked();
@@ -293,9 +365,22 @@ public final class ServerMapSync {
                     shouldReqManifest = true;
                 }
             }
+            if (!this.trackBundleReceived && this.trackReqAttempts < 3) {
+                long tDelay = this.trackReqAttempts == 0 ? 1200L
+                        : (this.trackReqAttempts == 1 ? 4500L : 9000L);
+                if (now - this.joinTimeMs >= tDelay && now - this.lastTrackReqMs >= 2000L) {
+                    this.trackReqAttempts++;
+                    this.lastTrackReqMs = now;
+                    shouldReqTracks = true;
+                    trackDimDir = this.sessionDimDir;
+                }
+            }
         }
         if (shouldReqManifest) {
             sendBytes(new byte[]{PKT_MANIFEST});
+        }
+        if (shouldReqTracks) {
+            requestTrackCurves(trackDimDir);
         }
         if (now - this.lastPumpMs >= 100L) {
             this.lastPumpMs = now;
@@ -324,8 +409,54 @@ public final class ServerMapSync {
                 handleRegionChunk(in);
             } else if (type == PKT_LIVE_CHUNK) {
                 handleLiveChunkPacket(in);
+            } else if (type == PKT_TRACK_CURVES) {
+                handleTrackCurvesChunk(in);
+            } else if (type == PKT_LIVE_TRAINS) {
+                handleLiveTrainsPacket(payload);
+            } else if (type == PKT_LIVE_MARKERS) {
+                handleLiveMarkersPacket(payload);
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    public List<LiveMarker> liveMarkers() {
+        if (System.currentTimeMillis() - this.liveMarkersUpdatedMs > 8000L) {
+            return java.util.Collections.emptyList();
+        }
+        return this.liveMarkers;
+    }
+
+    private void handleLiveMarkersPacket(byte[] payload) {
+        List<LiveMarker> decoded = decodeLiveMarkersPacket(payload);
+        if (decoded != null) {
+            this.liveMarkers = decoded;
+            this.liveMarkersUpdatedMs = System.currentTimeMillis();
+        }
+    }
+
+    public static List<LiveMarker> decodeLiveMarkersPacket(byte[] payload) {
+        if (payload == null || payload.length < 4) return null;
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            byte type = in.readByte();
+            if (type != PKT_LIVE_MARKERS) return null;
+            int ver = in.readUnsignedByte();
+            if (ver != 1) return null;
+            int count = in.readUnsignedShort();
+            if (count > 128) return null;
+            if (count == 0) return java.util.Collections.emptyList();
+            List<LiveMarker> out = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                byte kind = in.readByte();
+                int x = in.readInt();
+                int z = in.readInt();
+                int rgb = in.readInt() & 0xFFFFFF;
+                String lbl = in.readUTF();
+                out.add(new LiveMarker(kind, x, z, rgb, lbl));
+            }
+            return java.util.Collections.unmodifiableList(out);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -573,6 +704,255 @@ public final class ServerMapSync {
         }
     }
 
+    private void requestTrackCurves(Path dimDir) {
+        int knownCrc = 0;
+        try {
+            // 仅当本地轨道缓存确实非空时才上报已知 CRC，避免删除 metronav-tracks/*.bin 后跳过补拉
+            if (dimDir != null && MtrBridge.cachedTrackHopCount() > 0) {
+                Path marker = dimDir.resolve("track_curves.crc");
+                if (Files.isRegularFile(marker, new LinkOption[0])) {
+                    String raw = Files.readString(marker, StandardCharsets.UTF_8).trim();
+                    if (!raw.isEmpty()) {
+                        knownCrc = (int) Long.parseLong(raw, 16);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            knownCrc = 0;
+        }
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(5);
+            DataOutputStream out = new DataOutputStream(baos);
+            out.writeByte(PKT_TRACK_CURVES);
+            out.writeInt(knownCrc);
+            out.flush();
+            sendBytes(baos.toByteArray());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void handleTrackCurvesChunk(DataInputStream in) throws Exception {
+        int crc32 = in.readInt();
+        int chunkIdx = in.readUnsignedShort();
+        int totalChunks = in.readUnsignedShort();
+        int dataLen = in.readUnsignedShort();
+        if (totalChunks < 1 || totalChunks > MAX_CHUNKS || chunkIdx >= totalChunks || dataLen <= 0 || dataLen > 24000) {
+            return;
+        }
+        byte[] slice = new byte[dataLen];
+        in.readFully(slice);
+
+        byte[] assembled = null;
+        int curEpoch;
+        Path dimDir;
+        synchronized (this.lock) {
+            curEpoch = this.epoch.get();
+            dimDir = this.sessionDimDir;
+            if (this.trackAsmChunks == null || this.trackAsmCrc != crc32 || this.trackAsmTotal != totalChunks) {
+                this.trackAsmCrc = crc32;
+                this.trackAsmTotal = totalChunks;
+                this.trackAsmChunks = new byte[totalChunks][];
+                this.trackAsmCount = 0;
+            }
+            if (this.trackAsmChunks[chunkIdx] == null) {
+                this.trackAsmChunks[chunkIdx] = slice;
+                this.trackAsmCount++;
+            }
+            if (this.trackAsmCount == this.trackAsmTotal) {
+                int totalLen = 0;
+                for (byte[] ch : this.trackAsmChunks) {
+                    if (ch == null) return;
+                    totalLen += ch.length;
+                }
+                if (totalLen > 0 && totalLen <= MAX_REGION_BYTES) {
+                    assembled = new byte[totalLen];
+                    int pos = 0;
+                    for (byte[] ch : this.trackAsmChunks) {
+                        System.arraycopy(ch, 0, assembled, pos, ch.length);
+                        pos += ch.length;
+                    }
+                }
+                this.trackAsmChunks = null;
+                this.trackAsmCount = 0;
+                this.trackAsmTotal = 0;
+            }
+        }
+
+        if (assembled != null) {
+            final byte[] compBytes = assembled;
+            final int expectedCrc = crc32;
+            final int fEpoch = curEpoch;
+            final Path fDimDir = dimDir;
+            IO_EXEC.submit(() -> applyServerTrackBundle(fEpoch, fDimDir, expectedCrc, compBytes));
+        }
+    }
+
+    private void applyServerTrackBundle(int expectedEpoch, Path dimDir, int expectedCrc, byte[] compressed) {
+        if (this.epoch.get() != expectedEpoch || compressed == null || compressed.length == 0) {
+            return;
+        }
+        CRC32 crc = new CRC32();
+        crc.update(compressed);
+        if ((int) crc.getValue() != expectedCrc) {
+            return;
+        }
+        Map<String, List<double[]>> hops = decodeTrackCurvesBundle(compressed);
+        if (hops == null || hops.isEmpty() || this.epoch.get() != expectedEpoch) {
+            return;
+        }
+        synchronized (this.lock) {
+            if (this.epoch.get() != expectedEpoch) {
+                return;
+            }
+            this.trackBundleReceived = true;
+        }
+        if (dimDir != null) {
+            try {
+                Files.createDirectories(dimDir);
+                Files.writeString(dimDir.resolve("track_curves.crc"),
+                        Integer.toHexString(expectedCrc), StandardCharsets.UTF_8);
+            } catch (Throwable ignored) {
+            }
+        }
+        TrackCurvesCallback cb = this.trackCurvesCallback;
+        if (cb != null) {
+            cb.onTrackCurvesReady(hops, expectedCrc);
+            return;
+        }
+        try {
+            MtrBridge.importServerTrackCurves(hops, expectedCrc);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static Map<String, List<double[]>> decodeTrackCurvesBundle(byte[] compressed) {
+        Inflater inf = new Inflater();
+        ByteArrayOutputStream rawOut = new ByteArrayOutputStream(4096);
+        byte[] buf = new byte[4096];
+        try {
+            inf.setInput(compressed);
+            while (!inf.finished() && rawOut.size() < MAX_TRACK_UNCOMPRESSED) {
+                int n = inf.inflate(buf);
+                if (n <= 0) break;
+                rawOut.write(buf, 0, n);
+            }
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            inf.end();
+        }
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(rawOut.toByteArray()))) {
+            int magic = in.readInt();
+            int ver = in.readUnsignedShort();
+            int count = in.readInt();
+            if (magic != TRACK_BUNDLE_MAGIC || ver != 1 || count < 0 || count > 8000) {
+                return null;
+            }
+            Map<String, List<double[]>> map = new HashMap<>(count * 2 + 1);
+            for (int i = 0; i < count; i++) {
+                long pA = in.readLong();
+                long pB = in.readLong();
+                int pc = in.readUnsignedShort();
+                if (pc < 2 || pc > 2048) return null;
+                List<double[]> pts = new ArrayList<>(pc);
+                boolean valid = true;
+                for (int k = 0; k < pc; k++) {
+                    double x = in.readDouble();
+                    double y = in.readDouble();
+                    double z = in.readDouble();
+                    if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+                        valid = false;
+                    }
+                    pts.add(new double[]{x, y, z});
+                }
+                if (valid && pA != 0L && pB != 0L && pA != pB) {
+                    map.put(pA + "->" + pB, pts);
+                }
+            }
+            return map;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private void handleLiveTrainsPacket(byte[] payload) {
+        if (payload == null || payload.length < 3) return;
+        byte flag = payload[1];
+        byte[] raw;
+        if (flag == 1) {
+            Inflater inf = new Inflater();
+            ByteArrayOutputStream out = new ByteArrayOutputStream(1024);
+            byte[] buf = new byte[1024];
+            try {
+                inf.setInput(payload, 2, payload.length - 2);
+                while (!inf.finished() && out.size() < 256 * 1024) {
+                    int n = inf.inflate(buf);
+                    if (n <= 0) break;
+                    out.write(buf, 0, n);
+                }
+                raw = out.toByteArray();
+            } catch (Throwable ignored) {
+                return;
+            } finally {
+                inf.end();
+            }
+        } else {
+            raw = new byte[payload.length - 2];
+            System.arraycopy(payload, 2, raw, 0, raw.length);
+        }
+
+        long now = System.currentTimeMillis();
+        List<LiveTrainInfo> parsed;
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(raw))) {
+            int ver = in.readUnsignedShort();
+            int count = in.readUnsignedShort();
+            if (ver != 1 || count < 0 || count > 512) return;
+            parsed = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                long id = in.readLong();
+                double x = in.readDouble();
+                double z = in.readDouble();
+                double speedMps = in.readFloat();
+                float rawDist = in.readFloat();
+                double distToStop = rawDist >= 0.0f ? rawDist : Double.NaN;
+                int color = in.readInt();
+                long routeId = in.readLong();
+                int flags = in.readUnsignedByte();
+                boolean doorsOpen = (flags & 1) != 0;
+                boolean manual = (flags & 2) != 0;
+                boolean closeToDepot = (flags & 4) != 0;
+                int carCount = in.readUnsignedShort();
+                int passengers = in.readUnsignedShort();
+                long deviationMs = in.readInt();
+                String routeName = in.readUTF();
+                String dest = LiveTrainInfo.cleanDisplayName(in.readUTF());
+                String curSt = LiveTrainInfo.cleanDisplayName(in.readUTF());
+                String nextSt = LiveTrainInfo.cleanDisplayName(in.readUTF());
+                LiveTrainInfo.Status status = LiveTrainInfo.classifyStatus(
+                        speedMps, doorsOpen, manual, closeToDepot, distToStop);
+                parsed.add(new LiveTrainInfo(
+                        id, x, z, 0.0, 0.0, 0.0, 0.0, now,
+                        color, routeId, routeName, dest,
+                        curSt, nextSt, speedMps, speedMps * 3.6,
+                        status, doorsOpen, manual, false,
+                        carCount, passengers, deviationMs, distToStop
+                ));
+            }
+        } catch (Throwable ignored) {
+            return;
+        }
+
+        LiveTrainsCallback cb = this.liveTrainsCallback;
+        if (cb != null) {
+            cb.onLiveTrainsReady(parsed);
+            return;
+        }
+        try {
+            MtrLiveTracker.onServerLiveTrainsSnapshot(parsed);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void notifyLivePatch(int cx, int cz, int[] abgr, short[] heights) {
         LivePatchCallback cb = this.livePatchCallback;
         if (cb != null) {
@@ -773,6 +1153,16 @@ public final class ServerMapSync {
         this.joinTimeMs = 0L;
         this.manifestAttempts = 0;
         this.lastManifestReqMs = 0L;
+        this.trackReqAttempts = 0;
+        this.lastTrackReqMs = 0L;
+        this.trackBundleReceived = false;
+        this.trackAsmCrc = 0;
+        this.trackAsmTotal = 0;
+        this.trackAsmChunks = null;
+        this.trackAsmCount = 0;
+        this.lastLiveTrainsHeartbeatMs = 0L;
+        this.liveMarkers = java.util.Collections.emptyList();
+        this.liveMarkersUpdatedMs = 0L;
         this.manifestReceived = false;
         this.pendingWorldName = null;
         this.pendingTotalParts = 0;

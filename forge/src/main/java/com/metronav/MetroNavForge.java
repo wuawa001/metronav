@@ -4,6 +4,7 @@ import com.metronav.gui.MapScreen;
 import com.metronav.gui.MapScreenImpl;
 import com.metronav.map.ForgeMapNet;
 import com.metronav.map.ServerMapSync;
+import com.metronav.nav.ChatShareTracker;
 import com.metronav.nav.NavigationSession;
 import com.metronav.render.NavHud;
 import com.metronav.render.NavWorldRenderer;
@@ -11,13 +12,17 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraftforge.api.distmarker.Dist;
+import net.minecraftforge.client.event.ClientChatReceivedEvent;
 import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraftforge.client.event.RenderGuiOverlayEvent;
 import net.minecraftforge.client.event.RenderLevelStageEvent;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.IExtensionPoint;
+import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent;
+import net.minecraftforge.fml.loading.FMLEnvironment;
 import org.lwjgl.glfw.GLFW;
 
 /**
@@ -35,8 +40,17 @@ public final class MetroNavForge {
     public static KeyMapping stopNavKey;
 
     public MetroNavForge() {
-        MetroNavConfig.load();
-        ForgeMapNet.init();
+        try {
+            ModLoadingContext.get().registerExtensionPoint(
+                    IExtensionPoint.DisplayTest.class,
+                    () -> new IExtensionPoint.DisplayTest(() -> IExtensionPoint.DisplayTest.IGNORESERVERONLY, (remote, isServer) -> true)
+            );
+        } catch (Throwable ignored) {
+        }
+        if (FMLEnvironment.dist == Dist.CLIENT) {
+            MetroNavConfig.load();
+            ForgeMapNet.init();
+        }
     }
 
     /** 客户端事件：只有物主线程需要的都挂在这里。 */
@@ -106,6 +120,13 @@ public final class MetroNavForge {
         public static void onRenderLevel(RenderLevelStageEvent event) {
             if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
                 NavWorldRenderer.render(event);
+            }
+        }
+
+        @SubscribeEvent
+        public static void onChatReceived(ClientChatReceivedEvent event) {
+            if (event != null && event.getMessage() != null) {
+                ChatShareTracker.onChatMessage(event.getMessage().getString());
             }
         }
     }

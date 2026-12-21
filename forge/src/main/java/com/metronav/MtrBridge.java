@@ -43,6 +43,29 @@ public final class MtrBridge {
         DATA_GENERATION.incrementAndGet();
     }
 
+    /** Returns count of cached curved hops currently in memory (0 if MTR absent). */
+    public static int cachedTrackHopCount() {
+        if (!available()) {
+            return 0;
+        }
+        try {
+            return MtrTrackGeometry.cachedHopCount();
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    /** Imports authoritative server-pushed MTR track curves without leaking org.mtr.* into callers. */
+    public static void importServerTrackCurves(java.util.Map<String, java.util.List<double[]>> curves, int bundleCrc) {
+        if (!available() || curves == null || curves.isEmpty()) {
+            return;
+        }
+        try {
+            MtrTrackGeometry.importServerCurves(Minecraft.getInstance(), curves, bundleCrc);
+        } catch (Throwable ignored) {
+        }
+    }
+
     /** Lightweight O(1) data fingerprint to let UI screens skip unnecessary RailwayIndex rebuilds. */
     public static long dataFingerprint() {
         if (!available()) {

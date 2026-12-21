@@ -155,7 +155,7 @@ public final class LiveTrainInfo {
     private double clampExtrapolationSec(long deltaMs) {
         if (deltaMs <= 0L) return 0.0;
         double sec = deltaMs * 0.001;
-        if (sec > 0.25) sec = 0.25;
+        if (sec > 0.55) sec = 0.55;
         if (Double.isFinite(this.distToStop)) {
             double vMag = Math.hypot(this.vx, this.vz);
             if (vMag > 0.1) {
@@ -307,23 +307,29 @@ public final class LiveTrainInfo {
         }
         int nStops = route.stationPoints.size();
         int hops = nStops - 1;
-        long[] effDur = new long[hops];
+        long[] travelDurs = new long[hops];
+        long[] stopDwells = new long[hops];
         long totalMs = 0L;
         for (int i = 0; i < hops; i++) {
-            long d = (durations != null && i < durations.length) ? durations[i] : 0L;
-            if (d < 500L) {
+            // MTR 4 Route.durations[i] is pure travel time (arrival[i+1] - departure[i]), excluding platform dwellTime
+            long travel = (durations != null && i < durations.length) ? durations[i] : 0L;
+            if (travel < 500L) {
                 List<double[]> poly = (route.hopCurves != null && i < route.hopCurves.size()) ? route.hopCurves.get(i) : null;
                 double len = polylineLength(poly, route.stationPoints.get(i), route.stationPoints.get(i + 1));
-                d = Math.max(8000L, Math.round(len / 16.0 * 1000.0) + 5000L);
+                travel = Math.max(5000L, Math.round(len / 16.0 * 1000.0));
             }
-            effDur[i] = d;
-            totalMs += d;
+            long rawDwell = (dwells != null && (i + 1) < dwells.length && dwells[i + 1] >= 0L)
+                    ? Math.min(dwells[i + 1], 60000L) : 5000L;
+            travelDurs[i] = travel;
+            stopDwells[i] = rawDwell;
+            totalMs += travel + rawDwell;
         }
         if (totalMs <= 0L) {
             return null;
         }
 
-        long firstDwell = (dwells != null && dwells.length > 0 && dwells[0] > 0L) ? Math.min(dwells[0], 30000L) : 5000L;
+        long firstDwell = (dwells != null && dwells.length > 0 && dwells[0] > 0L)
+                ? Math.min(dwells[0], 60000L) : 5000L;
         long terminalGraceMs = 5000L; // S5: keep terminal alighting visible briefly instead of vanishing at 0ms
         if (timeToEndMs < -terminalGraceMs || timeToEndMs > totalMs + firstDwell) {
             return null;
@@ -332,14 +338,14 @@ public final class LiveTrainInfo {
         long elapsedMs = Math.min(totalMs, totalMs - timeToEndMs);
         String dest = resolveStopName(index, route, hops);
 
-        // Dwelling at origin station before departing
+        // Dwelling at origin station: stay on the curved track platform endpoint rather than snapping to station marker center
         if (elapsedMs <= 0L) {
             double[] p0 = route.stationPoints.get(0);
             double[] p1 = route.stationPoints.get(1);
             List<double[]> poly0 = (route.hopCurves != null && !route.hopCurves.isEmpty()) ? route.hopCurves.get(0) : null;
             double[] sample0 = samplePolyline(poly0, p0, p1, 0.0);
             return new LiveTrainInfo(
-                    syntheticId, p0[0], p0[2], 0.0, 0.0, sample0[2], sample0[3], nowMs,
+                    syntheticId, sample0[0], sample0[1], 0.0, 0.0, sample0[2], sample0[3], nowMs,
                     route.color, route.id, route.name, dest,
                     resolveStopName(index, route, 0), resolveStopName(index, route, 1),
                     0.0, 0.0, Status.BOARDING, true, false, true, 0, 0, deviationMs
@@ -348,12 +354,11 @@ public final class LiveTrainInfo {
 
         long acc = 0L;
         for (int i = 0; i < hops; i++) {
-            long segDur = effDur[i];
-            if (elapsedMs <= acc + segDur || i == hops - 1) {
-                long segElapsed = Math.max(0L, Math.min(segDur, elapsedMs - acc));
-                long rawDwell = (dwells != null && (i + 1) < dwells.length && dwells[i + 1] >= 0L) ? dwells[i + 1] : 5000L;
-                long segDwell = Math.min(rawDwell, Math.max(0L, segDur - 2000L));
-                long travelMs = Math.max(1000L, segDur - segDwell);
+            long travelMs = travelDurs[i];
+            long segDwell = stopDwells[i];
+            long segTotal = travelMs + segDwell;
+            if (elapsedMs <= acc + segTotal || i == hops - 1) {
+                long segElapsed = Math.max(0L, Math.min(segTotal, elapsedMs - acc));
 
                 double[] pA = route.stationPoints.get(i);
                 double[] pB = route.stationPoints.get(i + 1);
@@ -378,14 +383,14 @@ public final class LiveTrainInfo {
                     double[] sampleEnd = samplePolyline(poly, pA, pB, 1.0);
                     String nextSt = (i + 2 < nStops) ? resolveStopName(index, route, i + 2) : "";
                     return new LiveTrainInfo(
-                            syntheticId, pB[0], pB[2], 0.0, 0.0, sampleEnd[2], sampleEnd[3], nowMs,
+                            syntheticId, sampleEnd[0], sampleEnd[1], 0.0, 0.0, sampleEnd[2], sampleEnd[3], nowMs,
                             route.color, route.id, route.name, dest,
                             resolveStopName(index, route, i + 1), nextSt,
                             0.0, 0.0, Status.BOARDING, true, false, true, 0, 0, deviationMs
                     );
                 }
             }
-            acc += segDur;
+            acc += segTotal;
         }
         return null;
     }

@@ -1,0 +1,33 @@
+# opPNciTYMapLabels 底图同步与限速配置
+# 修改后执行 /maplabel reload 立即生效，无需重启服务器
+
+map-sync:
+  # 是否启用进服自动同步全城静态 .xwmc 底图（关闭后地名标注仍正常生效）
+  enabled: true
+  # 玩家进服后延迟多少秒再推送底图清单，避开进服区块与 MTR 数据加载高峰
+  join-delay-seconds: 6
+  # 单玩家最高同步速率（KB/s），建议按服务器出口带宽设置为 30~80
+  max-kb-per-sec-per-player: 40
+  # 全服总同步速率上限（KB/s），避免多人同时进服挤占总带宽
+  max-kb-per-sec-global: 100
+  # 单个地图分片大小（字节，4096~20000；越小越不易阻塞心跳与聊天包）
+  chunk-bytes: 8192
+  # Ping 自适应背压限流：自动监测玩家延迟，避免底图同步拖高游戏 ms
+  ping-throttle:
+    enabled: true
+    # 延迟达到该值（ms）或高于空闲基线超过 slow-delta-ms 时降至 35% 速率
+    slow-ping-ms: 150
+    slow-delta-ms: 70
+    # 延迟达到该值（ms）或高于空闲基线超过 pause-delta-ms 时暂停底图发包，等待回落
+    pause-ping-ms: 280
+    pause-delta-ms: 140
+
+track-sync:
+  # 是否向 MetroNav 客户端同步服务端 MTR 4 全城真实轨道曲线（仅约 15-30 KB，解决联机远处线路呈直线的问题）
+  enabled: true
+  # 是否向打开地图的玩家按需推送全城 MTR 4 真实物理列车实时速度/坐标/车门/红灯停车遥测（关图 0 流量，开图约 1 KB/s）
+  live-trains-enabled: true
+  # 是否向打开地图的玩家按需推送同世界在线玩家、本人载具与市政事件标点（关图 0 流量，开图 < 0.3 KB/s，玩家可用 /maplabel hide 隐身）
+  live-markers-enabled: true
+  # 定时检测 MTR 车厂/线路变更的周期（秒；0 表示仅开服与 /maplabel reload 时提取）
+  refresh-check-seconds: 60

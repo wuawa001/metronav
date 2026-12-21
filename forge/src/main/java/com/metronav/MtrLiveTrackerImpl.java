@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.metronav.map.ServerMapSync;
 import com.metronav.nav.LiveTrainInfo;
 import com.metronav.nav.NavText;
 import com.metronav.nav.NavigationSession;
@@ -144,6 +145,12 @@ final class MtrLiveTrackerImpl {
     private static long simHeadingEpoch = -1L;
 
     // Multiplayer throttled snapshot + background map-API timetable cache (T4-T9/S1/S2)
+    private static final long SERVER_TRAINS_TTL_MS = 3500L;
+    private static volatile List<LiveTrainInfo> cachedServerTrains = Collections.emptyList();
+    private static volatile long cachedServerSnapMs = 0L;
+    private static final Map<Long, double[]> serverPrevPosHeading = new HashMap<>();
+    private static long serverHeadingEpoch = -1L;
+
     private static volatile List<LiveTrainInfo> cachedMpTrains = Collections.emptyList();
     private static volatile long cachedMpSnapMs = 0L;
     private static volatile long lastMpMergeTriggerMs = 0L;
@@ -251,6 +258,8 @@ final class MtrLiveTrackerImpl {
             activeWorldKey = "";
             cachedSimTrains = Collections.emptyList();
             cachedSimSnapMs = 0L;
+            cachedServerTrains = Collections.emptyList();
+            cachedServerSnapMs = 0L;
             cachedMpTrains = Collections.emptyList();
             cachedMpSnapMs = 0L;
         }
@@ -315,6 +324,8 @@ final class MtrLiveTrackerImpl {
             activeWorldKey = key != null ? key : "";
             cachedSimTrains = Collections.emptyList();
             cachedSimSnapMs = 0L;
+            cachedServerTrains = Collections.emptyList();
+            cachedServerSnapMs = 0L;
             cachedMpTrains = Collections.emptyList();
             cachedMpSnapMs = 0L;
         }
@@ -388,6 +399,15 @@ final class MtrLiveTrackerImpl {
                 return cachedSimTrains;
             }
 
+            // On-demand 0x05 subscription heartbeat while map is open (0 B/s when closed)
+            try {
+                ServerMapSync.get().heartbeatLiveTrains();
+            } catch (Throwable ignored) {
+            }
+            if (cachedServerSnapMs > 0L && (now - cachedServerSnapMs) <= SERVER_TRAINS_TTL_MS) {
+                return cachedServerTrains;
+            }
+
             maybePollMultiplayerApi(mc, now);
             if (now - lastMpMergeTriggerMs >= MP_MERGE_INTERVAL_MS && mpMergeInFlight.compareAndSet(false, true)) {
                 lastMpMergeTriggerMs = now;
@@ -412,6 +432,8 @@ final class MtrLiveTrackerImpl {
             activeWorldKey = key;
             cachedSimTrains = Collections.emptyList();
             cachedSimSnapMs = 0L;
+            cachedServerTrains = Collections.emptyList();
+            cachedServerSnapMs = 0L;
             cachedMpTrains = Collections.emptyList();
             cachedMpSnapMs = 0L;
         }
@@ -441,6 +463,91 @@ final class MtrLiveTrackerImpl {
         if (mc == null || mc.level == null || mc.level.dimension() == null) return "minecraft/overworld";
         ResourceLocation loc = mc.level.dimension().location();
         return loc.getNamespace() + "/" + loc.getPath();
+    }
+
+    static void onServerLiveTrainsSnapshot(List<LiveTrainInfo> rawList) {
+        if (rawList == null) return;
+        final long reqEpoch;
+        final String reqWorldKey;
+        synchronized (PUBLISH_LOCK) {
+            reqEpoch = WORLD_EPOCH.get();
+            reqWorldKey = activeWorldKey;
+        }
+        if (reqWorldKey == null || reqWorldKey.isEmpty()) {
+            return;
+        }
+        final long snapMs = System.currentTimeMillis();
+        LIVE_WORKER.execute(() -> {
+            try {
+                if (WORLD_EPOCH.get() != reqEpoch || !reqWorldKey.equals(activeWorldKey)) {
+                    return;
+                }
+                if (serverHeadingEpoch != reqEpoch) {
+                    serverPrevPosHeading.clear();
+                    serverHeadingEpoch = reqEpoch;
+                }
+                List<LiveTrainInfo> out = new ArrayList<>(rawList.size());
+                Set<Long> seenIds = new HashSet<>(rawList.size() * 2 + 1);
+                for (int i = 0; i < rawList.size(); i++) {
+                    LiveTrainInfo t = rawList.get(i);
+                    if (t == null || !seenIds.add(t.id)) continue;
+                    double hx = 0.0, hz = 0.0;
+                    boolean velValid = true;
+                    double[] prev = serverPrevPosHeading.get(t.id);
+                    if (prev != null) {
+                        double dx = t.x - prev[0];
+                        double dz = t.z - prev[1];
+                        double d = Math.hypot(dx, dz);
+                        if (d > 160.0) {
+                            prev[0] = t.x;
+                            prev[1] = t.z;
+                            prev[2] = 0.0;
+                            prev[3] = 0.0;
+                            velValid = false;
+                        } else if (d > 0.08) {
+                            hx = dx / d;
+                            hz = dz / d;
+                            if ((prev[2] != 0.0 || prev[3] != 0.0) && t.speedMps > 2.0
+                                    && (hx * prev[2] + hz * prev[3]) < -0.5) {
+                                velValid = false;
+                            }
+                            prev[0] = t.x;
+                            prev[1] = t.z;
+                            prev[2] = hx;
+                            prev[3] = hz;
+                        } else {
+                            hx = prev[2];
+                            hz = prev[3];
+                        }
+                    } else {
+                        serverPrevPosHeading.put(t.id, new double[]{t.x, t.z, 0.0, 0.0});
+                        velValid = false;
+                    }
+                    boolean moving = velValid
+                            && t.status != LiveTrainInfo.Status.BOARDING
+                            && t.status != LiveTrainInfo.Status.STOPPED
+                            && t.status != LiveTrainInfo.Status.DEPOT
+                            && t.speedMps >= 0.35;
+                    double vx = moving ? hx * t.speedMps : 0.0;
+                    double vz = moving ? hz * t.speedMps : 0.0;
+                    out.add(new LiveTrainInfo(
+                            t.id, t.x, t.z, vx, vz, hx, hz, snapMs,
+                            t.color, t.routeId, t.routeName, t.destination,
+                            t.currentStation, t.nextStation, t.speedMps, t.speedKmh,
+                            t.status, t.doorsOpen, t.manual, false,
+                            t.carCount, t.passengerCount, t.deviationMs, t.distToStop
+                    ));
+                }
+                serverPrevPosHeading.keySet().retainAll(seenIds);
+                synchronized (PUBLISH_LOCK) {
+                    if (WORLD_EPOCH.get() == reqEpoch && reqWorldKey.equals(activeWorldKey)) {
+                        cachedServerTrains = out.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(out);
+                        cachedServerSnapMs = snapMs;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        });
     }
 
     // -------------------------------------------------------------------------
@@ -1120,12 +1227,12 @@ final class MtrLiveTrackerImpl {
         }
         try {
             LongArrayList pids = resolveStationPlatformIds(index, stationId);
-            if (pids == null || pids.isEmpty()) {
-                return Collections.emptyList();
-            }
-            ObjectArrayList<ArrivalResponse> raw = ArrivalsCacheClient.INSTANCE.requestArrivals(pids);
+            ObjectArrayList<ArrivalResponse> raw = (pids != null && !pids.isEmpty())
+                    ? ArrivalsCacheClient.INSTANCE.requestArrivals(pids)
+                    : null;
             if (raw == null || raw.isEmpty()) {
-                return Collections.emptyList();
+                return MtrLiveTracker.estimateArrivalsFromLiveTrains(
+                        index, stationId, getLiveTrains(index), preferRouteId, preferLineName, maxCount);
             }
             long nowServerMs = System.currentTimeMillis() + ArrivalsCacheClient.INSTANCE.getMillisOffset();
             String normPrefer = (preferLineName != null && !preferLineName.isEmpty())
@@ -1189,9 +1296,28 @@ final class MtrLiveTrackerImpl {
                     out.add(source.get(i));
                 }
             }
+            if (out.size() < maxCount) {
+                List<MtrLiveTracker.NextArrival> est = MtrLiveTracker.estimateArrivalsFromLiveTrains(
+                        index, stationId, getLiveTrains(index), preferRouteId, preferLineName, maxCount);
+                if (!est.isEmpty()) {
+                    Set<String> have = new HashSet<>();
+                    for (MtrLiveTracker.NextArrival na : out) {
+                        have.add(NavText.lineName(na.routeName) + "|" + na.destination);
+                    }
+                    for (MtrLiveTracker.NextArrival na : est) {
+                        if (out.size() >= maxCount) break;
+                        String sig = NavText.lineName(na.routeName) + "|" + na.destination;
+                        if (have.add(sig)) {
+                            out.add(na);
+                        }
+                    }
+                    out.sort(bySoonest);
+                }
+            }
             return out;
         } catch (Throwable ignored) {
-            return Collections.emptyList();
+            return MtrLiveTracker.estimateArrivalsFromLiveTrains(
+                    index, stationId, getLiveTrains(index), preferRouteId, preferLineName, maxCount);
         }
     }
 

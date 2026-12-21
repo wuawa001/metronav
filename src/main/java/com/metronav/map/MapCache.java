@@ -136,6 +136,7 @@ public class MapCache {
             this.lastWorldKey = key;
             this.lastDetectTryMs = 0L;
             this.regionSet = false;
+            this.texSize = 512;
             this.xaero = null;
             this.xaeroApplied.clear();
             if (!this.regionTiles.isEmpty()) {
@@ -239,7 +240,6 @@ public class MapCache {
             tile = new RegionTile(rx, rz, loc, img, tex);
             this.regionTiles.put(k, tile);
             evictExcessRegionTiles(client);
-            this.regionSet = true;
         }
         int gx0 = (cx & 31) << 4;
         int gz0 = (cz & 31) << 4;
@@ -354,9 +354,10 @@ public class MapCache {
             this.regionSet = true;
             return;
         }
-        if (!this.regionSet) {
+        if (!this.regionSet || this.base == null || this.overlay == null) {
             this.anchorX = viewCX;
             this.anchorZ = viewCZ;
+            this.texSize = 512;
             this.regionSet = true;
             this.base = new NativeImage(NativeImage.Format.RGBA, 512, 512, false);
             this.overlay = new NativeImage(NativeImage.Format.RGBA, 512, 512, false);

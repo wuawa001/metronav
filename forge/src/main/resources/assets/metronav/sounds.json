@@ -1,0 +1,2547 @@
+{
+  "nav.next_station": {
+    "subtitle": "subtitles.metronav.nav.next_station",
+    "sounds": [
+      {
+        "name": "metronav:nav/next_station",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "nav.pre_alight": {
+    "subtitle": "subtitles.metronav.nav.pre_alight",
+    "sounds": [
+      {
+        "name": "metronav:nav/pre_alight",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "nav.arrived_alight": {
+    "subtitle": "subtitles.metronav.nav.arrived_alight",
+    "sounds": [
+      {
+        "name": "metronav:nav/arrived_alight",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "nav.pre_transfer": {
+    "subtitle": "subtitles.metronav.nav.pre_transfer",
+    "sounds": [
+      {
+        "name": "metronav:nav/pre_transfer",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "nav.arrived_transfer": {
+    "subtitle": "subtitles.metronav.nav.arrived_transfer",
+    "sounds": [
+      {
+        "name": "metronav:nav/arrived_transfer",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.chime_arrived_alight": {
+    "sounds": [
+      {
+        "name": "metronav:pa/chime_arrived_alight",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.chime_arrived_transfer": {
+    "sounds": [
+      {
+        "name": "metronav:pa/chime_arrived_transfer",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.chime_next": {
+    "sounds": [
+      {
+        "name": "metronav:pa/chime_next",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.chime_pre_alight": {
+    "sounds": [
+      {
+        "name": "metronav:pa/chime_pre_alight",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.chime_pre_transfer": {
+    "sounds": [
+      {
+        "name": "metronav:pa/chime_pre_transfer",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.l_618cc8f7ae": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/l_618cc8f7ae",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.l_7afd7cd7f9": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/l_7afd7cd7f9",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.l_b32391dfbd": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/l_b32391dfbd",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.l_efa175adb3": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/l_efa175adb3",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_1": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_1",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_10": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_10",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_11": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_11",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_12": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_12",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_13": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_13",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_14": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_14",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_15": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_15",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_16": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_16",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_17": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_17",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_18": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_18",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_19": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_19",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_2": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_2",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_20": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_20",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_3": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_3",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_4": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_4",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_5": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_5",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_6": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_6",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_7": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_7",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_8": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_8",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.lnum_9": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/lnum_9",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.mind_gap": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/mind_gap",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.next_is": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/next_is",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.prepare_alight": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/prepare_alight",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.prepare_transfer": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/prepare_transfer",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_07258a2e02": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_07258a2e02",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_0ad81f3a7f": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_0ad81f3a7f",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_104b0c4fdd": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_104b0c4fdd",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_1106a0f840": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_1106a0f840",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_1236ed80e3": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_1236ed80e3",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_19668a7b4b": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_19668a7b4b",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_1aca7f4d87": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_1aca7f4d87",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_1de1947ebc": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_1de1947ebc",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_283c698b9a": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_283c698b9a",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_288738699d": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_288738699d",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_3d695832e9": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_3d695832e9",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_41c8cf12c6": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_41c8cf12c6",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_4747b96854": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_4747b96854",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_48e9c9fcd7": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_48e9c9fcd7",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_4919d2c6f0": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_4919d2c6f0",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_4fd934e37d": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_4fd934e37d",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_501d28568f": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_501d28568f",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_51085cfb0c": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_51085cfb0c",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_524bb1e9c9": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_524bb1e9c9",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_551fce7251": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_551fce7251",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_61818f9033": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_61818f9033",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_625ba5c6e3": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_625ba5c6e3",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_64601c0a86": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_64601c0a86",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_6c89a71ae8": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_6c89a71ae8",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_79a91f2c75": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_79a91f2c75",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_7b62b50281": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_7b62b50281",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_90f79c2147": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_90f79c2147",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_95ce08eec8": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_95ce08eec8",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_a53b4af9ba": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_a53b4af9ba",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_a62f40f7b6": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_a62f40f7b6",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_acd9c2af8b": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_acd9c2af8b",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_b7b42ceac0": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_b7b42ceac0",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_bfd8c98241": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_bfd8c98241",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_c0803dc583": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_c0803dc583",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_c4c03bb844": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_c4c03bb844",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_c9a607eeb2": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_c9a607eeb2",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_cac1b1e29e": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_cac1b1e29e",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_d48c2012e6": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_d48c2012e6",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_d63b6a9b20": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_d63b6a9b20",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_e46b49a124": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_e46b49a124",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_ee1d03bb25": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_ee1d03bb25",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_f049876a54": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_f049876a54",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_f0b2b86513": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_f0b2b86513",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_f10eab8345": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_f10eab8345",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.s_f9746dd00a": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/s_f9746dd00a",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.en.transfer_signs": {
+    "sounds": [
+      {
+        "name": "metronav:pa/en/transfer_signs",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.arrived_alight": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/arrived_alight",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.l_618cc8f7ae": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/l_618cc8f7ae",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.l_7afd7cd7f9": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/l_7afd7cd7f9",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.l_b32391dfbd": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/l_b32391dfbd",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.l_efa175adb3": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/l_efa175adb3",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_1": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_1",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_10": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_10",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_11": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_11",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_12": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_12",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_13": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_13",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_14": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_14",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_15": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_15",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_16": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_16",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_17": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_17",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_18": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_18",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_19": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_19",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_2": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_2",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_20": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_20",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_3": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_3",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_4": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_4",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_5": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_5",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_6": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_6",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_7": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_7",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_8": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_8",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.lnum_9": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/lnum_9",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.next_is": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/next_is",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.prepare_alight": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/prepare_alight",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.prepare_transfer": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/prepare_transfer",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_07258a2e02": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_07258a2e02",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_0ad81f3a7f": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_0ad81f3a7f",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_104b0c4fdd": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_104b0c4fdd",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_1106a0f840": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_1106a0f840",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_1236ed80e3": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_1236ed80e3",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_19668a7b4b": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_19668a7b4b",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_1aca7f4d87": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_1aca7f4d87",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_1de1947ebc": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_1de1947ebc",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_283c698b9a": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_283c698b9a",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_288738699d": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_288738699d",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_3d695832e9": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_3d695832e9",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_41c8cf12c6": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_41c8cf12c6",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_4747b96854": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_4747b96854",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_48e9c9fcd7": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_48e9c9fcd7",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_4919d2c6f0": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_4919d2c6f0",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_4fd934e37d": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_4fd934e37d",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_501d28568f": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_501d28568f",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_51085cfb0c": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_51085cfb0c",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_524bb1e9c9": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_524bb1e9c9",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_551fce7251": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_551fce7251",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_61818f9033": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_61818f9033",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_625ba5c6e3": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_625ba5c6e3",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_64601c0a86": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_64601c0a86",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_6c89a71ae8": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_6c89a71ae8",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_79a91f2c75": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_79a91f2c75",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_7b62b50281": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_7b62b50281",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_90f79c2147": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_90f79c2147",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_95ce08eec8": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_95ce08eec8",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_a53b4af9ba": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_a53b4af9ba",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_a62f40f7b6": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_a62f40f7b6",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_acd9c2af8b": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_acd9c2af8b",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_b7b42ceac0": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_b7b42ceac0",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_bfd8c98241": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_bfd8c98241",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_c0803dc583": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_c0803dc583",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_c4c03bb844": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_c4c03bb844",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_c9a607eeb2": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_c9a607eeb2",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_cac1b1e29e": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_cac1b1e29e",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_d48c2012e6": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_d48c2012e6",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_d63b6a9b20": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_d63b6a9b20",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_e46b49a124": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_e46b49a124",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_ee1d03bb25": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_ee1d03bb25",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_f049876a54": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_f049876a54",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_f0b2b86513": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_f0b2b86513",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_f10eab8345": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_f10eab8345",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.yue.s_f9746dd00a": {
+    "sounds": [
+      {
+        "name": "metronav:pa/yue/s_f9746dd00a",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.arrived_alight": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/arrived_alight",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.arrived_transfer_any": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/arrived_transfer_any",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.arrived_transfer_to": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/arrived_transfer_to",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.can_transfer": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/can_transfer",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.l_618cc8f7ae": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/l_618cc8f7ae",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.l_7afd7cd7f9": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/l_7afd7cd7f9",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.l_b32391dfbd": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/l_b32391dfbd",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.l_efa175adb3": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/l_efa175adb3",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.line_suffix": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/line_suffix",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_1": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_1",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_10": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_10",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_11": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_11",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_12": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_12",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_13": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_13",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_14": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_14",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_15": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_15",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_16": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_16",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_17": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_17",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_18": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_18",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_19": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_19",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_2": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_2",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_20": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_20",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_3": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_3",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_4": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_4",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_5": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_5",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_6": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_6",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_7": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_7",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_8": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_8",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.lnum_9": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/lnum_9",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.next_is": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/next_is",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_1": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_1",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_10": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_10",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_11": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_11",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_12": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_12",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_13": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_13",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_14": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_14",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_15": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_15",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_16": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_16",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_17": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_17",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_18": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_18",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_19": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_19",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_2": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_2",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_20": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_20",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_3": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_3",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_4": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_4",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_5": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_5",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_6": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_6",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_7": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_7",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_8": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_8",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.num_9": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/num_9",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.prepare_alight": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/prepare_alight",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.prepare_transfer": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/prepare_transfer",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_07258a2e02": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_07258a2e02",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_0ad81f3a7f": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_0ad81f3a7f",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_104b0c4fdd": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_104b0c4fdd",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_1106a0f840": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_1106a0f840",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_1236ed80e3": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_1236ed80e3",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_19668a7b4b": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_19668a7b4b",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_1aca7f4d87": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_1aca7f4d87",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_1de1947ebc": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_1de1947ebc",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_283c698b9a": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_283c698b9a",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_288738699d": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_288738699d",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_3d695832e9": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_3d695832e9",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_41c8cf12c6": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_41c8cf12c6",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_4747b96854": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_4747b96854",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_48e9c9fcd7": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_48e9c9fcd7",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_4919d2c6f0": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_4919d2c6f0",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_4fd934e37d": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_4fd934e37d",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_501d28568f": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_501d28568f",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_51085cfb0c": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_51085cfb0c",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_524bb1e9c9": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_524bb1e9c9",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_551fce7251": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_551fce7251",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_61818f9033": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_61818f9033",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_625ba5c6e3": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_625ba5c6e3",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_64601c0a86": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_64601c0a86",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_6c89a71ae8": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_6c89a71ae8",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_79a91f2c75": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_79a91f2c75",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_7b62b50281": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_7b62b50281",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_90f79c2147": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_90f79c2147",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_95ce08eec8": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_95ce08eec8",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_a53b4af9ba": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_a53b4af9ba",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_a62f40f7b6": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_a62f40f7b6",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_acd9c2af8b": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_acd9c2af8b",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_b7b42ceac0": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_b7b42ceac0",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_bfd8c98241": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_bfd8c98241",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_c0803dc583": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_c0803dc583",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_c4c03bb844": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_c4c03bb844",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_c9a607eeb2": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_c9a607eeb2",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_cac1b1e29e": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_cac1b1e29e",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_d48c2012e6": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_d48c2012e6",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_d63b6a9b20": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_d63b6a9b20",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_e46b49a124": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_e46b49a124",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_ee1d03bb25": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_ee1d03bb25",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_f049876a54": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_f049876a54",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_f0b2b86513": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_f0b2b86513",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_f10eab8345": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_f10eab8345",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  },
+  "pa.zh.s_f9746dd00a": {
+    "sounds": [
+      {
+        "name": "metronav:pa/zh/s_f9746dd00a",
+        "stream": false,
+        "volume": 1.0,
+        "pitch": 1.0
+      }
+    ]
+  }
+}

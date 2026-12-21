@@ -44,6 +44,9 @@ public final class NavHud {
     private static int cachedLiveColor = 0;
     private static long cachedLiveStation = 0L;
     private static long lastLivePollMs = 0L;
+    private static int cachedPidsGen = -1;
+    private static int cachedPidsIdx = -1;
+    private static NavigationSession.PidsView cachedPidsView = null;
 
     private static final class LegChip {
         final int legIndex;
@@ -111,6 +114,9 @@ public final class NavHud {
                 smoothSpeedMps = 0.0;
                 cachedLiveText = null;
                 cachedLiveStation = 0L;
+                cachedPidsView = null;
+                cachedPidsGen = -1;
+                cachedPidsIdx = -1;
                 return;
             }
             if (!MetroNavConfig.get().hudEnabled) {
@@ -159,6 +165,20 @@ public final class NavHud {
                 cachedLaneInfo = null;
             }
             boolean hasLane = cachedLaneInfo != null;
+            if (!hasLane && readout.state == NavReadout.State.TRANSIT) {
+                int gen = session.generation();
+                int curIdx = session.currentIndex();
+                if (cachedPidsGen != gen || cachedPidsIdx != curIdx) {
+                    cachedPidsGen = gen;
+                    cachedPidsIdx = curIdx;
+                    cachedPidsView = session.buildPidsView();
+                }
+            } else {
+                cachedPidsView = null;
+                cachedPidsGen = -1;
+                cachedPidsIdx = -1;
+            }
+            int pidsH = cachedPidsView != null ? (cachedPidsView.nextTxLabels.length > 0 ? 43 : 29) : 0;
 
             String cueTag = null;
             String cueText = null;
@@ -193,7 +213,7 @@ public final class NavHud {
             }
             boolean hasCue = cueTag != null && cueText != null && !cueText.isEmpty();
 
-            int totalH = topCardH + 4 + (hasLane ? 38 : 0) + stripH + 4 + (hasCue ? 23 : 0) + botH;
+            int totalH = topCardH + 4 + (hasLane ? 38 : (pidsH > 0 ? pidsH + 4 : 0)) + stripH + 4 + (hasCue ? 23 : 0) + botH;
             MetroNavConfig cfg = MetroNavConfig.get();
             int screenW = client.getWindow().getGuiScaledWidth();
             int screenH = client.getWindow().getGuiScaledHeight();
@@ -218,13 +238,12 @@ public final class NavHud {
                 boxSubLabel = shortDist(stepDist);
             } else if (readout.state == NavReadout.State.TRANSIT) {
                 signColor = readout.lineColor != 0 ? NavTheme.opaque(readout.lineColor) : NavTheme.SIGN_BLUE;
-                NavigationSession.TransitCue tc = session.transitCue(px, py, pz);
-                if (tc != null && tc.phase == NavigationSession.TransitCue.Phase.ALIGHT) {
+                if (readout.transitAlight) {
                     iconIndex = 0;
                     boxSubLabel = I18n.tr("metronav.hud.alight_box");
-                } else if (tc != null && tc.stopsRemaining > 0) {
+                } else if (readout.transitStopsRemaining > 0) {
                     iconIndex = 8;
-                    boxSubLabel = I18n.tr("metronav.hud.stops_left_box", tc.stopsRemaining);
+                    boxSubLabel = I18n.tr("metronav.hud.stops_left_box", readout.transitStopsRemaining);
                 } else {
                     iconIndex = 8;
                     boxSubLabel = shortDist(stepDist);
@@ -310,13 +329,16 @@ public final class NavHud {
                 NavTheme.drawText(ctx, font, NavTheme.truncate(font, subRow, availW), textX, y0 + 42, subRowCol);
 
                 // -----------------------------------------------------------------
-                // 2. Lane-Level Guidance Bar (Driving Mode Only)
+                // 2. Lane-Level Guidance Bar (Driving) OR Dynamic Metro PIDS LCD Strip (Transit)
                 // -----------------------------------------------------------------
                 int nextY = y0 + topCardH + 4;
                 if (hasLane) {
                     int laneH = 34;
                     drawLaneGuidanceBar(ctx, font, cachedLaneInfo, x0, nextY, cardW, laneH);
                     nextY += laneH + 4;
+                } else if (cachedPidsView != null && pidsH > 0) {
+                    drawMetroPidsStrip(ctx, font, cachedPidsView, x0, nextY, cardW, pidsH);
+                    nextY += pidsH + 4;
                 }
 
                 // -----------------------------------------------------------------
@@ -441,6 +463,101 @@ public final class NavHud {
                 ? I18n.tr("metronav.live.platform_tag", a.platformName) : "";
         String eta = MtrLiveTracker.formatCountdown(a.etaSeconds, a.arrivingNow);
         return I18n.tr("metronav.live.hud_arrival", line, plat, eta);
+    }
+
+    /** 车厢动态 LCD 报站条（零每帧分配，仅消费缓存的 PidsView）。 */
+    private static void drawMetroPidsStrip(
+            GuiGraphics ctx, Font font, NavigationSession.PidsView pids,
+            int x0, int y0, int cardW, int stripH) {
+        NavTheme.drawGlassPanel(ctx, x0, y0, cardW, stripH, NavTheme.borderSubtle(), 0);
+        int n = pids.stopNames.length;
+        if (n < 2) {
+            return;
+        }
+        int lineRgb = pids.lineColor != 0 ? NavTheme.opaque(pids.lineColor) : NavTheme.SIGN_BLUE;
+        int passedCol = NavTheme.isLight() ? 0xFFB8C4D4 : 0xFF475569;
+        int padX = 24;
+        int trackLeft = x0 + padX;
+        int trackRight = x0 + cardW - padX;
+        int spanW = Math.max(20, trackRight - trackLeft);
+        int lineY = y0 + 9;
+
+        // 1. Track segments between stops (passed gray, active animated pulse, upcoming line color)
+        for (int i = 0; i + 1 < n; i++) {
+            int sx = trackLeft + (spanW * i) / (n - 1);
+            int ex = trackLeft + (spanW * (i + 1)) / (n - 1);
+            boolean isPassedSeg = (i + 1 < pids.nextSlot);
+            boolean isActiveSeg = (i + 1 == pids.nextSlot);
+            boolean isDashed = pids.hasHiddenMid && (i + 1 == n - 1);
+            int segCol = isPassedSeg ? passedCol : lineRgb;
+            if (isDashed) {
+                for (int dx = sx; dx < ex; dx += 6) {
+                    ctx.fill(dx, lineY - 1, Math.min(ex, dx + 3), lineY + 1, segCol);
+                }
+            } else {
+                ctx.fill(sx, lineY - 1, ex, lineY + 1, segCol);
+                if (isActiveSeg && ex - sx > 8) {
+                    int segLen = ex - sx;
+                    int pulseOff = (int) ((System.currentTimeMillis() / 35L) % segLen);
+                    int px1 = sx + pulseOff;
+                    ctx.fill(px1, lineY - 1, Math.min(ex, px1 + 6), lineY + 1, 0xFFFFFFFF);
+                }
+            }
+        }
+
+        // 2. Station nodes & concise labels
+        int slotW = (cardW - 12) / n;
+        boolean pulseOn = ((System.currentTimeMillis() / 420L) & 1L) == 0L;
+        for (int i = 0; i < n; i++) {
+            int cx = trackLeft + (spanW * i) / (n - 1);
+            boolean isPassed = i < pids.nextSlot;
+            boolean isNext = i == pids.nextSlot;
+            boolean isTarget = i == pids.targetSlot;
+
+            if (isNext) {
+                int ringCol = isTarget ? (pids.targetIsTransfer ? NavTheme.SIGN_AMBER : NavTheme.SIGN_GREEN) : lineRgb;
+                if (pulseOn) {
+                    ctx.fill(cx - 5, lineY - 5, cx + 5, lineY + 5, (ringCol & 0x00FFFFFF) | 0x44000000);
+                }
+                ctx.fill(cx - 3, lineY - 3, cx + 3, lineY + 3, ringCol);
+                ctx.fill(cx - 1, lineY - 1, cx + 1, lineY + 1, 0xFFFFFFFF);
+            } else if (isTarget) {
+                int tCol = pids.targetIsTransfer ? NavTheme.SIGN_AMBER : NavTheme.SIGN_GREEN;
+                ctx.fill(cx - 3, lineY - 3, cx + 3, lineY + 3, tCol);
+                ctx.fill(cx - 1, lineY - 1, cx + 1, lineY + 1, 0xFFFFFFFF);
+            } else if (isPassed) {
+                ctx.fill(cx - 2, lineY - 2, cx + 2, lineY + 2, passedCol);
+            } else {
+                ctx.fill(cx - 2, lineY - 2, cx + 2, lineY + 2, lineRgb);
+                ctx.fill(cx - 1, lineY - 1, cx + 1, lineY + 1, NavTheme.isLight() ? 0xFFFFFFFF : 0xFF0F172A);
+            }
+
+            String label = NavTheme.truncate(font, pids.stopNames[i], Math.max(24, slotW - 4));
+            int lw = font.width(label);
+            int lx = Math.max(x0 + 5, Math.min(x0 + cardW - 5 - lw, cx - lw / 2));
+            int textCol = isPassed ? NavTheme.textMuted()
+                    : (isNext ? NavTheme.textPrimary()
+                    : (isTarget ? (pids.targetIsTransfer ? NavTheme.textAmber() : NavTheme.textGreen()) : NavTheme.textSecondary()));
+            NavTheme.drawText(ctx, font, label, lx, y0 + 16, textCol);
+        }
+
+        // 3. Optional bottom row: colored transfer line badges for the NEXT station
+        if (pids.nextTxLabels.length > 0) {
+            int ty = y0 + 28;
+            String txPrefix = I18n.tr("metronav.hud.pids_transfer");
+            NavTheme.drawText(ctx, font, txPrefix, x0 + 8, ty + 2, NavTheme.textMuted());
+            int bx = x0 + 12 + font.width(txPrefix);
+            int maxX = x0 + cardW - 6;
+            for (int i = 0; i < pids.nextTxLabels.length; i++) {
+                String lbl = pids.nextTxLabels[i];
+                int bw = font.width(lbl) + 10;
+                if (bx + bw > maxX) {
+                    break;
+                }
+                int drawnW = NavTheme.drawPillBadge(ctx, font, lbl, bx, ty, pids.nextTxColors[i]);
+                bx += drawnW + 3;
+            }
+        }
     }
 
     private static void drawArrivalAlertBanner(GuiGraphics ctx, Font font, NavigationSession session, int screenW) {

@@ -47,12 +47,22 @@ public class MetroNavConfig {
     public String language = "auto";
     /** 地铁到站提前一站预警与音效提示开关（默认开启）。 */
     public boolean arrivalAlertEnabled = true;
+    /** 语音报站开关（默认开启；关闭后仅播放清脆原版提示音，资源包仍可随时覆盖自定义语音）。 */
+    public boolean voiceAnnouncement = true;
+    /** 报站播报音量（0.1~1.0，默认 1.0）。 */
+    public double voiceVolume = 1.0;
+    /** 报站语种模式：0=粤港澳三语极简（默认），1=纯普通话快速。 */
+    public int voiceMode = 0;
+    /** 极简纯地铁线网视图模式（关闭地形底图与 3D 建筑以提升流畅度与线路可读性）。 */
+    public boolean schematicMapMode = false;
     /** 导航 HUD 停靠角落：0=左上（默认），1=右上，2=左下，3=右下。 */
     public int hudCorner = 0;
     /** 导航 HUD 缩放倍率（默认 1.0，范围 0.65~1.50）。 */
     public double hudScale = 1.0;
     /** 地图上是否显示 MTR 实时运行列车光点（默认开启）。 */
     public boolean showLiveTrains = true;
+    /** 联机地图是否显示服务端推送的在线好友、本人载具与市政事件标点（默认开启）。 */
+    public boolean showLiveMarkers = true;
     /** 配置迁移版本号：字段保持默认 0，确保 Gson 反序列化旧版 metronav.json 时能识别并自动迁移。 */
     public int configVersion = 0;
     /** 两个站区相距这么近（水平格）就当可以步行换乘。
@@ -108,6 +118,8 @@ public class MetroNavConfig {
         roadMaxNodes = clampInt(roadMaxNodes, 1000, 200000);
         hudCorner = clampInt(hudCorner, 0, 3);
         hudScale = clamp(hudScale, 0.65, 1.50, 1.0);
+        voiceVolume = clamp(voiceVolume, 0.1, 1.0, 1.0);
+        voiceMode = clampInt(voiceMode, 0, 1);
         language = I18n.normalizeConfig(language);
     }
 

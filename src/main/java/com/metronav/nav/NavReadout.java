@@ -20,6 +20,8 @@ public final class NavReadout {
     public final String etaLabel;
     public final double progress;
     public final String hint;
+    public final int transitStopsRemaining;
+    public final boolean transitAlight;
 
     private NavReadout(
             State state,
@@ -31,7 +33,9 @@ public final class NavReadout {
             String nextLabel,
             String etaLabel,
             double progress,
-            String hint) {
+            String hint,
+            int transitStopsRemaining,
+            boolean transitAlight) {
         this.state = state;
         this.header = header;
         this.lineName = lineName == null ? "" : lineName;
@@ -42,6 +46,8 @@ public final class NavReadout {
         this.etaLabel = etaLabel == null ? "" : etaLabel;
         this.progress = progress;
         this.hint = hint;
+        this.transitStopsRemaining = transitStopsRemaining;
+        this.transitAlight = transitAlight;
     }
 
     public static NavReadout of(NavigationSession session, double x, double y, double z) {
@@ -60,7 +66,9 @@ public final class NavReadout {
                     null,
                     "",
                     1.0,
-                    null
+                    null,
+                    0,
+                    false
             );
         }
         NavigationSession.Waypoint wp = session.currentTarget();
@@ -96,13 +104,17 @@ public final class NavReadout {
                     nextLabel,
                     etaLabel,
                     prog,
-                    I18n.tr(replanned ? "metronav.nav.off_route_hint_replanned" : "metronav.nav.off_route_hint")
+                    I18n.tr(replanned ? "metronav.nav.off_route_hint_replanned" : "metronav.nav.off_route_hint"),
+                    0,
+                    false
             );
         }
         if (wp.isMetro()) {
             NavigationSession.TransitCue cue = session.transitCue(x, y, z);
             String inst = cue != null ? cue.text : wp.action;
             String hint = cue != null ? cue.hint : null;
+            int stopsRem = cue != null ? cue.stopsRemaining : 0;
+            boolean alightNow = cue != null && cue.phase == NavigationSession.TransitCue.Phase.ALIGHT;
             return new NavReadout(
                     State.TRANSIT,
                     header,
@@ -113,7 +125,9 @@ public final class NavReadout {
                     nextLabel,
                     etaLabel,
                     prog,
-                    hint
+                    hint,
+                    stopsRem,
+                    alightNow
             );
         }
         String hint = session.upcomingTransfer() != null ? I18n.tr("metronav.nav.next_transfer", session.upcomingTransfer()) : null;
@@ -127,7 +141,9 @@ public final class NavReadout {
                 nextLabel,
                 etaLabel,
                 prog,
-                hint
+                hint,
+                0,
+                false
         );
     }
 

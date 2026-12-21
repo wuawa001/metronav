@@ -3,7 +3,7 @@
 <p align="center"><img src="logo.png" width="180" alt="MetroNav"></p>
 
 <p align="center">
-  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v44"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=最新版&color=00E5FF" alt="Latest release"></a>
+  <a href="https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v51"><img src="https://img.shields.io/github/v/release/wuawa001/metronav?label=最新版&color=00E5FF" alt="Latest release"></a>
   <a href="https://github.com/wuawa001/metronav/releases"><img src="https://img.shields.io/github/downloads/wuawa001/metronav/total?label=下载量&color=00E5FF" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/wuawa001/metronav?color=00E5FF" alt="License"></a>
   <img src="https://img.shields.io/badge/Minecraft-1.20.1%20%7C%201.20.4-62B47A" alt="Minecraft">
@@ -25,6 +25,7 @@
 - **Xaero 地图无缝对接**：通过 XaeroLib 地图着色器直读实时显存底图，并支持 `.xwmc` / `.xwmc.outdated` / `.zip` 全缓存与内置地形兜底；
 - **联机与全服底图实时同步**：本模组可纯客户端独立使用（服务器无需安装）；搭配本仓库内置的可选服务端孪生插件 [`opPNciTY-MapLabels`](plugin/README.md) 后，支持管理员地名全服同步、新玩家进服免额外端口自动流式获取完整城市底图（无需安装 Xaero 也能看 2D/3D 城市地图），以及全服建筑/道路变更的秒级实时刷新；
 - **多语言自动适配与即时切换**：默认跟随玩家游戏/系统语言自动切换（内置简体中文、繁體中文、English、日本語），也可在地图右侧控制坞或车站目录顶栏免重载一键手动切换；
+- **内置三语地铁报站、极简纯线网与联机实时叠加层**：模组内置普通话/粤语/英语报站语音（支持三语/普通话/仅铃声切换与音量调节）、零地形渲染极简纯线网模式、联机实测列车实时到站倒计时、聊天栏分享坐标一键导航浮条，以及配合 `opPNciTY-MapLabels 1.5.0` 的在线好友/本人载具/市政事件实时标点（开图按需下发、关图零流量）；
 - **MTR 可选依赖**：没装 MTR 也能正常使用地图与纯步行导航。
 
 > English: [README.md](README.md)
@@ -41,19 +42,19 @@
 | 可选模组 | MTR 4.0.5（地铁导航）、Xaero's World Map（地图底图） |
 | Java | 17 及以上 |
 
-### 按版本与加载器选择 JAR（[前往最新推荐版 v1.7.9-v44](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v44)）
+### 按版本与加载器选择 JAR（[前往最新推荐版 v1.7.9-v51](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v51)）
 
 | 平台与用途 | 对应文件 |
 | --- | --- |
-| Minecraft 1.20.4 — **Fabric**（客户端） | `metronav-mc1.20.4-1.7.9-guide-v44.jar` |
-| Minecraft 1.20.4 — **Forge**（客户端） | `metronav-mc1.20.4-1.7.9-forge-v44.jar` |
-| Minecraft 1.20.1 — **Fabric**（客户端） | `metronav-mc1.20.1-1.7.9-fabric-v44.jar` |
-| Minecraft 1.20.1 — **Forge**（客户端） | `metronav-mc1.20.1-1.7.9-forge-v44.jar` |
-| Spigot / Paper / Mohist 1.20.x — **可选服务端配套插件** | `opPNciTY-MapLabels-1.2.1.jar`（[插件文档与源码](plugin/README.md)） |
+| Minecraft 1.20.4 — **Fabric**（客户端） | `metronav-mc1.20.4-1.7.9-guide-v51.jar` |
+| Minecraft 1.20.4 — **Forge**（客户端） | `metronav-mc1.20.4-1.7.9-forge-v51.jar` |
+| Minecraft 1.20.1 — **Fabric**（客户端） | `metronav-mc1.20.1-1.7.9-fabric-v51.jar` |
+| Minecraft 1.20.1 — **Forge**（客户端） | `metronav-mc1.20.1-1.7.9-forge-v51.jar` |
+| Spigot / Paper / Mohist 1.20.x — **可选服务端配套插件** | `opPNciTY-MapLabels-1.5.0.jar`（[插件文档与源码](plugin/README.md)） |
 
 > 本模组为**纯客户端模组**，放入你自己的 `mods` 文件夹即可，**服务器无需安装模组**。
-> 如需开启「全服地名同步 + 新玩家自动获取全城底图 + 建筑变更实时更新」，可将配套插件 `opPNciTY-MapLabels-1.2.1.jar` 放入服务端 `plugins/` 目录，详见 [plugin/README.md](plugin/README.md)。
-> `v1.0.0` ～ `v1.7.9-v43` 历史版本均已过时且**不推荐使用**，请直接下载最新版本 **`v1.7.9-v44`**。
+> 如需开启「全服地名同步 + 新玩家自动获取全城底图（含 Ping 自适应限流）+ 建筑变更实时更新 + 弯曲轨道/列车/好友实时标点」，可将配套插件 `opPNciTY-MapLabels-1.5.0.jar` 放入服务端 `plugins/` 目录，详见 [plugin/README.md](plugin/README.md)。
+> `v1.0.0` ～ `v1.7.9-v50` 历史版本均已过时且**不推荐使用**，请直接下载最新版本 **`v1.7.9-v51`**。
 
 ## 二、安装
 

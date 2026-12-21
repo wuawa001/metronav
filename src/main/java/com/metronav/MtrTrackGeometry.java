@@ -419,6 +419,100 @@ public final class MtrTrackGeometry {
         return ACTIVE_SIM_BUILD_TOKEN.get() == 0L && ACTIVE_CLIENT_BUILD_TOKEN.get() == 0L;
     }
 
+    /** Returns count of cached curved hops currently held in memory for the active world. */
+    public static int cachedHopCount() {
+        synchronized (CACHE_LOCK) {
+            return cachedHops.size();
+        }
+    }
+
+    /**
+     * Pure-Java authoritative hop curve importer (unit-testable without Minecraft instance).
+     * Stores server-provided real track polylines into {@code cachedHops} so multiplayer clients
+     * immediately render 100% curved tracks across the entire city without visiting every rail chunk.
+     */
+    public static int importServerCurvesDirect(Map<String, List<double[]>> serverHops) {
+        if (serverHops == null || serverHops.isEmpty()) {
+            return 0;
+        }
+        long now = System.currentTimeMillis();
+        int imported = 0;
+        synchronized (CACHE_LOCK) {
+            for (Map.Entry<String, List<double[]>> e : serverHops.entrySet()) {
+                String hopKey = e.getKey();
+                List<double[]> pts = e.getValue();
+                if (hopKey == null || hopKey.isEmpty() || pts == null || pts.size() < 2) {
+                    continue;
+                }
+                List<double[]> clean = new ArrayList<>(Math.min(pts.size(), MAX_POINTS_PER_HOP));
+                for (double[] p : pts) {
+                    if (p != null && p.length >= 3
+                            && Double.isFinite(p[0]) && Double.isFinite(p[1]) && Double.isFinite(p[2])) {
+                        clean.add(new double[]{p[0], p[1], p[2]});
+                    }
+                }
+                if (clean.size() < 2) continue;
+                List<double[]> bounded = clampPolyline(clean, MAX_POINTS_PER_HOP);
+                cachedHops.put(hopKey, new CachedHop(bounded, 0L, now, true, 0L, Collections.emptyList()));
+                failedHopRevision.remove(hopKey);
+                failedHopRetryAfterMs.remove(hopKey);
+                failedHopAttempts.remove(hopKey);
+                imported++;
+            }
+            if (imported > 0) {
+                cacheDirty = true;
+                CACHE_REVISION.incrementAndGet();
+            }
+        }
+        return imported;
+    }
+
+    /**
+     * Imports authoritative server-extracted MTR track curves asynchronously onto the active world cache,
+     * persists them to {@code config/metronav-tracks/*.bin}, and triggers an immediate UI/index rebuild.
+     */
+    public static void importServerCurves(Minecraft mc, Map<String, List<double[]>> serverHops, int bundleCrc) {
+        if (mc == null || mc.level == null || serverHops == null || serverHops.isEmpty()) {
+            return;
+        }
+        ensureWorldCache(mc);
+        final long epoch = WORLD_EPOCH.get();
+        final String wk = WorldIdentity.computeWorldKey(mc);
+        final Path cacheDir = cacheDirFor(mc);
+        TRACK_WORKER.execute(() -> {
+            try {
+                PendingDiskFlush flushSnap = null;
+                int imported = 0;
+                synchronized (CACHE_LOCK) {
+                    if (WORLD_EPOCH.get() != epoch || !wk.equals(currentWorldKey)) {
+                        return;
+                    }
+                    imported = importServerCurvesDirect(serverHops);
+                    if (imported > 0 && cacheDir != null && !wk.isEmpty()) {
+                        lastDiskSaveMs = System.currentTimeMillis();
+                        cacheDirty = false;
+                        Path file = cacheFileForDir(cacheDir, wk);
+                        flushSnap = enqueuePendingFlushLocked(
+                                wk, file,
+                                new ArrayList<>(cachedRails.values()),
+                                new HashMap<>(cachedHops));
+                    }
+                }
+                if (flushSnap != null) {
+                    executeFlushAndTrack(flushSnap);
+                }
+                if (imported > 0) {
+                    latestClientFingerprint = 0L;
+                    lastClientTriggerMs = 0L;
+                    MtrBridge.bumpDataGeneration();
+                    System.out.println("[MetroNav] Imported " + imported
+                            + " server MTR track curves (crc=" + Integer.toHexString(bundleCrc) + ")");
+                }
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
     /** Marks the cached singleplayer Simulator index for an immediate background refresh. */
     public static void requestSimRefresh() {
         simForceRefresh = true;

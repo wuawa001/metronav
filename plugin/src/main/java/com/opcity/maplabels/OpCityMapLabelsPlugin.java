@@ -22,6 +22,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.CRC32;
 import java.util.zip.Deflater;
 import java.util.zip.Inflater;
@@ -40,6 +41,7 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -80,17 +82,49 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     public static final byte PKT_MANIFEST = 0x01;
     public static final byte PKT_REGION = 0x02;
     public static final byte PKT_LIVE_CHUNK = 0x03;
+    public static final byte PKT_TRACK_CURVES = 0x04;
+    public static final byte PKT_LIVE_TRAINS = 0x05;
+    public static final byte PKT_LIVE_MARKERS = 0x06;
+    static final int LIVE_MARKERS_VERSION = 1;
+    public static final byte MARKER_PLAYER = 1;
+    public static final byte MARKER_VEHICLE = 2;
+    public static final byte MARKER_EVENT = 3;
 
     private static final int MANIFEST_BATCH = 1400;
-    private static final int CHUNK_SIZE = 20000;
+    private static final int DEFAULT_CHUNK_SIZE = 8192;
+    private static final int MIN_CHUNK_SIZE = 4096;
+    private static final int MAX_CHUNK_SIZE = 20000;
+    private static final int CLIENT_MAX_CHUNKS = 256;
     private static final int MAX_REGION_BYTES = 4 * 1024 * 1024;
-    private static final int MAX_QUEUE_PER_PLAYER = 96;
+    private static final int MAX_CONTROL_QUEUE_PER_PLAYER = 256;
+    private static final int MAX_ACTIVE_REGIONS_PER_PLAYER = 3;
     private static final int MAX_IN_FLIGHT_PER_PLAYER = 3;
     private static final long MANIFEST_COOLDOWN_MS = 2000L;
     private static final long LIVE_SYNC_COOLDOWN_MS = 3000L;
     private static final long MAX_LIVE_FILE_BYTES = 32L * 1024L * 1024L;
-    private static final int BYTES_PER_TICK_PLAYER = 42000;  // ~840 KB/s per player
-    private static final int BYTES_PER_TICK_GLOBAL = 240000; // ~4.8 MB/s server cap
+    private static final double SLOW_RATE_FACTOR = 0.35;
+    private static final int MIN_BASELINE_PING_MS = 15;
+    private static final int MAX_BASELINE_PING_MS = 400;
+    private static final int DEFAULT_BASELINE_PING_MS = 60;
+    private static final int PAUSE_DROP_STALE_TICKS = 160; // 连续暂停 8 秒后客户端已超时丢弃在途区域
+    private static final int IDLE_RAISE_BASELINE_TICKS = 300; // 空闲满 15 秒（一个 KeepAlive 周期）才允许基线上调
+    private static final long LIVE_TRAINS_SUB_TTL_MS = 3500L;
+
+    // 可通过 config.yml 配置并由 /maplabel reload 热更新的流控参数
+    private volatile boolean mapSyncEnabled = true;
+    private volatile boolean trackSyncEnabled = true;
+    private volatile boolean liveTrainsSyncEnabled = true;
+    private volatile boolean liveMarkersSyncEnabled = true;
+    private volatile int trackRefreshCheckSeconds = 60;
+    private volatile int joinDelaySeconds = 6;
+    private volatile int maxBytesPerSecPlayer = 40 * 1024;
+    private volatile int maxBytesPerSecGlobal = 100 * 1024;
+    private volatile int regionChunkBytes = DEFAULT_CHUNK_SIZE;
+    private volatile boolean pingThrottleEnabled = true;
+    private volatile int slowPingMs = 150;
+    private volatile int slowPingDeltaMs = 70;
+    private volatile int pausePingMs = 280;
+    private volatile int pausePingDeltaMs = 140;
 
     // 实时区块增量采样限流常量（硬保证主线程 < 0.3ms/tick）
     private static final long LIVE_DEBOUNCE_MS = 2500L;
@@ -103,15 +137,23 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     private final Object liveIoLock = new Object();
     private File dataFile;
 
-    // 静态 .xwmc 底图索引
+    // 静态 .xwmc 底图索引与每玩家令牌桶/交错流控状态
     private File mapsRoot;
     private volatile Map<String, Map<Long, RegionEntry>> mapCatalog = Collections.emptyMap();
-    private final Map<UUID, Queue<byte[]>> sendQueues = new ConcurrentHashMap<>();
+    private volatile Map<String, MtrServerTrackExtractor.TrackBundle> trackBundlesByDim = Collections.emptyMap();
+    private final Object trackScanLock = new Object();
+    private final Map<UUID, PlayerSendState> sendStates = new ConcurrentHashMap<>();
     private final Map<UUID, Set<Long>> readingInFlight = new ConcurrentHashMap<>();
     private final Map<UUID, Long> lastManifestReqMs = new ConcurrentHashMap<>();
     private final Map<UUID, Long> lastLiveReqMs = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> lastTrackReqMs = new ConcurrentHashMap<>();
     private final Map<UUID, Long> liveSyncWatermarkMs = new ConcurrentHashMap<>();
     private final Set<UUID> liveSyncInFlight = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> hiddenFromMap = ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.atomic.AtomicBoolean liveTrainsSampling = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private double globalByteBudget = 0.0;
+    private int flushCursor = 0;
+    private long lastTrackCheckMs = 0L;
 
     // 实时增量区块状态
     private File liveRoot;
@@ -177,8 +219,58 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         }
     }
 
+    static final class RegionStream {
+        final long regionKey;
+        final List<byte[]> chunks;
+        int nextIdx;
+
+        RegionStream(long regionKey, List<byte[]> chunks) {
+            this.regionKey = regionKey;
+            this.chunks = chunks;
+        }
+    }
+
+    static final class PlayerSendState {
+        final Queue<byte[]> controlQueue = new ConcurrentLinkedQueue<>();
+        final Queue<RegionStream> regionStreams = new ConcurrentLinkedQueue<>();
+        final Set<Long> queuedRegionKeys = ConcurrentHashMap.newKeySet();
+        final AtomicInteger worldEpoch = new AtomicInteger(0);
+        volatile long warmupUntilMs;
+        volatile boolean manifestDeferred;
+        volatile boolean trackSyncClient;
+        volatile int lastSentTrackCrc;
+        volatile long liveTrainsSubUntilMs;
+        volatile byte[] pendingLiveTrainsPkt;
+        volatile byte[] pendingLiveMarkersPkt;
+        double byteBudget;
+        int baselinePingMs = -1;
+        int pausedTicks;
+        int idleTicks;
+
+        PlayerSendState(long warmupUntilMs) {
+            this.warmupUntilMs = warmupUntilMs;
+        }
+
+        boolean isIdle() {
+            return this.controlQueue.isEmpty() && this.regionStreams.isEmpty()
+                    && this.pendingLiveTrainsPkt == null && this.pendingLiveMarkersPkt == null;
+        }
+
+        void clearQueues() {
+            this.controlQueue.clear();
+            this.regionStreams.clear();
+            this.queuedRegionKeys.clear();
+            this.pendingLiveTrainsPkt = null;
+            this.pendingLiveMarkersPkt = null;
+            this.pausedTicks = 0;
+        }
+    }
+
     @Override
     public void onEnable() {
+        this.saveDefaultConfig();
+        this.loadSyncConfig();
+
         this.dataFile = new File(this.getDataFolder(), "labels.yml");
         this.mapsRoot = new File(this.getDataFolder(), "maps");
         this.liveRoot = new File(this.getDataFolder(), "live");
@@ -216,12 +308,67 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         // 每 10 秒异步落盘有变动的实时增量文件
         Bukkit.getScheduler().runTaskTimerAsynchronously(this, this::saveDirtyLiveWorlds, 200L, 200L);
 
+        // 开服 3 秒后首次异步提取 MTR 4 全城真实轨道曲线（避开 MTR 存档初始化阶段）
+        Bukkit.getScheduler().runTaskLaterAsynchronously(this, () -> this.refreshTrackBundlesAsync(true, null), 60L);
+
+        // 定期轻量检查 MTR 车厂/线路指纹变动，变更时自动重提并静默推送在线客户端
+        Bukkit.getScheduler().runTaskTimerAsynchronously(this, () -> {
+            int sec = this.trackRefreshCheckSeconds;
+            if (!this.trackSyncEnabled || sec <= 0) return;
+            long now = System.currentTimeMillis();
+            if (now - this.lastTrackCheckMs < sec * 1000L) return;
+            this.lastTrackCheckMs = now;
+            this.refreshTrackBundlesAsync(false, null);
+        }, 400L, 200L);
+
+        // 按需实时列车遥测（每 400ms 仅在有玩家打开地图订阅时采样，无人看图 0 开销、0 流量）
+        Bukkit.getScheduler().runTaskTimer(this, this::tickLiveTrainsBroadcast, 20L, 8L);
+
+        // 按需实时标点（每 1s 仅在有玩家打开地图时推送同世界在线玩家、本人载具与市政事件，< 0.3 KB/s）
+        Bukkit.getScheduler().runTaskTimer(this, this::tickLiveMarkersBroadcast, 30L, 20L);
+
         for (Player p : Bukkit.getOnlinePlayers()) {
             this.syncPlayer(p);
         }
         this.scanMapsAsync(null);
         this.getLogger().info("opPNciTYMapLabels v" + this.getDescription().getVersion()
-                + " 已启用，共加载 " + this.totalCount() + " 个地名，" + this.totalLiveChunkCount() + " 个实时增量区块");
+                + " 已启用，共加载 " + this.totalCount() + " 个地名，" + this.totalLiveChunkCount() + " 个实时增量区块 | "
+                + this.formatSyncSummary());
+    }
+
+    private void loadSyncConfig() {
+        FileConfiguration cfg = this.getConfig();
+        this.mapSyncEnabled = cfg.getBoolean("map-sync.enabled", true);
+        this.trackSyncEnabled = cfg.getBoolean("track-sync.enabled", true);
+        this.liveTrainsSyncEnabled = cfg.getBoolean("track-sync.live-trains-enabled", true);
+        this.liveMarkersSyncEnabled = cfg.getBoolean("track-sync.live-markers-enabled", true);
+        this.trackRefreshCheckSeconds = Math.max(0, Math.min(3600, cfg.getInt("track-sync.refresh-check-seconds", 60)));
+        this.joinDelaySeconds = Math.max(0, Math.min(60, cfg.getInt("map-sync.join-delay-seconds", 6)));
+        int kbPlayer = Math.max(8, Math.min(2048, cfg.getInt("map-sync.max-kb-per-sec-per-player", 40)));
+        int kbGlobal = Math.max(kbPlayer, Math.min(8192, cfg.getInt("map-sync.max-kb-per-sec-global", 100)));
+        this.maxBytesPerSecPlayer = kbPlayer * 1024;
+        this.maxBytesPerSecGlobal = kbGlobal * 1024;
+        this.regionChunkBytes = Math.max(MIN_CHUNK_SIZE, Math.min(MAX_CHUNK_SIZE,
+                cfg.getInt("map-sync.chunk-bytes", DEFAULT_CHUNK_SIZE)));
+        this.pingThrottleEnabled = cfg.getBoolean("map-sync.ping-throttle.enabled", true);
+        this.slowPingMs = Math.max(50, Math.min(2000, cfg.getInt("map-sync.ping-throttle.slow-ping-ms", 150)));
+        this.slowPingDeltaMs = Math.max(20, Math.min(1000, cfg.getInt("map-sync.ping-throttle.slow-delta-ms", 70)));
+        this.pausePingMs = Math.max(this.slowPingMs + 20, Math.min(5000,
+                cfg.getInt("map-sync.ping-throttle.pause-ping-ms", 280)));
+        this.pausePingDeltaMs = Math.max(this.slowPingDeltaMs + 20, Math.min(2000,
+                cfg.getInt("map-sync.ping-throttle.pause-delta-ms", 140)));
+    }
+
+    private String formatSyncSummary() {
+        String trackPart = "轨道曲线=" + (this.trackSyncEnabled ? "开" : "关")
+                + ", 实时车速=" + (this.liveTrainsSyncEnabled ? "开" : "关");
+        if (!this.mapSyncEnabled) {
+            return "底图同步=关, " + trackPart;
+        }
+        return "底图同步=开(延迟" + this.joinDelaySeconds + "s, 单人" + (this.maxBytesPerSecPlayer / 1024)
+                + "KB/s, 全服" + (this.maxBytesPerSecGlobal / 1024) + "KB/s, 分片" + this.regionChunkBytes
+                + "B, Ping保护=" + (this.pingThrottleEnabled ? ("开:" + this.slowPingMs + "/" + this.pausePingMs + "ms") : "关")
+                + "), " + trackPart;
     }
 
     @Override
@@ -232,13 +379,16 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
             Bukkit.getMessenger().unregisterIncomingPluginChannel(this, MAP_CHANNEL, this);
             Bukkit.getMessenger().unregisterOutgoingPluginChannel(this, MAP_CHANNEL);
         } catch (Throwable ignored) {}
-        this.sendQueues.clear();
+        this.sendStates.clear();
         this.readingInFlight.clear();
         this.lastManifestReqMs.clear();
         this.lastLiveReqMs.clear();
+        this.lastTrackReqMs.clear();
         this.liveSyncWatermarkMs.clear();
         this.liveSyncInFlight.clear();
         this.dirtyChunksByWorld.clear();
+        this.trackBundlesByDim = Collections.emptyMap();
+        this.globalByteBudget = 0.0;
     }
 
     // ==================== 实时方块变更监听与异步采样 ====================
@@ -379,6 +529,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
                 if (w == null) return;
                 for (Player p : w.getPlayers()) {
                     if (p.isOnline() && p.getListeningPluginChannels().contains(MAP_CHANNEL)) {
+                        getOrCreateState(p.getUniqueId());
                         enqueuePacket(p.getUniqueId(), pkt);
                     }
                 }
@@ -544,7 +695,10 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
                                 }
                             }
                         } finally {
-                            nmsReflectChecked = true;
+                            // 仅当结构无法解析或已拿到非零颜色字段时锁定，避免首个采样为玻璃/透明方块(MapColor.NONE=0)导致永久失灵
+                            if (craftGetStateMethod == null || nmsMapColorField == null || nmsMapColorColField != null) {
+                                nmsReflectChecked = true;
+                            }
                         }
                     }
                 }
@@ -760,9 +914,11 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
                     notify.sendMessage(PREFIX + ChatColor.GREEN + "地图缓存已重载: " + fRegions
                             + " 个区域 (" + mbStr + ")，已通知在线玩家");
                 }
-                for (Player p : Bukkit.getOnlinePlayers()) {
-                    if (p.getListeningPluginChannels().contains(MAP_CHANNEL)) {
-                        this.sendManifestTo(p);
+                if (this.mapSyncEnabled) {
+                    for (Player p : Bukkit.getOnlinePlayers()) {
+                        if (p.getListeningPluginChannels().contains(MAP_CHANNEL)) {
+                            this.sendManifestTo(p);
+                        }
                     }
                 }
             });
@@ -878,11 +1034,19 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     }
 
     static List<byte[]> encodeRegionChunks(int rx, int rz, int crc32, byte[] data) throws IOException {
-        int totalChunks = Math.max(1, (data.length + CHUNK_SIZE - 1) / CHUNK_SIZE);
+        return encodeRegionChunks(rx, rz, crc32, data, DEFAULT_CHUNK_SIZE);
+    }
+
+    static List<byte[]> encodeRegionChunks(int rx, int rz, int crc32, byte[] data, int preferredChunkSize) throws IOException {
+        int base = Math.max(MIN_CHUNK_SIZE, Math.min(MAX_CHUNK_SIZE, preferredChunkSize));
+        // 保证总分片数不超过客户端 ServerMapSync.MAX_CHUNKS (256)
+        int minForCap = (data.length + CLIENT_MAX_CHUNKS - 1) / CLIENT_MAX_CHUNKS;
+        int chunkSize = Math.min(MAX_CHUNK_SIZE, Math.max(base, minForCap));
+        int totalChunks = Math.max(1, (data.length + chunkSize - 1) / chunkSize);
         List<byte[]> chunks = new ArrayList<>(totalChunks);
         for (int idx = 0; idx < totalChunks; idx++) {
-            int off = idx * CHUNK_SIZE;
-            int len = Math.min(CHUNK_SIZE, data.length - off);
+            int off = idx * chunkSize;
+            int len = Math.min(chunkSize, data.length - off);
             ByteArrayOutputStream baos = new ByteArrayOutputStream(16 + len);
             DataOutputStream out = new DataOutputStream(baos);
             out.writeByte(PKT_REGION);
@@ -899,11 +1063,34 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         return chunks;
     }
 
-    private void enqueuePacket(UUID uid, byte[] pkt) {
-        Queue<byte[]> q = this.sendQueues.computeIfAbsent(uid, k -> new ConcurrentLinkedQueue<>());
-        if (q.size() < MAX_QUEUE_PER_PLAYER * 4) {
-            q.add(pkt);
+    private PlayerSendState getOrCreateState(UUID uid) {
+        return this.sendStates.computeIfAbsent(uid,
+                k -> new PlayerSendState(System.currentTimeMillis() + this.joinDelaySeconds * 1000L));
+    }
+
+    private boolean enqueuePacket(UUID uid, byte[] pkt) {
+        PlayerSendState st = this.sendStates.get(uid);
+        if (st == null || st.controlQueue.size() >= MAX_CONTROL_QUEUE_PER_PLAYER) {
+            return false;
         }
+        st.controlQueue.add(pkt);
+        return true;
+    }
+
+    private void scheduleDeferredManifest(Player p) {
+        if (p == null || !p.isOnline() || !this.mapSyncEnabled) return;
+        UUID uid = p.getUniqueId();
+        PlayerSendState st = getOrCreateState(uid);
+        if (st.manifestDeferred) return;
+        st.manifestDeferred = true;
+        long remainMs = st.warmupUntilMs - System.currentTimeMillis();
+        long delayTicks = Math.max(10L, (remainMs + 49L) / 50L);
+        Bukkit.getScheduler().runTaskLater(this, () -> {
+            st.manifestDeferred = false;
+            if (p.isOnline() && this.mapSyncEnabled && p.getListeningPluginChannels().contains(MAP_CHANNEL)) {
+                this.sendManifestTo(p, true);
+            }
+        }, delayTicks);
     }
 
     private void sendManifestTo(Player p) {
@@ -911,7 +1098,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     }
 
     private void sendManifestTo(Player p, boolean bypassCooldown) {
-        if (p == null || !p.isOnline() || p.getWorld() == null) return;
+        if (!this.mapSyncEnabled || p == null || !p.isOnline() || p.getWorld() == null) return;
         UUID uid = p.getUniqueId();
         long now = System.currentTimeMillis();
         if (!bypassCooldown) {
@@ -923,17 +1110,147 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         this.lastManifestReqMs.put(uid, now);
         String wName = p.getWorld().getName();
         Map<Long, RegionEntry> cat = this.resolveCatalogForWorld(p.getWorld());
-        this.sendQueues.computeIfAbsent(uid, k -> new ConcurrentLinkedQueue<>());
+        PlayerSendState st = getOrCreateState(uid);
+        int reqEpoch = st.worldEpoch.get();
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
-            if (!this.sendQueues.containsKey(uid)) return;
+            if (this.sendStates.get(uid) != st || st.worldEpoch.get() != reqEpoch) return;
             try {
                 List<byte[]> pkts = encodeManifestPackets(wName, cat);
                 for (byte[] pkt : pkts) {
-                    if (!this.sendQueues.containsKey(uid)) break;
+                    if (this.sendStates.get(uid) != st || st.worldEpoch.get() != reqEpoch) break;
                     enqueuePacket(uid, pkt);
                 }
             } catch (Throwable t) {
                 this.getLogger().warning("发送地图清单失败 (" + uid + "): " + t.getMessage());
+            }
+        });
+    }
+
+    static List<byte[]> encodeTrackBundleChunks(int crc32, byte[] compressed, int preferredChunkSize) throws IOException {
+        int base = Math.max(MIN_CHUNK_SIZE, Math.min(MAX_CHUNK_SIZE, preferredChunkSize));
+        int minForCap = (compressed.length + CLIENT_MAX_CHUNKS - 1) / CLIENT_MAX_CHUNKS;
+        int chunkSize = Math.min(MAX_CHUNK_SIZE, Math.max(base, minForCap));
+        int totalChunks = Math.max(1, (compressed.length + chunkSize - 1) / chunkSize);
+        List<byte[]> chunks = new ArrayList<>(totalChunks);
+        for (int idx = 0; idx < totalChunks; idx++) {
+            int off = idx * chunkSize;
+            int len = Math.min(chunkSize, compressed.length - off);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(16 + len);
+            DataOutputStream out = new DataOutputStream(baos);
+            out.writeByte(PKT_TRACK_CURVES);
+            out.writeInt(crc32);
+            out.writeShort(idx);
+            out.writeShort(totalChunks);
+            out.writeShort(len);
+            out.write(compressed, off, len);
+            out.flush();
+            chunks.add(baos.toByteArray());
+        }
+        return chunks;
+    }
+
+    private void refreshTrackBundlesAsync(boolean force, CommandSender notify) {
+        if (!this.trackSyncEnabled) return;
+        synchronized (this.trackScanLock) {
+            Map<String, Object> sims = MtrServerTrackExtractor.findSimulators();
+            if (sims.isEmpty()) {
+                if (notify != null) {
+                    Bukkit.getScheduler().runTask(this, () ->
+                            notify.sendMessage(PREFIX + ChatColor.GRAY + "未检测到服务端 MTR 4 Simulator，已跳过轨道曲线提取"));
+                }
+                return;
+            }
+            Map<String, MtrServerTrackExtractor.TrackBundle> prev = this.trackBundlesByDim;
+            Map<String, MtrServerTrackExtractor.TrackBundle> next = new ConcurrentHashMap<>(prev);
+            boolean anyUpdated = false;
+            int totalHops = 0;
+            int totalBytes = 0;
+
+            for (Map.Entry<String, Object> se : sims.entrySet()) {
+                String dim = se.getKey();
+                Object sim = se.getValue();
+                long fp = MtrServerTrackExtractor.quickFingerprint(sim);
+                MtrServerTrackExtractor.TrackBundle old = prev.get(dim);
+                if (!force && old != null && fp != 0L && old.simFingerprint == fp) {
+                    totalHops += old.hopCount;
+                    totalBytes += old.compressed.length;
+                    continue;
+                }
+                MtrServerTrackExtractor.TrackBundle extracted = MtrServerTrackExtractor.extractViaSimRun(sim, 5000L);
+                if (extracted != null && extracted.hopCount > 0) {
+                    next.put(dim, extracted);
+                    totalHops += extracted.hopCount;
+                    totalBytes += extracted.compressed.length;
+                    if (old == null || old.crc32 != extracted.crc32) {
+                        anyUpdated = true;
+                    }
+                } else if (old != null) {
+                    totalHops += old.hopCount;
+                    totalBytes += old.compressed.length;
+                }
+            }
+            this.trackBundlesByDim = next;
+            this.lastTrackCheckMs = System.currentTimeMillis();
+
+            if (anyUpdated || notify != null) {
+                final int fHops = totalHops;
+                final int fDims = next.size();
+                final String kbStr = String.format(Locale.ROOT, "%.1f KB", totalBytes / 1024.0);
+                final boolean fUpdated = anyUpdated;
+                Bukkit.getScheduler().runTask(this, () -> {
+                    this.getLogger().info("MTR 服务端轨道曲线索引完成: " + fDims + " 个维度，" + fHops
+                            + " 个弯曲区间 (压缩后 " + kbStr + ")");
+                    if (notify != null) {
+                        notify.sendMessage(PREFIX + ChatColor.GREEN + "MTR 轨道曲线已刷新: " + fHops
+                                + " 个区间 (" + kbStr + ")");
+                    }
+                    if (fUpdated) {
+                        for (Player p : Bukkit.getOnlinePlayers()) {
+                            PlayerSendState st = this.sendStates.get(p.getUniqueId());
+                            if (st != null && st.trackSyncClient && p.getListeningPluginChannels().contains(MAP_CHANNEL)) {
+                                this.sendTrackCurvesTo(p, st.lastSentTrackCrc);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    private MtrServerTrackExtractor.TrackBundle resolveTrackBundle(World w) {
+        Map<String, MtrServerTrackExtractor.TrackBundle> map = this.trackBundlesByDim;
+        if (map == null || map.isEmpty() || w == null) return null;
+        String dim = MtrServerTrackExtractor.resolveDimensionKey(w, map.keySet());
+        return dim != null ? map.get(dim) : null;
+    }
+
+    private void sendTrackCurvesTo(Player p, int clientKnownCrc) {
+        if (!this.trackSyncEnabled || p == null || !p.isOnline() || p.getWorld() == null) return;
+        MtrServerTrackExtractor.TrackBundle bundle = this.resolveTrackBundle(p.getWorld());
+        if (bundle == null || bundle.hopCount <= 0 || bundle.compressed.length == 0) {
+            return;
+        }
+        UUID uid = p.getUniqueId();
+        PlayerSendState st = getOrCreateState(uid);
+        if (clientKnownCrc != 0 && clientKnownCrc == bundle.crc32) {
+            st.lastSentTrackCrc = bundle.crc32;
+            return;
+        }
+        int chunkSz = this.regionChunkBytes;
+        int reqEpoch = st.worldEpoch.get();
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            if (this.sendStates.get(uid) != st || st.worldEpoch.get() != reqEpoch) return;
+            try {
+                List<byte[]> pkts = encodeTrackBundleChunks(bundle.crc32, bundle.compressed, chunkSz);
+                for (byte[] pkt : pkts) {
+                    if (this.sendStates.get(uid) != st || st.worldEpoch.get() != reqEpoch) break;
+                    enqueuePacket(uid, pkt);
+                }
+                if (this.sendStates.get(uid) == st && st.worldEpoch.get() == reqEpoch) {
+                    st.lastSentTrackCrc = bundle.crc32;
+                }
+            } catch (Throwable t) {
+                this.getLogger().warning("发送轨道曲线失败 (" + uid + "): " + t.getMessage());
             }
         });
     }
@@ -947,16 +1264,231 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(message))) {
             byte type = in.readByte();
             if (type == PKT_MANIFEST) {
-                this.sendManifestTo(player, false);
+                if (!this.mapSyncEnabled) return;
+                PlayerSendState st = getOrCreateState(player.getUniqueId());
+                if (System.currentTimeMillis() < st.warmupUntilMs) {
+                    this.scheduleDeferredManifest(player);
+                } else {
+                    this.sendManifestTo(player, false);
+                }
             } else if (type == PKT_REGION && message.length >= 5) {
+                if (!this.mapSyncEnabled) return;
                 int rx = in.readShort();
                 int rz = in.readShort();
                 this.handleRegionRequest(player, rx, rz);
             } else if (type == PKT_LIVE_CHUNK && message.length >= 9) {
                 long sinceTs = in.readLong();
                 this.handleLiveSyncRequest(player, sinceTs);
+            } else if (type == PKT_TRACK_CURVES && message.length >= 5) {
+                int clientKnownCrc = in.readInt();
+                UUID uid = player.getUniqueId();
+                PlayerSendState st = getOrCreateState(uid);
+                st.trackSyncClient = true;
+                if (!this.trackSyncEnabled) return;
+                long now = System.currentTimeMillis();
+                Long prev = this.lastTrackReqMs.get(uid);
+                if (prev != null && now - prev < MANIFEST_COOLDOWN_MS) {
+                    return;
+                }
+                this.lastTrackReqMs.put(uid, now);
+                this.sendTrackCurvesTo(player, clientKnownCrc);
+            } else if (type == PKT_LIVE_TRAINS) {
+                if (!this.liveTrainsSyncEnabled) return;
+                PlayerSendState st = getOrCreateState(player.getUniqueId());
+                st.liveTrainsSubUntilMs = System.currentTimeMillis() + LIVE_TRAINS_SUB_TTL_MS;
             }
         } catch (Throwable ignored) {}
+    }
+
+    private void tickLiveTrainsBroadcast() {
+        if (!this.liveTrainsSyncEnabled || this.sendStates.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        Map<World, List<UUID>> subscribersByWorld = null;
+        for (Map.Entry<UUID, PlayerSendState> e : this.sendStates.entrySet()) {
+            PlayerSendState st = e.getValue();
+            if (now >= st.liveTrainsSubUntilMs) continue;
+            Player p = Bukkit.getPlayer(e.getKey());
+            if (p == null || !p.isOnline() || !p.getListeningPluginChannels().contains(MAP_CHANNEL)) continue;
+            World w = p.getWorld();
+            if (w == null) continue;
+            if (subscribersByWorld == null) subscribersByWorld = new java.util.HashMap<>();
+            subscribersByWorld.computeIfAbsent(w, k -> new ArrayList<>()).add(e.getKey());
+        }
+        if (subscribersByWorld == null || subscribersByWorld.isEmpty()) return;
+        if (!this.liveTrainsSampling.compareAndSet(false, true)) return;
+
+        final Map<World, List<UUID>> targets = subscribersByWorld;
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            try {
+                Map<String, Object> sims = MtrServerTrackExtractor.findSimulators();
+                if (sims.isEmpty()) return;
+                Map<String, byte[]> pktByDim = new java.util.HashMap<>();
+                for (Map.Entry<World, List<UUID>> we : targets.entrySet()) {
+                    String dim = MtrServerTrackExtractor.resolveDimensionKey(we.getKey(), sims.keySet());
+                    if (dim == null) continue;
+                    byte[] pkt;
+                    if (pktByDim.containsKey(dim)) {
+                        pkt = pktByDim.get(dim);
+                    } else {
+                        List<MtrServerTrackExtractor.LiveTrainSample> samples =
+                                MtrServerTrackExtractor.extractLiveTrainsViaSimRun(sims.get(dim), 300L);
+                        pkt = samples != null ? MtrServerTrackExtractor.encodeLiveTrainsPacket(samples) : null;
+                        pktByDim.put(dim, pkt);
+                    }
+                    if (pkt == null) continue;
+                    for (UUID uid : we.getValue()) {
+                        PlayerSendState st = this.sendStates.get(uid);
+                        if (st != null && System.currentTimeMillis() < st.liveTrainsSubUntilMs) {
+                            // 单槽最新覆盖：永远只发最新一帧，永不在队列中积压陈旧车速包
+                            st.pendingLiveTrainsPkt = pkt;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                this.liveTrainsSampling.set(false);
+            }
+        });
+    }
+
+    static final class LiveMarkerEntry {
+        final byte kind;
+        final int x;
+        final int z;
+        final int rgb;
+        final String label;
+
+        LiveMarkerEntry(byte kind, int x, int z, int rgb, String label) {
+            this.kind = kind;
+            this.x = x;
+            this.z = z;
+            this.rgb = rgb;
+            this.label = label == null ? "" : (label.length() > 32 ? label.substring(0, 32) : label);
+        }
+    }
+
+    static byte[] encodeLiveMarkersPacket(List<LiveMarkerEntry> markers) throws IOException {
+        int count = markers == null ? 0 : Math.min(64, markers.size());
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(8 + count * 28);
+        DataOutputStream out = new DataOutputStream(baos);
+        out.writeByte(PKT_LIVE_MARKERS);
+        out.writeByte(LIVE_MARKERS_VERSION);
+        out.writeShort(count);
+        for (int i = 0; i < count; i++) {
+            LiveMarkerEntry m = markers.get(i);
+            out.writeByte(m.kind);
+            out.writeInt(m.x);
+            out.writeInt(m.z);
+            out.writeInt(m.rgb & 0xFFFFFF);
+            out.writeUTF(m.label);
+        }
+        out.flush();
+        return baos.toByteArray();
+    }
+
+    private void tickLiveMarkersBroadcast() {
+        if (!this.liveMarkersSyncEnabled || this.sendStates.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        List<Player> subs = null;
+        for (Map.Entry<UUID, PlayerSendState> e : this.sendStates.entrySet()) {
+            if (now >= e.getValue().liveTrainsSubUntilMs) continue;
+            Player p = Bukkit.getPlayer(e.getKey());
+            if (p == null || !p.isOnline() || !p.getListeningPluginChannels().contains(MAP_CHANNEL)) continue;
+            if (subs == null) subs = new ArrayList<>();
+            subs.add(p);
+        }
+        if (subs == null || subs.isEmpty()) return;
+
+        LiveMarkerEntry phoneEvent = queryActivePhoneEventMarker();
+        for (Player viewer : subs) {
+            World vw = viewer.getWorld();
+            if (vw == null) continue;
+            String wn = vw.getName();
+            List<LiveMarkerEntry> list = new ArrayList<>();
+
+            // 1. Active city subway event / sprint race in same world
+            if (phoneEvent != null && wn.equals(phoneEvent.label.isEmpty() ? "" : queryPhoneEventWorld())) {
+                list.add(phoneEvent);
+            }
+
+            // 2. Viewer's own spawned opPNciTYVehicles vehicle in same world
+            LiveMarkerEntry veh = queryPlayerVehicleMarker(viewer.getUniqueId(), wn);
+            if (veh != null) {
+                list.add(veh);
+            }
+
+            // 3. Other visible online players in same world (respecting /maplabel hide & spectator/vanish)
+            for (Player other : vw.getPlayers()) {
+                if (other.getUniqueId().equals(viewer.getUniqueId())) continue;
+                if (!other.isOnline() || other.getGameMode() == org.bukkit.GameMode.SPECTATOR) continue;
+                if (this.hiddenFromMap.contains(other.getUniqueId())) continue;
+                if (!viewer.canSee(other)) continue;
+                Location loc = other.getLocation();
+                list.add(new LiveMarkerEntry(MARKER_PLAYER, loc.getBlockX(), loc.getBlockZ(), 0x38BDF8, other.getName()));
+                if (list.size() >= 60) break;
+            }
+
+            PlayerSendState st = this.sendStates.get(viewer.getUniqueId());
+            if (st != null && now < st.liveTrainsSubUntilMs) {
+                try {
+                    st.pendingLiveMarkersPkt = encodeLiveMarkersPacket(list);
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    private volatile String cachedPhoneEventWorld = "";
+
+    private String queryPhoneEventWorld() {
+        return this.cachedPhoneEventWorld;
+    }
+
+    /** Zero-compile-dependency reflection bridge to opPNciTYPhone 1.4.0 activeEventMarker(). */
+    private LiveMarkerEntry queryActivePhoneEventMarker() {
+        try {
+            org.bukkit.plugin.Plugin ph = Bukkit.getPluginManager().getPlugin("opPNciTYPhone");
+            if (ph == null || !ph.isEnabled()) return null;
+            Object life = ph.getClass().getMethod("life").invoke(ph);
+            if (life == null) return null;
+            Object m = life.getClass().getMethod("activeEventMarker").invoke(life);
+            if (m == null) {
+                this.cachedPhoneEventWorld = "";
+                return null;
+            }
+            Class<?> mc = m.getClass();
+            String wn = String.valueOf(mc.getField("worldName").get(m));
+            int x = mc.getField("x").getInt(m);
+            int z = mc.getField("z").getInt(m);
+            String lbl = String.valueOf(mc.getField("label").get(m));
+            int kindCode = mc.getField("kindCode").getInt(m);
+            this.cachedPhoneEventWorld = wn;
+            int rgb = kindCode == 1 ? 0x22C55E : 0xEF4444;
+            return new LiveMarkerEntry(MARKER_EVENT, x, z, rgb, lbl);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** Zero-compile-dependency reflection bridge to opPNciTYVehicles ActiveVehicle position. */
+    private LiveMarkerEntry queryPlayerVehicleMarker(UUID ownerUid, String worldName) {
+        try {
+            org.bukkit.plugin.Plugin vp = Bukkit.getPluginManager().getPlugin("opPNciTYVehicles");
+            if (vp == null || !vp.isEnabled()) return null;
+            Object mgr = vp.getClass().getMethod("manager").invoke(vp);
+            if (mgr == null) return null;
+            Object av = mgr.getClass().getMethod("ofOwner", UUID.class).invoke(mgr, ownerUid);
+            if (av == null) return null;
+            Object seat = av.getClass().getField("seat").get(av);
+            if (!(seat instanceof org.bukkit.entity.Entity ent) || !ent.isValid()) return null;
+            Location loc = ent.getLocation();
+            if (loc.getWorld() == null || !loc.getWorld().getName().equals(worldName)) return null;
+            Object data = av.getClass().getField("data").get(av);
+            String plate = data != null ? String.valueOf(data.getClass().getField("plate").get(data)) : "我的载具";
+            return new LiveMarkerEntry(MARKER_VEHICLE, loc.getBlockX(), loc.getBlockZ(), 0xF59E0B, plate);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private void handleLiveSyncRequest(Player player, long sinceTs) {
@@ -976,7 +1508,8 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         String wName = w.getName();
         int pcx = player.getLocation().getBlockX() >> 4;
         int pcz = player.getLocation().getBlockZ() >> 4;
-        this.sendQueues.computeIfAbsent(uid, k -> new ConcurrentLinkedQueue<>());
+        PlayerSendState st = getOrCreateState(uid);
+        int reqEpoch = st.worldEpoch.get();
 
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             try {
@@ -991,19 +1524,25 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
                     }
                 }
                 if (list.isEmpty()) return;
-                list.sort((a, b) -> {
-                    long da = (long) (a.cx - pcx) * (a.cx - pcx) + (long) (a.cz - pcz) * (a.cz - pcz);
-                    long db = (long) (b.cx - pcx) * (b.cx - pcx) + (long) (b.cz - pcz) * (b.cz - pcz);
-                    return Long.compare(da, db);
-                });
+                // 按更新时间升序发送，队列满时截断，水位线仅推进到实际入队的区块时间，避免未发送区块被永久跳过
+                list.sort(Comparator.comparingLong((LiveChunkEntry e) -> e.updatedAtMs)
+                        .thenComparingLong(e -> (long) (e.cx - pcx) * (e.cx - pcx) + (long) (e.cz - pcz) * (e.cz - pcz)));
+                long sentWatermark = effectiveSince;
+                boolean reachedCap = false;
                 for (LiveChunkEntry e : list) {
-                    if (!this.sendQueues.containsKey(uid)) break;
+                    if (this.sendStates.get(uid) != st || st.worldEpoch.get() != reqEpoch) break;
                     try {
-                        enqueuePacket(uid, encodeLiveChunkPacket(e));
+                        if (!enqueuePacket(uid, encodeLiveChunkPacket(e))) {
+                            reachedCap = true;
+                            break;
+                        }
+                        if (e.updatedAtMs > sentWatermark) {
+                            sentWatermark = e.updatedAtMs;
+                        }
                     } catch (IOException ignored) {}
                 }
-                if (this.sendQueues.containsKey(uid)) {
-                    this.liveSyncWatermarkMs.put(uid, maxSentTs);
+                if (this.sendStates.get(uid) == st && st.worldEpoch.get() == reqEpoch && sentWatermark > effectiveSince) {
+                    this.liveSyncWatermarkMs.put(uid, reachedCap ? Math.max(effectiveSince, sentWatermark - 1L) : sentWatermark);
                 }
             } finally {
                 this.liveSyncInFlight.remove(uid);
@@ -1013,12 +1552,12 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
 
     private void handleRegionRequest(Player player, int rx, int rz) {
         UUID uid = player.getUniqueId();
-        Queue<byte[]> q = this.sendQueues.computeIfAbsent(uid, k -> new ConcurrentLinkedQueue<>());
-        if (q.size() >= MAX_QUEUE_PER_PLAYER) {
+        PlayerSendState st = getOrCreateState(uid);
+        long rKey = pairKey(rx, rz);
+        if (st.queuedRegionKeys.contains(rKey) || st.regionStreams.size() >= MAX_ACTIVE_REGIONS_PER_PLAYER) {
             return;
         }
         Map<Long, RegionEntry> cat = this.resolveCatalogForWorld(player.getWorld());
-        long rKey = pairKey(rx, rz);
         RegionEntry entry = cat.get(rKey);
         if (entry == null) {
             return;
@@ -1029,17 +1568,22 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
                 return;
             }
         }
+        int reqEpoch = st.worldEpoch.get();
+        int chunkSz = this.regionChunkBytes;
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             try {
-                if (!this.sendQueues.containsKey(uid)) return;
+                if (this.sendStates.get(uid) != st || st.worldEpoch.get() != reqEpoch) return;
                 byte[] data = Files.readAllBytes(entry.file.toPath());
                 if (data.length < 16 || data.length > MAX_REGION_BYTES) return;
                 CRC32 crc = new CRC32();
                 crc.update(data);
                 int actualCrc = (int) crc.getValue();
-                List<byte[]> chunks = encodeRegionChunks(rx, rz, actualCrc, data);
-                if (this.sendQueues.containsKey(uid) && q.size() < MAX_QUEUE_PER_PLAYER) {
-                    q.addAll(chunks);
+                List<byte[]> chunks = encodeRegionChunks(rx, rz, actualCrc, data, chunkSz);
+                if (chunks.isEmpty()) return;
+                if (this.sendStates.get(uid) == st && st.worldEpoch.get() == reqEpoch
+                        && st.regionStreams.size() < MAX_ACTIVE_REGIONS_PER_PLAYER
+                        && st.queuedRegionKeys.add(rKey)) {
+                    st.regionStreams.add(new RegionStream(rKey, chunks));
                 }
             } catch (Throwable ignored) {
             } finally {
@@ -1048,48 +1592,227 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         });
     }
 
+    static double computeEffectiveBytesPerTick(
+            double baseBytesPerTick,
+            boolean pingThrottleEnabled,
+            int currentPingMs,
+            int baselinePingMs,
+            int slowPingMs,
+            int slowPingDeltaMs,
+            int pausePingMs,
+            int pausePingDeltaMs) {
+        if (baseBytesPerTick <= 0.0) return 0.0;
+        if (!pingThrottleEnabled || currentPingMs <= 0) return baseBytesPerTick;
+        int base = baselinePingMs > 0 ? baselinePingMs : DEFAULT_BASELINE_PING_MS;
+        int delta = currentPingMs - base;
+        boolean highAbsolute = currentPingMs >= pausePingMs && base < pausePingMs - 60;
+        if (delta >= pausePingDeltaMs || highAbsolute) {
+            return 0.0;
+        }
+        if (delta >= slowPingDeltaMs || currentPingMs >= slowPingMs) {
+            return baseBytesPerTick * SLOW_RATE_FACTOR;
+        }
+        return baseBytesPerTick;
+    }
+
+    static void updateBaselinePing(PlayerSendState st, int pingMs, boolean isIdle) {
+        if (pingMs <= 0) return;
+        int clamped = Math.max(MIN_BASELINE_PING_MS, Math.min(MAX_BASELINE_PING_MS, pingMs));
+        if (st.baselinePingMs < 0) {
+            st.baselinePingMs = clamped;
+            return;
+        }
+        if (clamped < st.baselinePingMs) {
+            st.baselinePingMs = (st.baselinePingMs * 3 + clamped) / 4;
+        } else if (isIdle && st.idleTicks >= IDLE_RAISE_BASELINE_TICKS && st.idleTicks % 20 == 0) {
+            st.baselinePingMs = (st.baselinePingMs * 7 + clamped) / 8;
+        }
+    }
+
+    static byte[] pollNextReadyPacket(
+            PlayerSendState st,
+            double maxPlayerBucket,
+            double globalByteBudget,
+            double maxGlobalBucket) {
+        byte[] ctrl = st.controlQueue.peek();
+        if (ctrl != null) {
+            double needP = Math.min(ctrl.length, maxPlayerBucket);
+            double needG = Math.min(ctrl.length, maxGlobalBucket);
+            if (st.byteBudget >= needP && globalByteBudget >= needG) {
+                return st.controlQueue.poll();
+            }
+            return null;
+        }
+        byte[] livePkt = st.pendingLiveTrainsPkt;
+        if (livePkt != null) {
+            double needP = Math.min(livePkt.length, maxPlayerBucket);
+            double needG = Math.min(livePkt.length, maxGlobalBucket);
+            if (st.byteBudget >= needP && globalByteBudget >= needG) {
+                st.pendingLiveTrainsPkt = null;
+                return livePkt;
+            }
+            return null;
+        }
+        byte[] markerPkt = st.pendingLiveMarkersPkt;
+        if (markerPkt != null) {
+            double needP = Math.min(markerPkt.length, maxPlayerBucket);
+            double needG = Math.min(markerPkt.length, maxGlobalBucket);
+            if (st.byteBudget >= needP && globalByteBudget >= needG) {
+                st.pendingLiveMarkersPkt = null;
+                return markerPkt;
+            }
+            return null;
+        }
+        RegionStream rs = st.regionStreams.peek();
+        if (rs == null) return null;
+        if (rs.nextIdx >= rs.chunks.size()) {
+            st.regionStreams.poll();
+            st.queuedRegionKeys.remove(rs.regionKey);
+            return null;
+        }
+        byte[] pkt = rs.chunks.get(rs.nextIdx);
+        double needP = Math.min(pkt.length, maxPlayerBucket);
+        double needG = Math.min(pkt.length, maxGlobalBucket);
+        if (st.byteBudget < needP || globalByteBudget < needG) {
+            return null;
+        }
+        rs = st.regionStreams.poll();
+        if (rs == null) return null;
+        if (rs.nextIdx >= rs.chunks.size()) {
+            st.queuedRegionKeys.remove(rs.regionKey);
+            return null;
+        }
+        pkt = rs.chunks.get(rs.nextIdx++);
+        if (rs.nextIdx < rs.chunks.size()) {
+            st.regionStreams.add(rs);
+        } else {
+            st.queuedRegionKeys.remove(rs.regionKey);
+        }
+        return pkt;
+    }
+
+    private static int safeGetPing(Player p) {
+        try {
+            return Math.max(0, p.getPing());
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private void sendPluginPacketSafe(Player p, byte[] pkt) {
+        try {
+            p.sendPluginMessage(this, MAP_CHANNEL, pkt);
+        } catch (Throwable ignored) {}
+    }
+
     private void flushMapQueues() {
-        if (this.sendQueues.isEmpty()) return;
-        int globalBytes = 0;
-        for (Map.Entry<UUID, Queue<byte[]>> e : this.sendQueues.entrySet()) {
-            if (globalBytes >= BYTES_PER_TICK_GLOBAL) break;
-            Player p = Bukkit.getPlayer(e.getKey());
-            Queue<byte[]> q = e.getValue();
+        if (this.sendStates.isEmpty()) {
+            this.globalByteBudget = 0.0;
+            return;
+        }
+        double bytesPerTickPlayerBase = this.maxBytesPerSecPlayer / 20.0;
+        double bytesPerTickGlobal = this.maxBytesPerSecGlobal / 20.0;
+        double maxPlayerBucket = Math.max(this.regionChunkBytes + 64.0, bytesPerTickPlayerBase * 2.0);
+        double maxGlobalBucket = Math.max(this.regionChunkBytes + 64.0, bytesPerTickGlobal * 2.0);
+
+        List<Map.Entry<UUID, PlayerSendState>> active = new ArrayList<>();
+        for (Map.Entry<UUID, PlayerSendState> e : this.sendStates.entrySet()) {
+            UUID uid = e.getKey();
+            PlayerSendState st = e.getValue();
+            Player p = Bukkit.getPlayer(uid);
             if (p == null || !p.isOnline()) {
-                this.sendQueues.remove(e.getKey());
-                this.readingInFlight.remove(e.getKey());
+                this.sendStates.remove(uid);
+                this.readingInFlight.remove(uid);
+                this.lastManifestReqMs.remove(uid);
+                this.lastLiveReqMs.remove(uid);
+                this.lastTrackReqMs.remove(uid);
+                this.liveSyncWatermarkMs.remove(uid);
+                this.liveSyncInFlight.remove(uid);
                 continue;
             }
-            int playerBytes = 0;
-            while (playerBytes < BYTES_PER_TICK_PLAYER && globalBytes < BYTES_PER_TICK_GLOBAL) {
-                byte[] pkt = q.poll();
-                if (pkt == null) break;
-                try {
-                    p.sendPluginMessage(this, MAP_CHANNEL, pkt);
-                } catch (Throwable ignored) {}
-                playerBytes += pkt.length;
-                globalBytes += pkt.length;
+            int ping = safeGetPing(p);
+            if (st.isIdle()) {
+                st.idleTicks++;
+                st.pausedTicks = 0;
+                updateBaselinePing(st, ping, true);
+                st.byteBudget = Math.min(maxPlayerBucket, st.byteBudget + bytesPerTickPlayerBase);
+                continue;
+            }
+            st.idleTicks = 0;
+            updateBaselinePing(st, ping, false);
+            double rate = computeEffectiveBytesPerTick(
+                    bytesPerTickPlayerBase,
+                    this.pingThrottleEnabled,
+                    ping,
+                    st.baselinePingMs,
+                    this.slowPingMs,
+                    this.slowPingDeltaMs,
+                    this.pausePingMs,
+                    this.pausePingDeltaMs);
+            if (rate <= 0.0) {
+                st.pausedTicks++;
+                st.byteBudget = Math.min(st.byteBudget, 0.0);
+                if (st.pausedTicks >= PAUSE_DROP_STALE_TICKS && !st.regionStreams.isEmpty()) {
+                    st.regionStreams.clear();
+                    st.queuedRegionKeys.clear();
+                }
+                if (st.pausedTicks % 20 == 1) {
+                    byte[] ctrl = st.controlQueue.peek();
+                    if (ctrl != null && ctrl.length > 0 && ctrl[0] == PKT_MANIFEST) {
+                        st.controlQueue.poll();
+                        sendPluginPacketSafe(p, ctrl);
+                    }
+                }
+                continue;
+            }
+            st.pausedTicks = 0;
+            st.byteBudget = Math.min(maxPlayerBucket, st.byteBudget + rate);
+            active.add(e);
+        }
+
+        this.globalByteBudget = Math.min(maxGlobalBucket, this.globalByteBudget + bytesPerTickGlobal);
+        if (active.isEmpty() || this.globalByteBudget <= 0.0) {
+            return;
+        }
+
+        int n = active.size();
+        int start = Math.floorMod(this.flushCursor, n);
+        this.flushCursor = (start + 1) % n;
+
+        boolean progress = true;
+        while (progress && this.globalByteBudget > 0.0) {
+            progress = false;
+            for (int i = 0; i < n && this.globalByteBudget > 0.0; i++) {
+                Map.Entry<UUID, PlayerSendState> e = active.get((start + i) % n);
+                Player p = Bukkit.getPlayer(e.getKey());
+                if (p == null || !p.isOnline()) continue;
+                PlayerSendState st = e.getValue();
+                byte[] pkt = pollNextReadyPacket(st, maxPlayerBucket, this.globalByteBudget, maxGlobalBucket);
+                if (pkt != null) {
+                    sendPluginPacketSafe(p, pkt);
+                    st.byteBudget -= pkt.length;
+                    this.globalByteBudget -= pkt.length;
+                    progress = true;
+                }
             }
         }
     }
 
     @EventHandler
     public void onChannelRegister(PlayerRegisterChannelEvent e) {
-        if (MAP_CHANNEL.equals(e.getChannel())) {
-            Player p = e.getPlayer();
-            Bukkit.getScheduler().runTaskLater(this, () -> {
-                if (p.isOnline()) this.sendManifestTo(p);
-            }, 10L);
+        if (MAP_CHANNEL.equals(e.getChannel()) && this.mapSyncEnabled) {
+            this.scheduleDeferredManifest(e.getPlayer());
         }
     }
 
     @EventHandler
     public void onQuit(PlayerQuitEvent e) {
         UUID uid = e.getPlayer().getUniqueId();
-        this.sendQueues.remove(uid);
+        this.sendStates.remove(uid);
         this.readingInFlight.remove(uid);
         this.lastManifestReqMs.remove(uid);
         this.lastLiveReqMs.remove(uid);
+        this.lastTrackReqMs.remove(uid);
         this.liveSyncWatermarkMs.remove(uid);
         this.liveSyncInFlight.remove(uid);
     }
@@ -1130,6 +1853,9 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     @EventHandler
     public void onJoin(PlayerJoinEvent e) {
         Player p = e.getPlayer();
+        PlayerSendState st = getOrCreateState(p.getUniqueId());
+        st.warmupUntilMs = System.currentTimeMillis() + this.joinDelaySeconds * 1000L;
+        st.manifestDeferred = false;
         this.syncPlayer(p);
         Bukkit.getScheduler().runTaskLater(this, () -> {
             if (p.isOnline()) this.syncPlayer(p);
@@ -1140,16 +1866,21 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     public void onWorldChange(PlayerChangedWorldEvent e) {
         Player p = e.getPlayer();
         UUID uid = p.getUniqueId();
-        Queue<byte[]> q = this.sendQueues.get(uid);
-        if (q != null) q.clear();
+        PlayerSendState st = getOrCreateState(uid);
+        st.worldEpoch.incrementAndGet();
+        st.clearQueues();
+        st.manifestDeferred = false;
+        st.lastSentTrackCrc = 0;
+        st.warmupUntilMs = System.currentTimeMillis() + Math.min(this.joinDelaySeconds, 3) * 1000L;
         this.lastManifestReqMs.remove(uid);
         this.lastLiveReqMs.remove(uid);
+        this.lastTrackReqMs.remove(uid);
         this.liveSyncWatermarkMs.remove(uid);
         Bukkit.getScheduler().runTaskLater(this, () -> {
             if (p.isOnline()) {
                 this.syncPlayer(p);
-                if (p.getListeningPluginChannels().contains(MAP_CHANNEL)) {
-                    this.sendManifestTo(p);
+                if (this.mapSyncEnabled && p.getListeningPluginChannels().contains(MAP_CHANNEL)) {
+                    this.scheduleDeferredManifest(p);
                 }
             }
         }, 5L);
@@ -1205,25 +1936,27 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     }
 
     private void loadLabels() {
-        this.byWorld.clear();
-        if (!this.dataFile.exists()) return;
-        YamlConfiguration y = YamlConfiguration.loadConfiguration(this.dataFile);
-        ConfigurationSection worlds = y.getConfigurationSection("worlds");
-        if (worlds == null) return;
-        for (String wName : worlds.getKeys(false)) {
-            ConfigurationSection ws = worlds.getConfigurationSection(wName);
-            if (ws == null) continue;
-            Map<String, Place> m = this.worldMap(wName);
-            for (String id : ws.getKeys(false)) {
-                if (id == null || !id.matches("[A-Za-z0-9_.-]{1,11}")) continue;
-                ConfigurationSection ps = ws.getConfigurationSection(id);
-                if (ps == null) continue;
-                String name = sanitizeName(ps.getString("name", ""));
-                if (name.isEmpty()) continue;
-                int x = ps.getInt("x", 0);
-                int z = ps.getInt("z", 0);
-                int col = ps.getInt("color", 0);
-                m.put(id, new Place(id, x, z, col, name));
+        synchronized (this.ioLock) {
+            this.byWorld.clear();
+            if (!this.dataFile.exists()) return;
+            YamlConfiguration y = YamlConfiguration.loadConfiguration(this.dataFile);
+            ConfigurationSection worlds = y.getConfigurationSection("worlds");
+            if (worlds == null) return;
+            for (String wName : worlds.getKeys(false)) {
+                ConfigurationSection ws = worlds.getConfigurationSection(wName);
+                if (ws == null) continue;
+                Map<String, Place> m = this.worldMap(wName);
+                for (String id : ws.getKeys(false)) {
+                    if (id == null || !id.matches("[A-Za-z0-9_.-]{1,11}")) continue;
+                    ConfigurationSection ps = ws.getConfigurationSection(id);
+                    if (ps == null) continue;
+                    String name = sanitizeName(ps.getString("name", ""));
+                    if (name.isEmpty()) continue;
+                    int x = ps.getInt("x", 0);
+                    int z = ps.getInt("z", 0);
+                    int col = ps.getInt("color", 0);
+                    m.put(id, new Place(id, x, z, col, name));
+                }
             }
         }
     }
@@ -1270,8 +2003,18 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
 
     @Override
     public boolean onCommand(CommandSender sender, Command cmd, String label, String[] a) {
+        if (a.length > 0 && a[0].equalsIgnoreCase("hide") && sender instanceof Player pl) {
+            UUID uid = pl.getUniqueId();
+            if (this.hiddenFromMap.remove(uid)) {
+                pl.sendMessage(PREFIX + ChatColor.GREEN + "已恢复在全城地图上对其他玩家显示你的位置");
+            } else {
+                this.hiddenFromMap.add(uid);
+                pl.sendMessage(PREFIX + ChatColor.YELLOW + "已开启地图隐身，其他玩家将不再在 MetroNav 地图上看到你的坐标");
+            }
+            return true;
+        }
         if (!isAdmin(sender)) {
-            sender.sendMessage(PREFIX + ChatColor.RED + "只有管理员可以编辑地图地名（需要 OP 或 metronav.admin 权限）");
+            sender.sendMessage(PREFIX + ChatColor.RED + "只有管理员可以编辑地图地名（普通玩家可用 /maplabel hide 切换地图隐身）");
             return true;
         }
         if (a.length == 0) {
@@ -1286,10 +2029,14 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         }
         String sub = a[0].toLowerCase(Locale.ROOT);
         if (sub.equals("reload")) {
+            this.reloadConfig();
+            this.loadSyncConfig();
             this.loadLabels();
             for (Player p : Bukkit.getOnlinePlayers()) this.syncPlayer(p);
-            sender.sendMessage(PREFIX + ChatColor.GREEN + "已重载 " + this.totalCount() + " 个地名，正在刷新地图缓存...");
+            sender.sendMessage(PREFIX + ChatColor.GREEN + "已重载 " + this.totalCount() + " 个地名与配置（"
+                    + this.formatSyncSummary() + "），正在刷新底图缓存与 MTR 轨道曲线...");
             this.scanMapsAsync(sender);
+            Bukkit.getScheduler().runTaskAsynchronously(this, () -> this.refreshTrackBundlesAsync(true, sender));
             return true;
         }
         if (sub.equals("reloadmaps")) {
