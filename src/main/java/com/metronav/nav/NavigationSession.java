@@ -288,7 +288,7 @@ public class NavigationSession {
             destY = dp[1];
             destZ = dp[2];
         }
-        boolean lastLegWasMetro = false;
+        boolean seenMetroLeg = false;
         for (int li = 0; li < plan.legs.size(); li++) {
             RoutePlanner.Leg leg = plan.legs.get(li);
             RoutePlanner.Leg next = li + 1 < plan.legs.size() ? plan.legs.get(li + 1) : null;
@@ -334,7 +334,7 @@ public class NavigationSession {
                         action = I18n.tr("metronav.nav.arrive_dest", station);
                     } else if (i == 0) {
                         String withDir = NavText.lineName(leg.name, leg.express) + directionSuffix(index, leg);
-                        if (!isFirstOfPlan && lastLegWasMetro) {
+                        if (!isFirstOfPlan && seenMetroLeg) {
                             transfer = true;
                             action = I18n.tr("metronav.nav.transfer_at", station, withDir);
                         } else {
@@ -403,7 +403,9 @@ public class NavigationSession {
                 waypointStation.add(leg.isMetro() && i < leg.stationIds.size() ? leg.stationIds.get(i) : 0L);
             }
             legs.add(new LegView(leg.kind, leg.name, leg.color, leg.routeId, leg.trackPoints));
-            lastLegWasMetro = leg.isMetro();
+            if (leg.isMetro()) {
+                seenMetroLeg = true;
+            }
         }
         appendTailToDestination();
         StringBuilder dump = new StringBuilder("startMixed dest=(")
@@ -643,13 +645,31 @@ public class NavigationSession {
         return active && nextIndex < waypoints.size() ? waypoints.get(nextIndex) : null;
     }
 
-    /** Returns the line name of the next transfer station, but only when it is the very next stop. */
+    /** Returns the line name of the next transfer station, including across out-of-station walk transfer legs. */
     public String upcomingTransfer() {
-        if (!active || nextIndex + 1 >= waypoints.size()) {
+        if (!active || nextIndex >= waypoints.size()) {
             return null;
         }
-        Waypoint next = waypoints.get(nextIndex + 1);
-        return next.transfer ? next.lineName : null;
+        if (nextIndex + 1 < waypoints.size() && waypoints.get(nextIndex + 1).transfer) {
+            return waypoints.get(nextIndex + 1).lineName;
+        }
+        Waypoint cur = waypoints.get(nextIndex);
+        if (cur.isMetro()) {
+            boolean lastOfLeg = (nextIndex + 1 >= waypoints.size())
+                    || waypoints.get(nextIndex + 1).legIndex != cur.legIndex;
+            if (lastOfLeg) {
+                for (int i = nextIndex + 1; i < waypoints.size(); i++) {
+                    Waypoint w = waypoints.get(i);
+                    if (w.isMetro()) {
+                        return w.transfer ? w.lineName : null;
+                    }
+                    if (w.isDrive()) {
+                        break;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     public List<Waypoint> remainingWaypoints() {
@@ -727,7 +747,9 @@ public class NavigationSession {
             return;
         }
         RailwayIndex idx = MtrBridge.available() ? MtrBridge.buildRailwayIndex() : new RailwayIndex();
-        double ty = WalkPlanner.surfaceY(mc.level, home.x, home.z, home.y);
+        double ty = (Double.isFinite(home.y) && home.y >= -128.0 && home.y <= 512.0)
+                ? home.y
+                : WalkPlanner.surfaceY(mc.level, home.x, home.z, mc.player.getY());
         RoutePlanner.Plan p = RoutePlanner.planMixed(
                 idx, mc.level,
                 mc.player.getX(), mc.player.getY(), mc.player.getZ(),
@@ -837,33 +859,44 @@ public class NavigationSession {
         int hops = legEnd - nextIndex;      // 还要坐几站到终点站（含下一站）
         String next = nextIndex + 1 <= legEnd ? waypoints.get(nextIndex + 1).title : terminus;
 
-        // 下车后要接的下一段地铁（换乘提示只在快到站时给，别一路念）
+        // 下车后要接的下一段地铁（支持站内换乘与经站外步行衔接的换乘）
         String transferLine = null;
         String transferTerminus = null;
-        if (legEnd + 1 < waypoints.size()) {
-            Waypoint after = waypoints.get(legEnd + 1);
-            if (after.isMetro() && after.legIndex != li) {
-                transferLine = after.lineName;
-                int end2 = legEnd + 1;
-                for (int i = legEnd + 1; i < waypoints.size(); i++) {
-                    Waypoint w = waypoints.get(i);
-                    if (!w.isMetro() || w.legIndex != after.legIndex) {
-                        break;
-                    }
-                    end2 = i;
+        int nextMetroStart = -1;
+        for (int i = legEnd + 1; i < waypoints.size(); i++) {
+            Waypoint w = waypoints.get(i);
+            if (w.isMetro()) {
+                if (w.legIndex != li) {
+                    nextMetroStart = i;
                 }
-                transferTerminus = waypoints.get(end2).title;
+                break;
             }
+            if (w.isDrive()) {
+                break;
+            }
+        }
+        if (nextMetroStart >= 0) {
+            Waypoint after = waypoints.get(nextMetroStart);
+            transferLine = after.lineName;
+            int end2 = nextMetroStart;
+            for (int i = nextMetroStart; i < waypoints.size(); i++) {
+                Waypoint w = waypoints.get(i);
+                if (!w.isMetro() || w.legIndex != after.legIndex) {
+                    break;
+                }
+                end2 = i;
+            }
+            transferTerminus = waypoints.get(end2).title;
         }
 
         String hint = null;
         String text;
         TransitCue.Phase phase;
         String here = hereName != null ? hereName : cur.title;
-        // 「到站」必须是「人已经在这个站」，不是「这个站是当前目标」。
-        // 之前按 hops<=0 判，列车还没进站就报「到站 X，请下车」，读起来就是提前一站让你下车。
+        // 「到站」必须是「人已经在这个站」，且校验垂直高度差防止地下站正上方地表误判到站。
         double toCur = Double.isNaN(px) ? 0.0 : Math.hypot(cur.x - px, cur.z - pz);
-        boolean atCur = !Double.isNaN(px) && toCur <= 24.0;
+        boolean yOk = Double.isNaN(py) || Double.isNaN(cur.y) || Math.abs(cur.y - py) <= 18.0;
+        boolean atCur = !Double.isNaN(px) && toCur <= 24.0 && yOk;
         if (hops <= 0 && atCur) {
             phase = TransitCue.Phase.ALIGHT;
             if (transferLine != null) {

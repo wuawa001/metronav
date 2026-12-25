@@ -847,7 +847,9 @@ public class MapScreen extends Screen {
         this.destStationId = entry.stationId != 0L ? entry.stationId : null;
         this.previewStarted = false;
         if (client != null && client.player != null && client.level != null) {
-            double ty = WalkPlanner.surfaceY(client.level, entry.x, entry.z, entry.y);
+            double ty = (Double.isFinite(entry.y) && entry.y >= -128.0 && entry.y <= 512.0)
+                    ? entry.y
+                    : WalkPlanner.surfaceY(client.level, entry.x, entry.z, client.player.getY());
             this.destPos = new double[]{entry.x, ty, entry.z};
             double dist = Math.hypot(entry.x - client.player.getX(), entry.z - client.player.getZ());
             if (dist < 4.0) {

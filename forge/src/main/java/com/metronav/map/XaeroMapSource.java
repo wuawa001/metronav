@@ -15,6 +15,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.loading.FMLPaths;
@@ -24,14 +27,24 @@ import net.minecraft.client.Minecraft;
 public final class XaeroMapSource {
     private static final int[] EMPTY_MARKER = new int[0];
     private static final int[] UPLOADED_MARKER = new int[1];
-    private static final ExecutorService SHARED_EXEC = Executors.newFixedThreadPool(
+    private static final int MAX_QUEUED_REGIONS = 128;
+    private static final ExecutorService SHARED_EXEC = new ThreadPoolExecutor(
             Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors())),
+            Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors())),
+            30L, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(256),
             r -> {
                 Thread t = new Thread(r, "metronav-xaero");
                 t.setDaemon(true);
                 return t;
-            }
+            },
+            new ThreadPoolExecutor.DiscardPolicy()
     );
+    private static final ExecutorService DETECT_EXEC = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "metronav-detect");
+        t.setDaemon(true);
+        return t;
+    });
 
     private final List<Path> mapDirs;
     private final List<Path> cacheDirs;
@@ -42,6 +55,7 @@ public final class XaeroMapSource {
     private final Map<Long, int[]> cache = new ConcurrentHashMap<>();
     private final Set<Long> queued = Collections.synchronizedSet(new HashSet<>());
     private volatile boolean loadedAll = false;
+    private volatile boolean disposed = false;
 
     private XaeroMapSource(List<Path> mapDirs, List<Path> cacheDirs, Path serverCacheDir, List<long[]> regions, int centerRx, int centerRz) {
         this.mapDirs = new CopyOnWriteArrayList<>(mapDirs);
@@ -56,7 +70,14 @@ public final class XaeroMapSource {
     }
 
     public static void runAsync(Runnable task) {
-        if (task != null) SHARED_EXEC.submit(task);
+        if (task != null) DETECT_EXEC.submit(task);
+    }
+
+    /** Marks this source obsolete on world/dimension switch so pending decode jobs exit immediately. */
+    public void dispose() {
+        this.disposed = true;
+        this.cache.clear();
+        this.queued.clear();
     }
 
     public boolean hasRegion(int rx, int rz) {
@@ -282,13 +303,20 @@ public final class XaeroMapSource {
     }
 
     private void enqueue(int rx, int rz) {
+        if (this.disposed) {
+            return;
+        }
         long k = key(rx, rz);
-        if (this.cache.containsKey(k) || !this.queued.add(k)) {
+        if (this.cache.containsKey(k) || this.queued.size() >= MAX_QUEUED_REGIONS || !this.queued.add(k)) {
             return;
         }
         List<Path> mDirs = this.mapDirs;
         List<Path> cDirs = this.cacheDirs;
         SHARED_EXEC.submit(() -> {
+            if (this.disposed) {
+                this.queued.remove(k);
+                return;
+            }
             try {
                 Path bestXwmc = null;
                 long bestXwmcTime = Long.MIN_VALUE;
@@ -377,9 +405,13 @@ public final class XaeroMapSource {
                         Map3DMesh.ingest(rx, rz, h, pixels);
                     }
                 }
-                this.cache.put(k, pixels != null ? pixels : EMPTY_MARKER);
+                if (!this.disposed) {
+                    this.cache.put(k, pixels != null ? pixels : EMPTY_MARKER);
+                }
             } catch (Throwable t) {
-                this.cache.put(k, EMPTY_MARKER);
+                if (!this.disposed) {
+                    this.cache.put(k, EMPTY_MARKER);
+                }
             } finally {
                 this.queued.remove(k);
             }

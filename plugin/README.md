@@ -14,7 +14,7 @@
 
 ## 安装与部署
 
-1. 从本仓库 [Releases](https://github.com/wuawa001/metronav/releases) 或 `releases/` 目录下载 `opPNciTY-MapLabels-1.5.1.jar`，放入服务端 `plugins/` 目录并重启服务器。
+1. 从本仓库 [Releases](https://github.com/wuawa001/metronav/releases) 或 `releases/` 目录下载 `opPNciTY-MapLabels-1.5.2.jar`，放入服务端 `plugins/` 目录并重启服务器。
 2. *（可选，开启新玩家全城底图同步）* 将 Xaero Level-0 缓存目录（`cache_1/`）下的 `*_*.xwmc` 文件复制到 `plugins/opPNciTYMapLabels/maps/world/`，重启服务器或执行 `/maplabel reloadmaps`。
 
 ## 管理员指令与权限
@@ -29,7 +29,7 @@
 | `/maplabel reload` | 重载地名配置与静态底图缓存并通知全服 |
 | `/maplabel reloadmaps` | 仅异步重新扫描 `maps/` 静态 `.xwmc` 目录并通知在线玩家增量同步 |
 | `/maplabel refresh [半径1-8]` | 限速重扫脚下周边已加载区块并实时推送全服（适用于 WorldEdit 批量粘贴后） |
-| `/maplabel hide` | 普通玩家可用，切换是否在全服好友实时地图上隐藏自己的位置 |
+| `/maplabel hide` | 普通玩家可用，切换是否在全服好友实时地图上隐藏自己的位置（持久化保存，重启不失效） |
 
 ## 通信协议概览（通道 `metronav:map`）
 
@@ -48,5 +48,5 @@
 javac --release 17 -encoding UTF-8 -cp spigot-api-1.20.1.jar -d build/classes \
   src/main/java/com/opcity/maplabels/*.java
 cp src/main/resources/plugin.yml src/main/resources/config.yml build/classes/
-jar cf opPNciTY-MapLabels-1.5.1.jar -C build/classes .
+jar cf opPNciTY-MapLabels-1.5.2.jar -C build/classes .
 ```

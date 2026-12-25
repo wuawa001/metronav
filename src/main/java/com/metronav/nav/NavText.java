@@ -7,6 +7,43 @@ public final class NavText {
     private NavText() {}
 
     /**
+     * Strips formatting codes, line breaks, C0/C1 controls, zero-width and Bidi override
+     * characters from untrusted network/scoreboard/chat text before rendering.
+     */
+    public static String sanitizeDisplayText(String raw, int maxLen) {
+        if (raw == null || raw.isEmpty() || maxLen <= 0) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(Math.min(raw.length(), maxLen));
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '\u00A7' && i + 1 < raw.length()) {
+                i++;
+                continue;
+            }
+            if (c == '\r' || c == '\n' || c == '\t') {
+                if (sb.length() > 0 && sb.charAt(sb.length() - 1) != ' ') {
+                    sb.append(' ');
+                }
+                continue;
+            }
+            if (c < 0x20 || (c >= 0x7F && c <= 0x9F)) {
+                continue;
+            }
+            if ((c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069')
+                    || c == '\u200B' || c == '\u200C' || c == '\u200D'
+                    || c == '\u200E' || c == '\u200F' || c == '\uFEFF') {
+                continue;
+            }
+            sb.append(c);
+            if (sb.length() >= maxLen) {
+                break;
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    /**
      * Normalizes a MTR route name for display:
      *  - drops the "||" suffix (the direction is queried separately from MTR data);
      *  - when the name contains "支线" (branch line), formats it as "X号线支线".

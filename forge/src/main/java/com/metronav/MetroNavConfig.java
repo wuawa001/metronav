@@ -168,7 +168,8 @@ public class MetroNavConfig {
             } catch (Throwable ignored) {
                 Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
             }
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            System.out.println("[MetroNav] Failed to save metronav.json: " + e.getMessage());
         }
     }
 }

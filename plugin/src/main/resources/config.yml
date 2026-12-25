@@ -4,6 +4,11 @@
 map-sync:
   # 是否启用进服自动同步全城静态 .xwmc 底图（关闭后地名标注仍正常生效）
   enabled: true
+  # 禁止自动同步底图的世界列表（防止生存世界泄露玩家基地与未探索地形，不区分大小写）
+  excluded-worlds:
+    - survival
+    - survival_nether
+    - survival_the_end
   # 玩家进服后延迟多少秒再推送底图清单，避开进服区块与 MTR 数据加载高峰
   join-delay-seconds: 6
   # 单玩家最高同步速率（KB/s），建议按服务器出口带宽设置为 20~60
@@ -27,7 +32,12 @@ track-sync:
   enabled: true
   # 是否向打开地图的玩家按需推送全城 MTR 4 真实物理列车实时速度/坐标/车门/红灯停车遥测（关图 0 流量，开图约 1 KB/s）
   live-trains-enabled: true
-  # 是否向打开地图的玩家按需推送同世界在线玩家、本人载具与市政事件标点（关图 0 流量，开图 < 0.3 KB/s，玩家可用 /maplabel hide 隐身）
+  # 是否向打开地图的玩家按需推送同世界在线玩家、本人载具与市政事件标点（关图 0 流量，开图 < 0.3 KB/s，玩家可用 /maplabel hide 永久隐身）
   live-markers-enabled: true
+  # 禁止向其他玩家广播在线坐标的世界列表（生存世界默认保护隐私，不影响市政事件与本人载具标点）
+  live-markers-excluded-worlds:
+    - survival
+    - survival_nether
+    - survival_the_end
   # 定时检测 MTR 车厂/线路变更的周期（秒；0 表示仅开服与 /maplabel reload 时提取）
   refresh-check-seconds: 60

@@ -112,9 +112,11 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
 
     // 可通过 config.yml 配置并由 /maplabel reload 热更新的流控参数
     private volatile boolean mapSyncEnabled = true;
+    private volatile Set<String> mapSyncExcludedWorlds = Set.of("survival", "survival_nether", "survival_the_end");
     private volatile boolean trackSyncEnabled = true;
     private volatile boolean liveTrainsSyncEnabled = true;
     private volatile boolean liveMarkersSyncEnabled = true;
+    private volatile Set<String> liveMarkersExcludedWorlds = Set.of("survival", "survival_nether", "survival_the_end");
     private volatile int trackRefreshCheckSeconds = 60;
     private volatile int joinDelaySeconds = 6;
     private volatile int maxBytesPerSecPlayer = 40 * 1024;
@@ -307,8 +309,8 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         // 每 tick 限速冲刷底图与实时增量发送队列
         Bukkit.getScheduler().runTaskTimer(this, this::flushMapQueues, 1L, 1L);
 
-        // 每 0.5 秒最多对 2 个节流到期的脏区块取轻量 ChunkSnapshot 并异步采样广播
-        Bukkit.getScheduler().runTaskTimer(this, this::processDirtyChunksTick, 20L, 10L);
+        // 每 0.5 秒最多对 2 个节流到期的脏区块取轻量 ChunkSnapshot 并异步采样广播（初始延迟 22/23/30 模 10 互不重合）
+        Bukkit.getScheduler().runTaskTimer(this, this::processDirtyChunksTick, 22L, 10L);
 
         // 每 10 秒异步落盘有变动的实时增量文件
         Bukkit.getScheduler().runTaskTimerAsynchronously(this, this::saveDirtyLiveWorlds, 200L, 200L);
@@ -327,7 +329,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         }, 400L, 200L);
 
         // 按需实时列车遥测（每 400ms 仅在有玩家打开地图订阅时采样，无人看图 0 开销、0 流量）
-        Bukkit.getScheduler().runTaskTimer(this, this::tickLiveTrainsBroadcast, 20L, 8L);
+        Bukkit.getScheduler().runTaskTimer(this, this::tickLiveTrainsBroadcast, 23L, 8L);
 
         // 按需实时标点（每 1s 仅在有玩家打开地图时推送同世界在线玩家、本人载具与市政事件，< 0.3 KB/s）
         Bukkit.getScheduler().runTaskTimer(this, this::tickLiveMarkersBroadcast, 30L, 20L);
@@ -341,12 +343,45 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
                 + this.formatSyncSummary());
     }
 
+    private static Set<String> loadLowerWorldSet(FileConfiguration cfg, String path, List<String> defaults) {
+        List<String> raw = cfg.isList(path) ? cfg.getStringList(path) : defaults;
+        Set<String> out = new java.util.HashSet<>();
+        if (raw != null) {
+            for (String s : raw) {
+                if (s != null && !s.trim().isEmpty()) {
+                    out.add(s.trim().toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        return Collections.unmodifiableSet(out);
+    }
+
+    boolean isMapSyncAllowedWorld(String worldName) {
+        if (worldName == null || worldName.isEmpty()) return false;
+        return !this.mapSyncExcludedWorlds.contains(worldName.toLowerCase(Locale.ROOT));
+    }
+
+    boolean isLiveMarkersAllowedWorld(String worldName) {
+        if (worldName == null || worldName.isEmpty()) return false;
+        return !this.liveMarkersExcludedWorlds.contains(worldName.toLowerCase(Locale.ROOT));
+    }
+
+    private boolean canPlayerSyncMap(Player player) {
+        if (player == null || !player.isOnline() || player.getWorld() == null) return false;
+        if (!player.hasPermission("opcitymaplabels.sync")) return false;
+        return isMapSyncAllowedWorld(player.getWorld().getName());
+    }
+
     private void loadSyncConfig() {
         FileConfiguration cfg = this.getConfig();
         this.mapSyncEnabled = cfg.getBoolean("map-sync.enabled", true);
+        this.mapSyncExcludedWorlds = loadLowerWorldSet(cfg, "map-sync.excluded-worlds",
+                List.of("survival", "survival_nether", "survival_the_end"));
         this.trackSyncEnabled = cfg.getBoolean("track-sync.enabled", true);
         this.liveTrainsSyncEnabled = cfg.getBoolean("track-sync.live-trains-enabled", true);
         this.liveMarkersSyncEnabled = cfg.getBoolean("track-sync.live-markers-enabled", true);
+        this.liveMarkersExcludedWorlds = loadLowerWorldSet(cfg, "track-sync.live-markers-excluded-worlds",
+                List.of("survival", "survival_nether", "survival_the_end"));
         this.trackRefreshCheckSeconds = Math.max(0, Math.min(3600, cfg.getInt("track-sync.refresh-check-seconds", 60)));
         this.joinDelaySeconds = Math.max(0, Math.min(60, cfg.getInt("map-sync.join-delay-seconds", 6)));
         int kbPlayer = Math.max(8, Math.min(2048, cfg.getInt("map-sync.max-kb-per-sec-per-player", 40)));
@@ -994,7 +1029,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     }
 
     private Map<Long, RegionEntry> resolveCatalogForWorld(World w) {
-        if (w == null) return Collections.emptyMap();
+        if (w == null || !isMapSyncAllowedWorld(w.getName())) return Collections.emptyMap();
         Map<String, Map<Long, RegionEntry>> cat = this.mapCatalog;
         Map<Long, RegionEntry> exact = cat.get(w.getName());
         if (exact != null && !exact.isEmpty()) {
@@ -1103,7 +1138,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     }
 
     private void sendManifestTo(Player p, boolean bypassCooldown) {
-        if (!this.mapSyncEnabled || p == null || !p.isOnline() || p.getWorld() == null) return;
+        if (!this.mapSyncEnabled || !canPlayerSyncMap(p)) return;
         UUID uid = p.getUniqueId();
         long now = System.currentTimeMillis();
         if (!bypassCooldown) {
@@ -1447,8 +1482,8 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
                 list.add(veh);
             }
 
-            // 3. Other visible online players in same world (respecting /maplabel hide & spectator/vanish)
-            List<Player> candidates = worldPlayers.get(vw);
+            // 3. Other visible online players in same world (respecting /maplabel hide, world exclusion & spectator/vanish)
+            List<Player> candidates = isLiveMarkersAllowedWorld(wn) ? worldPlayers.get(vw) : null;
             if (candidates != null) {
                 for (Player other : candidates) {
                     if (other.getUniqueId().equals(viewer.getUniqueId())) continue;
@@ -1585,8 +1620,8 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     }
 
     private void handleLiveSyncRequest(Player player, long sinceTs) {
+        if (!this.mapSyncEnabled || !canPlayerSyncMap(player)) return;
         World w = player.getWorld();
-        if (w == null) return;
         UUID uid = player.getUniqueId();
         long now = System.currentTimeMillis();
         Long prev = this.lastLiveReqMs.get(uid);
@@ -1644,6 +1679,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     }
 
     private void handleRegionRequest(Player player, int rx, int rz) {
+        if (!canPlayerSyncMap(player)) return;
         UUID uid = player.getUniqueId();
         PlayerSendState st = getOrCreateState(uid);
         long rKey = pairKey(rx, rz);
@@ -2036,8 +2072,10 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     private void loadLabels() {
         synchronized (this.ioLock) {
             this.byWorld.clear();
+            this.hiddenFromMap.clear();
             if (!this.dataFile.exists()) return;
             YamlConfiguration y = YamlConfiguration.loadConfiguration(this.dataFile);
+            loadHiddenPlayersFromYaml(y, this.hiddenFromMap);
             ConfigurationSection worlds = y.getConfigurationSection("worlds");
             if (worlds == null) return;
             for (String wName : worlds.getKeys(false)) {
@@ -2059,8 +2097,30 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         }
     }
 
+    static void loadHiddenPlayersFromYaml(YamlConfiguration y, Set<UUID> target) {
+        if (y == null || target == null) return;
+        for (String raw : y.getStringList("hidden-players")) {
+            if (raw == null || raw.isEmpty()) continue;
+            try {
+                target.add(UUID.fromString(raw.trim()));
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+    }
+
+    static void saveHiddenPlayersToYaml(YamlConfiguration y, Set<UUID> hidden) {
+        if (y == null || hidden == null || hidden.isEmpty()) return;
+        List<String> ids = new ArrayList<>(hidden.size());
+        for (UUID u : hidden) {
+            if (u != null) ids.add(u.toString());
+        }
+        Collections.sort(ids);
+        y.set("hidden-players", ids);
+    }
+
     private YamlConfiguration snapshot() {
         YamlConfiguration y = new YamlConfiguration();
+        saveHiddenPlayersToYaml(y, this.hiddenFromMap);
         for (Map.Entry<String, Map<String, Place>> we : this.byWorld.entrySet()) {
             List<Place> list = new ArrayList<>(we.getValue().values());
             list.sort(Comparator.comparing(a -> a.id));
@@ -2104,10 +2164,12 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         if (a.length > 0 && a[0].equalsIgnoreCase("hide") && sender instanceof Player pl) {
             UUID uid = pl.getUniqueId();
             if (this.hiddenFromMap.remove(uid)) {
+                this.saveAsync();
                 pl.sendMessage(PREFIX + ChatColor.GREEN + "已恢复在全城地图上对其他玩家显示你的位置");
             } else {
                 this.hiddenFromMap.add(uid);
-                pl.sendMessage(PREFIX + ChatColor.YELLOW + "已开启地图隐身，其他玩家将不再在 MetroNav 地图上看到你的坐标");
+                this.saveAsync();
+                pl.sendMessage(PREFIX + ChatColor.YELLOW + "已开启地图隐身（已持久化保存，重启不失效），其他玩家将不再在 MetroNav 地图上看到你的坐标");
             }
             return true;
         }

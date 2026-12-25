@@ -4,6 +4,7 @@ import com.metronav.I18n;
 import com.metronav.MtrBridge;
 import com.metronav.MtrLiveTracker;
 import com.metronav.nav.LiveTrainInfo;
+import com.metronav.nav.NavText;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -74,6 +75,7 @@ public final class ServerMapSync {
     private static final int LIVE_MAGIC = 0x4D4E4C56; // "MNLV"
     private static final int TRACK_BUNDLE_MAGIC = 0x4D4E5453; // "MNTS"
     private static final int MAX_TRACK_UNCOMPRESSED = 8 * 1024 * 1024;
+    public static final long MAX_TOTAL_CACHE_BYTES = 256L * 1024L * 1024L;
 
     private static final ServerMapSync INSTANCE = new ServerMapSync();
 
@@ -451,7 +453,7 @@ public final class ServerMapSync {
                 int x = in.readInt();
                 int z = in.readInt();
                 int rgb = in.readInt() & 0xFFFFFF;
-                String lbl = in.readUTF();
+                String lbl = NavText.sanitizeDisplayText(in.readUTF(), 32);
                 out.add(new LiveMarker(kind, x, z, rgb, lbl));
             }
             return java.util.Collections.unmodifiableList(out);
@@ -526,6 +528,11 @@ public final class ServerMapSync {
         }
 
         this.activeCacheDir = cacheDir;
+        Path serverRoot = dimDir.getParent();
+        Path cacheRoot = serverRoot != null ? serverRoot.getParent() : null;
+        if (cacheRoot != null && "metronav-server-maps".equals(String.valueOf(cacheRoot.getFileName()))) {
+            pruneCacheRootIfNeeded(cacheRoot, MAX_TOTAL_CACHE_BYTES);
+        }
         Path liveFile = dimDir.resolve(worldName).resolve("live.mnd");
         this.activeLiveFile = liveFile;
         long maxLiveTs = loadLocalLiveFile(liveFile);
@@ -924,10 +931,10 @@ public final class ServerMapSync {
                 int carCount = in.readUnsignedShort();
                 int passengers = in.readUnsignedShort();
                 long deviationMs = in.readInt();
-                String routeName = in.readUTF();
-                String dest = LiveTrainInfo.cleanDisplayName(in.readUTF());
-                String curSt = LiveTrainInfo.cleanDisplayName(in.readUTF());
-                String nextSt = LiveTrainInfo.cleanDisplayName(in.readUTF());
+                String routeName = NavText.sanitizeDisplayText(in.readUTF(), 48);
+                String dest = NavText.sanitizeDisplayText(LiveTrainInfo.cleanDisplayName(in.readUTF()), 48);
+                String curSt = NavText.sanitizeDisplayText(LiveTrainInfo.cleanDisplayName(in.readUTF()), 48);
+                String nextSt = NavText.sanitizeDisplayText(LiveTrainInfo.cleanDisplayName(in.readUTF()), 48);
                 LiveTrainInfo.Status status = LiveTrainInfo.classifyStatus(
                         speedMps, doorsOpen, manual, closeToDepot, distToStop);
                 parsed.add(new LiveTrainInfo(
@@ -1238,6 +1245,59 @@ public final class ServerMapSync {
         }
         if (s.isEmpty() || ".".equals(s)) return "default";
         return s.length() > 64 ? s.substring(0, 64) : s;
+    }
+
+    /**
+     * Enforces a global disk quota under {@code cacheRoot} by evicting oldest files first
+     * down to 85% of {@code maxTotalBytes} when the quota is exceeded.
+     */
+    public static int pruneCacheRootIfNeeded(Path cacheRoot, long maxTotalBytes) {
+        if (cacheRoot == null || maxTotalBytes <= 0L || !Files.isDirectory(cacheRoot, new LinkOption[0])) {
+            return 0;
+        }
+        List<Path> files = new ArrayList<>();
+        long total = 0L;
+        try (java.util.stream.Stream<Path> walk = Files.walk(cacheRoot, 6)) {
+            for (Iterator<Path> it = walk.iterator(); it.hasNext(); ) {
+                Path p = it.next();
+                if (!Files.isRegularFile(p, new LinkOption[0])) continue;
+                try {
+                    long sz = Files.size(p);
+                    total += sz;
+                    files.add(p);
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+            return 0;
+        }
+        if (total <= maxTotalBytes || files.isEmpty()) {
+            return 0;
+        }
+        long target = (maxTotalBytes * 85L) / 100L;
+        Map<Path, Long> mtimes = new HashMap<>(files.size() * 2 + 1);
+        for (Path p : files) {
+            long mt = 0L;
+            try {
+                mt = Files.getLastModifiedTime(p, new LinkOption[0]).toMillis();
+            } catch (Throwable ignored) {
+            }
+            mtimes.put(p, mt);
+        }
+        files.sort(java.util.Comparator.comparingLong(p -> mtimes.getOrDefault(p, 0L)));
+        int deleted = 0;
+        for (Path p : files) {
+            if (total <= target) break;
+            try {
+                long sz = Files.size(p);
+                if (Files.deleteIfExists(p)) {
+                    total -= sz;
+                    deleted++;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return deleted;
     }
 
     private static long regionKey(int rx, int rz) {

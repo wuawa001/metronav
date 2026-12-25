@@ -1,6 +1,27 @@
 # Changelog
 
-> 注意：历史版本（`v1.7.9-v43` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v44](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v44)**（Fabric & Forge｜MC 1.20.1 / 1.20.4）。
+> 注意：历史版本（`v1.7.9-v52` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v53](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v53)**（Fabric & Forge｜MC 1.20.1 / 1.20.4，配套插件 `opPNciTY-MapLabels-1.5.2.jar`）。
+
+## [1.7.9-v53] + opPNciTY-MapLabels 1.5.2 — 站外换乘状态机、个人地点高度、文本/缓存安全与切图平滑专项修复
+
+- **导航与路线规划修复**：
+  - 修复 `RoutePlanner.planMetro` 站外换乘（`walkLink`）状态机三连缺陷：补齐起点 `route == -1` 展开步行连接、同线站外步行重乘不再合并为单段且不再重复计入里程、终点经站外步行到达时完整输出末尾步行段，并移除 `Plan.walkDistance()` 对 `walkTransferMeters` 的重复累加；
+  - `NavigationSession.startMixed` / `transitCue` / `upcomingTransfer` 全面支持跨站外步行段的换乘识别与提前提示；
+  - `NavigationSession.transitCue` 到站判定（`atCur`）补充 18 格垂直高度差校验，防止地下车站正上方地表误判到站下车；
+  - 快捷回家（`NavigationSession.triggerQuickHome`）与搜索选点个人收藏/家点（`MapScreen.selectPersonalFromSearch`）直接保留合法的已保存 `Y` 坐标，不再被 `WalkPlanner.surfaceY` 天顶扫描强制抬到屋顶。
+- **客户端安全边界、配置日志与性能轻优化**：
+  - 新增共享清洗工具 `NavText.sanitizeDisplayText`，在 `ChatShareTracker`、`MapPlaceStore` 与 `ServerMapSync`（实时标点与实时列车文本）统一剥离格式化码、换行符、C0/C1 控制字符、零宽字符与 Bidi 双向覆盖字符，并收紧聊天分享正则杜绝回溯风险；
+  - 新增本地磁盘缓存总配额治理（`ServerMapSync.pruneCacheRootIfNeeded`）：服务端底图缓存总上限 256 MB、轨道曲线缓存总上限 64 MB，超限时按最久未修改优先异步裁剪至 85%；
+  - `MetroNavConfig.save()`（Fabric & Forge）写入失败不再静默吞没，输出明确警告日志；
+  - `MapCache` 将每 tick 区域纹理主线程上传上限由 4/2 下调至 2/1 以平滑首次扫图与快速拖拽帧率；`XaeroMapSource` 拆出独立 `DETECT_EXEC` 探测线程、将解码线程池改为有界队列（容量 256 / 排队上限 128），并在切换世界时调用 `dispose()` 立即放弃旧世界待解码任务。
+- **配套服务端插件 `opPNciTY-MapLabels 1.5.2`**：
+  - `/maplabel hide` 隐身列表持久化写入 `labels.yml`（`hidden-players`），重启服务器不失效；
+  - 新增 `map-sync.excluded-worlds` 与 `track-sync.live-markers-excluded-worlds` 配置项（默认排除 `survival` / `survival_nether` / `survival_the_end`）及可选权限节点 `opcitymaplabels.sync`（默认 `true`），保留主城全图流式下发的同时保护生存世界地形与玩家位置隐私；
+  - 将 `processDirtyChunksTick`（22, 10）、`tickLiveTrainsBroadcast`（23, 8）、`tickLiveMarkersBroadcast`（30, 20）初始延迟错峰至模 10 互不重合，避免多任务同 tick 叠加。
+
+## [1.7.9-v52] + opPNciTY-MapLabels 1.5.1 — 渲染裁剪、O(1) 剩余路程与缓存性能优化
+
+- `RailwayIndex.RouteNode` 引入跳段懒加载 AABB 包围盒裁剪，`NavigationSession` 预计算后缀剩余里程/耗时数组实现 O(1) 查表，`WorldIdentity` 与 `I18n` 引入缓存与预编译正则；配套插件 `opPNciTY-MapLabels 1.5.1` 优化实时标点按世界预采样与字节去重。
 
 ## [1.7.9-v44] — v43 验收 8 项高优残余专项收口（零锁竞争、联机改线指纹与选路标签加固）
 

@@ -172,7 +172,7 @@ public final class MapPlaceStore {
             int x = Integer.parseInt(parts[0].trim());
             int z = Integer.parseInt(parts[1].trim());
             int col = Integer.parseInt(parts[2].trim());
-            String name = parts[3].trim();
+            String name = sanitizeName(parts[3]);
             if (name.isEmpty()) {
                 return null;
             }
@@ -186,11 +186,7 @@ public final class MapPlaceStore {
         if (raw == null) {
             return "";
         }
-        String s = raw.replace('|', ' ').replace('\n', ' ').replace('\r', ' ').trim();
-        if (s.length() > 24) {
-            s = s.substring(0, 24).trim();
-        }
-        return s;
+        return com.metronav.nav.NavText.sanitizeDisplayText(raw.replace('|', ' '), 24);
     }
 
     /** 新增或编辑地名（联机发 /maplabel 指令全服同步，单人写本地 JSON）。 */

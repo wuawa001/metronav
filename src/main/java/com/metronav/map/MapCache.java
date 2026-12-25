@@ -146,6 +146,9 @@ public class MapCache {
             this.viewBoundsSet = false;
             this.regionSet = false;
             this.texSize = 512;
+            if (this.xaero != null) {
+                this.xaero.dispose();
+            }
             this.xaero = null;
             this.xaeroApplied.clear();
             this.dirtyTexRegions.clear();
@@ -262,7 +265,7 @@ public class MapCache {
             // While MapScreen is closed, keep only the player's local 3x3 ring uploaded (for RoadGraph height sampling)
             int prx = Math.floorDiv((int) Math.floor(client.player.getX()), 512);
             int prz = Math.floorDiv((int) Math.floor(client.player.getZ()), 512);
-            uploadXaeroRegionBox(client, prx - 1, prx + 1, prz - 1, prz + 1, 2);
+            uploadXaeroRegionBox(client, prx - 1, prx + 1, prz - 1, prz + 1, 1);
         }
         flushDirty3dRegions(now);
     }
@@ -460,12 +463,12 @@ public class MapCache {
                 int spanZ = this.viewMaxRz - this.viewMinRz + 3;
                 if ((long) spanX * (long) spanZ <= 400L) {
                     uploadXaeroRegionBox(client, this.viewMinRx - 1, this.viewMaxRx + 1,
-                            this.viewMinRz - 1, this.viewMaxRz + 1, 4);
+                            this.viewMinRz - 1, this.viewMaxRz + 1, 2);
                 } else {
-                    uploadReadyXaeroRegions(client, 4);
+                    uploadReadyXaeroRegions(client, 2);
                 }
             } else {
-                uploadReadyXaeroRegions(client, 4);
+                uploadReadyXaeroRegions(client, 2);
             }
             flushDirty3dRegions(System.currentTimeMillis());
             return;

@@ -91,6 +91,7 @@ public final class MtrTrackGeometry {
     public static final int MAX_POINTS_PER_HOP = 2048;
     public static final int MAX_RAIL_HEXIDS_PER_HOP = 256;
     public static final long MAX_DISK_CACHE_BYTES = 16L * 1024L * 1024L;
+    public static final long MAX_TOTAL_TRACK_CACHE_BYTES = 64L * 1024L * 1024L;
     public static final long CACHE_TTL_MS = 14L * 24L * 3600L * 1000L;
     private static final long DISK_SAVE_INTERVAL_MS = 15000L;
     private static final long SIM_REFRESH_MIN_MS = 2500L;
@@ -2963,7 +2964,9 @@ public final class MtrTrackGeometry {
             submitFlushAsync(oldPendingSnap);
         }
         if (loadNewFile != null) {
+            final Path trackCacheRoot = dir;
             TRACK_WORKER.execute(() -> {
+                com.metronav.map.ServerMapSync.pruneCacheRootIfNeeded(trackCacheRoot, MAX_TOTAL_TRACK_CACHE_BYTES);
                 Map<String, CachedRail> loadedRails = new LinkedHashMap<>();
                 Map<String, CachedHop> loadedHops = new LinkedHashMap<>();
                 if (!readCacheFile(loadNewFile, loadedRails, loadedHops, System.currentTimeMillis())) {

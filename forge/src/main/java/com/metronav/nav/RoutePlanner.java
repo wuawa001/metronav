@@ -89,7 +89,7 @@ public final class RoutePlanner {
         }
 
         public double walkDistance() {
-            double sum = walkTransferMeters;
+            double sum = 0.0;
             for (Leg l : legs) {
                 if (l.kind == WALK) {
                     sum += l.distance;
@@ -237,6 +237,21 @@ public final class RoutePlanner {
                         pq.add(new State(nk, nc, nrc, cur));
                     }
                 }
+                if (cur.prev == null) {
+                    List<RailwayIndex.Link> originLinks = index.walkLinks.get(cur.key.station);
+                    if (originLinks != null) {
+                        for (RailwayIndex.Link link : originLinks) {
+                            NodeKey nk = new NodeKey(link.other, -1);
+                            double walkSec = link.distance / Math.max(1.0, cfg.walkSpeedMps);
+                            double nc = cur.cost + walkSec;
+                            double nrc = cur.realCost + walkSec;
+                            if (nc < best.getOrDefault(nk, Double.POSITIVE_INFINITY)) {
+                                best.put(nk, nc);
+                                pq.add(new State(nk, nc, nrc, cur, link.distance));
+                            }
+                        }
+                    }
+                }
             } else {
                 RailwayIndex.RouteNode rn = routeList.get(cur.key.route);
                 double speed = speedOf(rn, cfg);
@@ -318,15 +333,43 @@ public final class RoutePlanner {
         long prevStation = Long.MIN_VALUE;
         for (State st : chain) {
             if (st.walkLink > 0) {
+                if (curLeg != null) {
+                    if (curLeg.stationIds.size() >= 2) {
+                        finishLeg(index, routeList, routeIndexById, curLeg, plan);
+                    }
+                    curLeg = null;
+                    curRouteId = -1;
+                    prevStation = Long.MIN_VALUE;
+                }
                 plan.walkTransferMeters += st.walkLink;
-                plan.totalDistance += st.walkLink;
+                RailwayIndex.StationNode fromSn = st.prev != null ? index.stations.get(st.prev.key.station) : null;
+                RailwayIndex.StationNode toSn = index.stations.get(st.key.station);
+                if (fromSn != null && toSn != null) {
+                    Leg walkLeg = new Leg();
+                    walkLeg.kind = WALK;
+                    walkLeg.name = toSn.name;
+                    walkLeg.color = WALK_COLOR;
+                    walkLeg.distance = st.walkLink;
+                    walkLeg.speed = Math.max(0.5, cfg.walkSpeedMps);
+                    walkLeg.points.add(new double[]{fromSn.x, fromSn.y, fromSn.z});
+                    walkLeg.points.add(new double[]{toSn.x, toSn.y, toSn.z});
+                    plan.legs.add(walkLeg);
+                }
             }
             if (st.key.route == -1) {
+                if (curLeg != null) {
+                    if (curLeg.stationIds.size() >= 2) {
+                        finishLeg(index, routeList, routeIndexById, curLeg, plan);
+                    }
+                    curLeg = null;
+                    curRouteId = -1;
+                    prevStation = Long.MIN_VALUE;
+                }
                 continue;
             }
             long rid = routeList.get(st.key.route).id;
             if (rid != curRouteId) {
-                if (curLeg != null) {
+                if (curLeg != null && curLeg.stationIds.size() >= 2) {
                     finishLeg(index, routeList, routeIndexById, curLeg, plan);
                 }
                 RailwayIndex.RouteNode rn = routeList.get(st.key.route);
@@ -348,7 +391,7 @@ public final class RoutePlanner {
                 prevStation = st.key.station;
             }
         }
-        if (curLeg != null) {
+        if (curLeg != null && curLeg.stationIds.size() >= 2) {
             finishLeg(index, routeList, routeIndexById, curLeg, plan);
         }
         for (Leg leg : plan.legs) {

@@ -25,7 +25,7 @@ public final class ChatShareTracker {
     private static final long TTL_MS = 5L * 60_000L;
     // Matches "[MetroNav] 目的地: 市政府 (480, 1152)" or "[MetroNav] Destination: City Hall (-120, 340)"
     private static final Pattern SHARE_PAT = Pattern.compile(
-            "\\[MetroNav]\\s*(?:目的地|Destination|位置分享)\\s*[:：]\\s*(.+?)\\s*[（(]\\s*(-?\\d{1,7})\\s*[,，\\s]+\\s*(-?\\d{1,7})\\s*[)）]"
+            "\\[MetroNav]\\s*(?:目的地|Destination|位置分享)\\s*[:：]\\s*([^()（）\\r\\n]{1,64})\\s*[（(]\\s*(-?\\d{1,7})\\s*[,，\\s]+\\s*(-?\\d{1,7})\\s*[)）]"
     );
 
     private static volatile SharedPin latest = null;
@@ -37,14 +37,13 @@ public final class ChatShareTracker {
         if (rawText == null || rawText.isEmpty() || !rawText.contains("[MetroNav]")) {
             return null;
         }
-        String clean = rawText.replaceAll("§[0-9a-fA-Fk-oK-OrR]", "");
+        String clean = NavText.sanitizeDisplayText(rawText, 256);
         Matcher m = SHARE_PAT.matcher(clean);
         if (!m.find()) {
             return null;
         }
-        String name = m.group(1).trim();
+        String name = NavText.sanitizeDisplayText(m.group(1), 28);
         if (name.isEmpty()) return null;
-        if (name.length() > 28) name = name.substring(0, 28).trim();
         try {
             int x = Integer.parseInt(m.group(2));
             int z = Integer.parseInt(m.group(3));
