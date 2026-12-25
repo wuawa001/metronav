@@ -531,7 +531,7 @@ public final class ServerMapSync {
         Path serverRoot = dimDir.getParent();
         Path cacheRoot = serverRoot != null ? serverRoot.getParent() : null;
         if (cacheRoot != null && "metronav-server-maps".equals(String.valueOf(cacheRoot.getFileName()))) {
-            pruneCacheRootIfNeeded(cacheRoot, MAX_TOTAL_CACHE_BYTES);
+            pruneCacheRootIfNeeded(cacheRoot, MAX_TOTAL_CACHE_BYTES, dimDir.resolve(worldName));
         }
         Path liveFile = dimDir.resolve(worldName).resolve("live.mnd");
         this.activeLiveFile = liveFile;
@@ -1247,14 +1247,19 @@ public final class ServerMapSync {
         return s.length() > 64 ? s.substring(0, 64) : s;
     }
 
+    public static int pruneCacheRootIfNeeded(Path cacheRoot, long maxTotalBytes) {
+        return pruneCacheRootIfNeeded(cacheRoot, maxTotalBytes, null);
+    }
+
     /**
-     * Enforces a global disk quota under {@code cacheRoot} by evicting oldest files first
+     * Enforces a global disk quota under {@code cacheRoot} by evicting oldest non-protected files first
      * down to 85% of {@code maxTotalBytes} when the quota is exceeded.
      */
-    public static int pruneCacheRootIfNeeded(Path cacheRoot, long maxTotalBytes) {
+    public static int pruneCacheRootIfNeeded(Path cacheRoot, long maxTotalBytes, Path protectedPath) {
         if (cacheRoot == null || maxTotalBytes <= 0L || !Files.isDirectory(cacheRoot, new LinkOption[0])) {
             return 0;
         }
+        Path normProtected = protectedPath != null ? protectedPath.toAbsolutePath().normalize() : null;
         List<Path> files = new ArrayList<>();
         long total = 0L;
         try (java.util.stream.Stream<Path> walk = Files.walk(cacheRoot, 6)) {
@@ -1288,6 +1293,9 @@ public final class ServerMapSync {
         int deleted = 0;
         for (Path p : files) {
             if (total <= target) break;
+            if (normProtected != null && p.toAbsolutePath().normalize().startsWith(normProtected)) {
+                continue;
+            }
             try {
                 long sz = Files.size(p);
                 if (Files.deleteIfExists(p)) {

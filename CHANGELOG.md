@@ -1,6 +1,18 @@
 # Changelog
 
-> 注意：历史版本（`v1.7.9-v52` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v53](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v53)**（Fabric & Forge｜MC 1.20.1 / 1.20.4，配套插件 `opPNciTY-MapLabels-1.5.2.jar`）。
+> 注意：历史版本（`v1.7.9-v53` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v54](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v54)**（Fabric & Forge｜MC 1.20.1 / 1.20.4，配套插件 `opPNciTY-MapLabels-1.5.3.jar`）。
+
+## [1.7.9-v54] + opPNciTY-MapLabels 1.5.3 — 审查复核收口（解码池防卡死、活跃缓存保护与 0x03/0x04/0x05/0x06 完整门控）
+
+- **客户端 `MetroNav 1.7.9-v54`**：
+  - 修复 `XaeroMapSource`（Fabric & Forge）有界队列使用 `DiscardPolicy` 丢弃任务导致 `queued` 集合键永久泄漏的回归问题，改为 `AbortPolicy` 并在捕获 `RejectedExecutionException` 时立即释放 `queued` 键；
+  - `ServerMapSync.pruneCacheRootIfNeeded` 新增活跃世界目录保护参数，自动跳过当前正在同步的世界底图与轨道缓存文件；
+  - `MapCache.triggerAsyncDetect` 在 `force` 强制重载底图前调用旧源 `dispose()` 释放待解码任务；
+  - `NavText.sanitizeDisplayText` 在按长度截断时保护 UTF-16 代理对，不再劈断扩展字符。
+- **配套服务端插件 `opPNciTY-MapLabels 1.5.3`**：
+  - 补齐 `0x03` 实时脏区块采集与广播的 `map-sync.excluded-worlds` 与 `opcitymaplabels.sync` 门控，生存世界地表变动彻底不再记录或推送；
+  - 同步为 `0x04` 轨道曲线与 `0x05`/`0x06` 实时订阅补齐 `opcitymaplabels.sync` 权限校验；
+  - `labels.yml` 落盘升级为递增序号防旧写覆盖 + `.tmp` 原子替换写入。
 
 ## [1.7.9-v53] + opPNciTY-MapLabels 1.5.2 — 站外换乘状态机、个人地点高度、文本/缓存安全与切图平滑专项修复
 

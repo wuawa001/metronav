@@ -16,6 +16,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -38,7 +39,7 @@ public final class XaeroMapSource {
                 t.setDaemon(true);
                 return t;
             },
-            new ThreadPoolExecutor.DiscardPolicy()
+            new ThreadPoolExecutor.AbortPolicy()
     );
     private static final ExecutorService DETECT_EXEC = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "metronav-detect");
@@ -312,12 +313,13 @@ public final class XaeroMapSource {
         }
         List<Path> mDirs = this.mapDirs;
         List<Path> cDirs = this.cacheDirs;
-        SHARED_EXEC.submit(() -> {
-            if (this.disposed) {
-                this.queued.remove(k);
-                return;
-            }
-            try {
+        try {
+            SHARED_EXEC.execute(() -> {
+                if (this.disposed) {
+                    this.queued.remove(k);
+                    return;
+                }
+                try {
                 Path bestXwmc = null;
                 long bestXwmcTime = Long.MIN_VALUE;
                 Path bestOutdated = null;
@@ -412,10 +414,13 @@ public final class XaeroMapSource {
                 if (!this.disposed) {
                     this.cache.put(k, EMPTY_MARKER);
                 }
-            } finally {
-                this.queued.remove(k);
-            }
-        });
+                } finally {
+                    this.queued.remove(k);
+                }
+            });
+        } catch (RejectedExecutionException rejected) {
+            this.queued.remove(k);
+        }
     }
 
     private static boolean hasMissingSubtile(int[] pixels) {

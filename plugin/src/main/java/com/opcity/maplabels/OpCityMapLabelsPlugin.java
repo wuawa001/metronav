@@ -136,6 +136,8 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
 
     private final Map<String, Map<String, Place>> byWorld = new ConcurrentHashMap<>();
     private final Object ioLock = new Object();
+    private final java.util.concurrent.atomic.AtomicLong labelsSaveSeq = new java.util.concurrent.atomic.AtomicLong(0L);
+    private long labelsWrittenSeq = 0L;
     private final Object liveIoLock = new Object();
     private File dataFile;
 
@@ -456,6 +458,9 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     }
 
     private void markChunkDirty(String worldName, int cx, int cz) {
+        if (!this.mapSyncEnabled || !isMapSyncAllowedWorld(worldName)) {
+            return;
+        }
         Map<Long, Long> map = this.dirtyChunksByWorld.computeIfAbsent(worldName, k -> new ConcurrentHashMap<>());
         map.put(pairKey(cx, cz), System.currentTimeMillis());
     }
@@ -512,7 +517,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
             String wName = we.getKey();
             World w = Bukkit.getWorld(wName);
             Map<Long, Long> dirty = we.getValue();
-            if (w == null) {
+            if (w == null || !this.mapSyncEnabled || !isMapSyncAllowedWorld(wName)) {
                 weIt.remove();
                 continue;
             }
@@ -565,10 +570,11 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
 
             byte[] pkt = encodeLiveChunkPacket(entry);
             Bukkit.getScheduler().runTask(this, () -> {
+                if (!this.mapSyncEnabled || !isMapSyncAllowedWorld(worldName)) return;
                 World w = Bukkit.getWorld(worldName);
                 if (w == null) return;
                 for (Player p : w.getPlayers()) {
-                    if (p.isOnline() && p.getListeningPluginChannels().contains(MAP_CHANNEL)) {
+                    if (canPlayerSyncMap(p) && p.getListeningPluginChannels().contains(MAP_CHANNEL)) {
                         getOrCreateState(p.getUniqueId());
                         enqueuePacket(p.getUniqueId(), pkt);
                     }
@@ -1265,7 +1271,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     }
 
     private void sendTrackCurvesTo(Player p, int clientKnownCrc) {
-        if (!this.trackSyncEnabled || p == null || !p.isOnline() || p.getWorld() == null) return;
+        if (!this.trackSyncEnabled || !canPlayerSyncMap(p)) return;
         MtrServerTrackExtractor.TrackBundle bundle = this.resolveTrackBundle(p.getWorld());
         if (bundle == null || bundle.hopCount <= 0 || bundle.compressed.length == 0) {
             return;
@@ -1333,7 +1339,10 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
                 this.lastTrackReqMs.put(uid, now);
                 this.sendTrackCurvesTo(player, clientKnownCrc);
             } else if (type == PKT_LIVE_TRAINS) {
-                if (!this.liveTrainsSyncEnabled) return;
+                if ((!this.liveTrainsSyncEnabled && !this.liveMarkersSyncEnabled)
+                        || !player.hasPermission("opcitymaplabels.sync")) {
+                    return;
+                }
                 PlayerSendState st = getOrCreateState(player.getUniqueId());
                 long nowMs = System.currentTimeMillis();
                 if (nowMs >= st.liveTrainsSubUntilMs) {
@@ -1353,9 +1362,10 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
             PlayerSendState st = e.getValue();
             if (now >= st.liveTrainsSubUntilMs) continue;
             Player p = Bukkit.getPlayer(e.getKey());
-            if (p == null || !p.isOnline() || !p.getListeningPluginChannels().contains(MAP_CHANNEL)) continue;
+            if (p == null || !p.isOnline() || !p.hasPermission("opcitymaplabels.sync")
+                    || !p.getListeningPluginChannels().contains(MAP_CHANNEL)) continue;
             World w = p.getWorld();
-            if (w == null) continue;
+            if (w == null || !isMapSyncAllowedWorld(w.getName())) continue;
             if (subscribersByWorld == null) subscribersByWorld = new java.util.HashMap<>();
             subscribersByWorld.computeIfAbsent(w, k -> new ArrayList<>()).add(e.getKey());
         }
@@ -1440,7 +1450,8 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         for (Map.Entry<UUID, PlayerSendState> e : this.sendStates.entrySet()) {
             if (now >= e.getValue().liveTrainsSubUntilMs) continue;
             Player p = Bukkit.getPlayer(e.getKey());
-            if (p == null || !p.isOnline() || !p.getListeningPluginChannels().contains(MAP_CHANNEL)) continue;
+            if (p == null || !p.isOnline() || !p.hasPermission("opcitymaplabels.sync")
+                    || !p.getListeningPluginChannels().contains(MAP_CHANNEL)) continue;
             if (subs == null) subs = new ArrayList<>();
             subs.add(p);
         }
@@ -2136,23 +2147,35 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     }
 
     private void saveAsync() {
+        long seq = this.labelsSaveSeq.incrementAndGet();
         YamlConfiguration snap = this.snapshot();
         if (this.isEnabled()) {
-            Bukkit.getScheduler().runTaskAsynchronously(this, () -> this.writeYaml(snap));
+            Bukkit.getScheduler().runTaskAsynchronously(this, () -> this.writeYaml(snap, seq));
         } else {
-            this.writeYaml(snap);
+            this.writeYaml(snap, seq);
         }
     }
 
     private void saveSync() {
-        this.writeYaml(this.snapshot());
+        long seq = this.labelsSaveSeq.incrementAndGet();
+        this.writeYaml(this.snapshot(), seq);
     }
 
-    private void writeYaml(YamlConfiguration y) {
+    private void writeYaml(YamlConfiguration y, long seq) {
         synchronized (this.ioLock) {
+            if (seq < this.labelsWrittenSeq) {
+                return;
+            }
             try {
                 if (!this.dataFile.getParentFile().exists()) this.dataFile.getParentFile().mkdirs();
-                y.save(this.dataFile);
+                File tmp = new File(this.dataFile.getParentFile(), this.dataFile.getName() + ".tmp");
+                y.save(tmp);
+                try {
+                    Files.move(tmp.toPath(), this.dataFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (Throwable ignored) {
+                    Files.move(tmp.toPath(), this.dataFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                }
+                this.labelsWrittenSeq = seq;
             } catch (Exception e) {
                 this.getLogger().warning("保存 labels.yml 失败: " + e.getMessage());
             }

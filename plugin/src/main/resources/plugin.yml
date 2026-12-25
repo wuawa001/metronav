@@ -1,5 +1,5 @@
 name: opPNciTYMapLabels
-version: '1.5.2'
+version: '1.5.3'
 main: com.opcity.maplabels.OpCityMapLabelsPlugin
 api-version: '1.20'
 author: opPNciTY

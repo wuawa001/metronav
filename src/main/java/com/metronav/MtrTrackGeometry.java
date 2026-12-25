@@ -2965,8 +2965,10 @@ public final class MtrTrackGeometry {
         }
         if (loadNewFile != null) {
             final Path trackCacheRoot = dir;
+            final Path activeTrackFile = loadNewFile;
             TRACK_WORKER.execute(() -> {
-                com.metronav.map.ServerMapSync.pruneCacheRootIfNeeded(trackCacheRoot, MAX_TOTAL_TRACK_CACHE_BYTES);
+                com.metronav.map.ServerMapSync.pruneCacheRootIfNeeded(
+                        trackCacheRoot, MAX_TOTAL_TRACK_CACHE_BYTES, activeTrackFile);
                 Map<String, CachedRail> loadedRails = new LinkedHashMap<>();
                 Map<String, CachedHop> loadedHops = new LinkedHashMap<>();
                 if (!readCacheFile(loadNewFile, loadedRails, loadedHops, System.currentTimeMillis())) {

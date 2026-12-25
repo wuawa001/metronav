@@ -224,6 +224,9 @@ public class MapCache {
                     if (!expectedWorldKey.equals(this.lastWorldKey)) return;
                     if (detected != null) {
                         if (force) {
+                            if (this.xaero != null) {
+                                this.xaero.dispose();
+                            }
                             this.xaero = null;
                         }
                         setXaero(detected);

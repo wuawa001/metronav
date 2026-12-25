@@ -40,6 +40,9 @@ public final class NavText {
                 break;
             }
         }
+        if (sb.length() > 0 && Character.isHighSurrogate(sb.charAt(sb.length() - 1))) {
+            sb.setLength(sb.length() - 1);
+        }
         return sb.toString().trim();
     }
 
