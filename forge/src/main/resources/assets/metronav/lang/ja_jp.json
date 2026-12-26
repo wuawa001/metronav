@@ -397,5 +397,6 @@
   "metronav.marker.vehicle_tag": "[車] %s",
   "metronav.marker.event_tag": "[イベント] %s",
   "metronav.share.incoming": "共有: %s (%d, %d)",
-  "metronav.share.btn_go": "案内"
+  "metronav.share.btn_go": "案内",
+  "metronav.settings.mute_mtr_pa": "ナビ中MTR放送オフ"
 }

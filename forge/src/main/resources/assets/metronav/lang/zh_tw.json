@@ -397,5 +397,6 @@
   "metronav.marker.vehicle_tag": "[車] %s",
   "metronav.marker.event_tag": "[事件] %s",
   "metronav.share.incoming": "收到分享: %s (%d, %d)",
-  "metronav.share.btn_go": "一鍵導航"
+  "metronav.share.btn_go": "一鍵導航",
+  "metronav.settings.mute_mtr_pa": "導航屏蔽MTR報站"
 }

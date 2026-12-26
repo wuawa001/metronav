@@ -2668,7 +2668,7 @@ public class MapScreen extends Screen {
 
     private void drawSettingsPanel(GuiGraphics ctx, int mouseX, int mouseY) {
         MetroNavConfig cfg = MetroNavConfig.get();
-        int rows = 12;
+        int rows = 13;
         // R8: Clamp settings panel dimensions & position safely inside small viewports
         int panelW = Math.min(204, Math.max(138, this.width - 16));
         int availH = Math.max(140, this.height - 46);
@@ -2698,6 +2698,7 @@ public class MapScreen extends Screen {
                 I18n.tr("metronav.settings.voice_vol"),
                 I18n.tr("metronav.settings.schematic"),
                 I18n.tr("metronav.settings.live_markers"),
+                I18n.tr("metronav.settings.mute_mtr_pa"),
         };
         String[] values = {
                 cfg.hudEnabled ? onLbl : offLbl,
@@ -2712,15 +2713,18 @@ public class MapScreen extends Screen {
                 Math.round(cfg.voiceVolume * 100.0) + "%",
                 cfg.schematicMapMode ? onLbl : offLbl,
                 cfg.showLiveMarkers ? onLbl : offLbl,
+                cfg.muteMtrAnnouncements ? onLbl : offLbl,
         };
         boolean[] active = {
                 cfg.hudEnabled, true, true, cfg.pathLineEnabled, cfg.beaconEnabled, cfg.arrivalAlertEnabled,
-                cfg.autoRoad, cfg.showLiveTrains, cfg.voiceAnnouncement, cfg.voiceAnnouncement, cfg.schematicMapMode, cfg.showLiveMarkers
+                cfg.autoRoad, cfg.showLiveTrains, cfg.voiceAnnouncement, cfg.voiceAnnouncement, cfg.schematicMapMode, cfg.showLiveMarkers,
+                cfg.muteMtrAnnouncements
         };
         int[] pillCols = {
                 NavTheme.SIGN_GREEN, NavTheme.SIGN_BLUE, NavTheme.SIGN_BLUE, NavTheme.SIGN_GREEN,
                 NavTheme.SIGN_GREEN, NavTheme.SIGN_AMBER, NavTheme.SIGN_GREEN, NavTheme.SIGN_BLUE,
-                NavTheme.SIGN_GREEN, NavTheme.SIGN_BLUE, NavTheme.SIGN_GREEN, NavTheme.SIGN_BLUE
+                NavTheme.SIGN_GREEN, NavTheme.SIGN_BLUE, NavTheme.SIGN_GREEN, NavTheme.SIGN_BLUE,
+                NavTheme.SIGN_AMBER
         };
 
         int listY = panelY + 26;
@@ -2829,6 +2833,11 @@ public class MapScreen extends Screen {
                 cfg.showLiveMarkers = !cfg.showLiveMarkers;
                 this.statusText = I18n.tr("metronav.settings.status_toggle", I18n.tr("metronav.settings.live_markers"),
                         I18n.tr(cfg.showLiveMarkers ? "metronav.common.on" : "metronav.common.off"));
+                break;
+            case 12:
+                cfg.muteMtrAnnouncements = !cfg.muteMtrAnnouncements;
+                this.statusText = I18n.tr("metronav.settings.status_toggle", I18n.tr("metronav.settings.mute_mtr_pa"),
+                        I18n.tr(cfg.muteMtrAnnouncements ? "metronav.common.on" : "metronav.common.off"));
                 break;
             default:
                 return;
@@ -4448,7 +4457,7 @@ public class MapScreen extends Screen {
                 int listY = this.rectSettingsPanel[1] + 26;
                 if (mouseY >= listY) {
                     int row = (int) ((mouseY - listY) / Math.max(1, this.settingsRowH));
-                    if (row >= 0 && row < 12) {
+                    if (row >= 0 && row < 13) {
                         handleSettingsRowClick(row);
                     }
                 }

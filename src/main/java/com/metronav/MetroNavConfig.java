@@ -43,6 +43,8 @@ public class MetroNavConfig {
     public double voiceVolume = 1.0;
     /** 报站语种模式：0=粤港澳三语极简（默认），1=纯普通话快速。 */
     public int voiceMode = 0;
+    /** 导航期间自动关闭 MTR 自带语音与聊天报站，导航结束/取消后自动恢复（默认开启）。 */
+    public boolean muteMtrAnnouncements = true;
     /** 极简纯地铁线网视图模式（关闭地形底图与 3D 建筑以提升流畅度与线路可读性）。 */
     public boolean schematicMapMode = false;
     /** 导航 HUD 停靠角落：0=左上（默认），1=右上，2=左下，3=右下。 */

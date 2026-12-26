@@ -454,7 +454,9 @@ public class NavigationSession {
         totalDistance = plan.totalDistance;
         estSeconds = plan.estSeconds;
         try {
-            PersonalPlaceStore.get().recordRecent(Minecraft.getInstance(), destinationName, destX, destY, destZ, destStationId);
+            Minecraft mc = Minecraft.getInstance();
+            PersonalPlaceStore.get().recordRecent(mc, destinationName, destX, destY, destZ, destStationId);
+            syncMtrMute(mc);
         } catch (Throwable ignored) {
         }
     }
@@ -564,6 +566,15 @@ public class NavigationSession {
         alertUntilMs = 0L;
         lastNextStationWpIdx = -1;
         MetroNavSounds.stopActive(Minecraft.getInstance());
+        MetroNavSounds.syncMtrAnnouncementSuppression(false);
+    }
+
+    private void syncMtrMute(Minecraft client) {
+        boolean shouldMute = active && !arrived
+                && MetroNavConfig.get().muteMtrAnnouncements
+                && client != null && client.player != null && client.level != null
+                && !MetroNavSounds.isMtrConfigScreenOpen(client);
+        MetroNavSounds.syncMtrAnnouncementSuppression(shouldMute);
     }
 
     public boolean hasActiveAlert() {
@@ -961,6 +972,7 @@ public class NavigationSession {
 
     public void tick(Minecraft client) {
         MetroNavSounds.tick(client);
+        syncMtrMute(client);
         if (!active) {
             return;
         }
@@ -997,6 +1009,7 @@ public class NavigationSession {
         if (nextIndex >= waypoints.size()) {
             arrived = true;
             offRoute = false;
+            MetroNavSounds.syncMtrAnnouncementSuppression(false);
             return;
         }
         skipIfWalkingAway(px, pz);

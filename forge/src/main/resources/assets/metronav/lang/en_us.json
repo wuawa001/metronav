@@ -397,5 +397,6 @@
   "metronav.marker.vehicle_tag": "[Car] %s",
   "metronav.marker.event_tag": "[Event] %s",
   "metronav.share.incoming": "Shared: %s (%d, %d)",
-  "metronav.share.btn_go": "Go"
+  "metronav.share.btn_go": "Go",
+  "metronav.settings.mute_mtr_pa": "Mute MTR PA"
 }

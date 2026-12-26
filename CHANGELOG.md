@@ -1,6 +1,11 @@
 # Changelog
 
-> 注意：历史版本（`v1.7.9-v55` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v56](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v56)**（Fabric & Forge｜MC 1.20.1 / 1.20.4，配套插件 `opPNciTY-MapLabels-1.5.4.jar`）。
+> 注意：历史版本（`v1.7.9-v56` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v57](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v57)**（Fabric & Forge｜MC 1.20.1 / 1.20.4，配套插件 `opPNciTY-MapLabels-1.5.4.jar`）。
+
+## [1.7.9-v57] — 导航期间自动关闭 MTR 自带报站（避免双语重叠）
+
+- **自动静音与无损恢复**：开启 MetroNav 导航后自动在内存中临时关闭 MTR 模组自带的 TTS 语音报站、聊天栏报站及列车报站器队列，避免与 MetroNav 三语报站重叠；到达终点、取消导航、退出世界或打开 MTR 设置界面时立即按原设置无损恢复，绝不改写磁盘 `mtr.json`。
+- **内置快捷开关**：地图右侧设置抽屉新增「导航屏蔽MTR报站」开关（默认开启，对应配置项 `muteMtrAnnouncements`），未安装 MTR 时自动静默跳过。
 
 ## [1.7.9-v56] + 粤港澳三语报站资源包更新 — 13 号线全线站名三语重合成
 

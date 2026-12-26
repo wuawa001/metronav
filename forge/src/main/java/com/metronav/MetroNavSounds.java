@@ -11,12 +11,15 @@ import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.util.RandomSource;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Queue;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -572,6 +575,115 @@ public final class MetroNavSounds {
             s = !left.isEmpty() ? left : s.substring(bar + 1).replace("|", " ").trim();
         }
         return s.replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean mtrHookResolved = false;
+    private static Method mGetMtrClient;
+    private static Method mGetMtrTts;
+    private static Method mGetMtrChat;
+    private static Method mToggleMtrTts;
+    private static Method mToggleMtrChat;
+    private static Field fMtrAnnouncerQueue;
+    private static boolean mtrSuppressed = false;
+    private static boolean savedMtrTts = false;
+    private static boolean savedMtrChat = false;
+
+    /** 检测玩家当前是否正打开 MTR 配置界面，避免屏蔽期间 MTR 保存配置把关闭态写入 mtr.json。 */
+    public static boolean isMtrConfigScreenOpen(Minecraft client) {
+        return client != null && client.screen != null
+                && "org.mtr.mod.screen.ConfigScreen".equals(client.screen.getClass().getName());
+    }
+
+    /**
+     * 导航期间在内存中临时关闭 MTR 模组自带的语音与聊天报站（不写 mtr.json），
+     * 导航结束、取消、断线或打开 MTR 设置页时立即按原值无损恢复。
+     */
+    public static void syncMtrAnnouncementSuppression(boolean suppress) {
+        if (!suppress && !mtrSuppressed) {
+            return;
+        }
+        resolveMtrHook();
+        if (mGetMtrClient == null) {
+            mtrSuppressed = false;
+            return;
+        }
+        try {
+            Object mtrClient = mGetMtrClient.invoke(null);
+            if (mtrClient == null) {
+                if (!suppress) {
+                    mtrSuppressed = false;
+                }
+                return;
+            }
+            if (suppress) {
+                if (!mtrSuppressed) {
+                    savedMtrTts = Boolean.TRUE.equals(mGetMtrTts.invoke(mtrClient));
+                    savedMtrChat = Boolean.TRUE.equals(mGetMtrChat.invoke(mtrClient));
+                    mtrSuppressed = true;
+                    if (savedMtrTts) {
+                        mToggleMtrTts.invoke(mtrClient);
+                        try {
+                            Narrator n = Narrator.getNarrator();
+                            if (n != null && n.active()) {
+                                n.clear();
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (savedMtrChat) {
+                        mToggleMtrChat.invoke(mtrClient);
+                    }
+                }
+                if (fMtrAnnouncerQueue != null) {
+                    Object q = fMtrAnnouncerQueue.get(null);
+                    if (q instanceof Map<?, ?> map && !map.isEmpty()) {
+                        map.clear();
+                    }
+                }
+            } else {
+                mtrSuppressed = false;
+                boolean wantTts = savedMtrTts;
+                boolean wantChat = savedMtrChat;
+                savedMtrTts = false;
+                savedMtrChat = false;
+                if (wantTts && !Boolean.TRUE.equals(mGetMtrTts.invoke(mtrClient))) {
+                    mToggleMtrTts.invoke(mtrClient);
+                }
+                if (wantChat && !Boolean.TRUE.equals(mGetMtrChat.invoke(mtrClient))) {
+                    mToggleMtrChat.invoke(mtrClient);
+                }
+            }
+        } catch (Throwable ignored) {
+            if (!suppress) {
+                mtrSuppressed = false;
+            }
+        }
+    }
+
+    private static void resolveMtrHook() {
+        if (mtrHookResolved) {
+            return;
+        }
+        mtrHookResolved = true;
+        try {
+            Class<?> cfgCls = Class.forName("org.mtr.mod.config.Config");
+            Class<?> cliCls = Class.forName("org.mtr.mod.config.Client");
+            mGetMtrClient = cfgCls.getMethod("getClient");
+            mGetMtrTts = cliCls.getMethod("getTextToSpeechAnnouncements");
+            mGetMtrChat = cliCls.getMethod("getChatAnnouncements");
+            mToggleMtrTts = cliCls.getMethod("toggleTextToSpeechAnnouncements");
+            mToggleMtrChat = cliCls.getMethod("toggleChatAnnouncements");
+        } catch (Throwable ignored) {
+            mGetMtrClient = null;
+        }
+        try {
+            Class<?> annCls = Class.forName("org.mtr.mod.block.BlockTrainAnnouncer");
+            Field f = annCls.getDeclaredField("QUEUE");
+            f.setAccessible(true);
+            fMtrAnnouncerQueue = f;
+        } catch (Throwable ignored) {
+            fMtrAnnouncerQueue = null;
+        }
     }
 
     public static String clipHash(String raw) {
