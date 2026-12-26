@@ -985,6 +985,7 @@ public class MapScreen extends Screen {
 
     private void manualRefresh() {
         Minecraft client = Minecraft.getInstance();
+        ServerMapSync.get().requestManualResync();
         MtrBridge.requestFullData(true);
         if (MtrBridge.available()) {
             refreshLiveTrainsApi();

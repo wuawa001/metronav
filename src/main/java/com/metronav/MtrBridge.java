@@ -56,13 +56,14 @@ public final class MtrBridge {
     }
 
     /** Imports authoritative server-pushed MTR track curves without leaking org.mtr.* into callers. */
-    public static void importServerTrackCurves(java.util.Map<String, java.util.List<double[]>> curves, int bundleCrc) {
+    public static int importServerTrackCurves(java.util.Map<String, java.util.List<double[]>> curves, int bundleCrc) {
         if (!available() || curves == null || curves.isEmpty()) {
-            return;
+            return 0;
         }
         try {
-            MtrTrackGeometry.importServerCurves(Minecraft.getInstance(), curves, bundleCrc);
+            return MtrTrackGeometry.importServerCurves(Minecraft.getInstance(), curves, bundleCrc);
         } catch (Throwable ignored) {
+            return 0;
         }
     }
 

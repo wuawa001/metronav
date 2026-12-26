@@ -469,49 +469,48 @@ public final class MtrTrackGeometry {
     }
 
     /**
-     * Imports authoritative server-extracted MTR track curves asynchronously onto the active world cache,
-     * persists them to {@code config/metronav-tracks/*.bin}, and triggers an immediate UI/index rebuild.
+     * Imports authoritative server-extracted MTR track curves immediately into the active world memory cache,
+     * persists them asynchronously to {@code config/metronav-tracks/*.bin}, and triggers an immediate UI/index rebuild.
+     *
+     * @return number of hops imported into memory (0 if world/level unavailable)
      */
-    public static void importServerCurves(Minecraft mc, Map<String, List<double[]>> serverHops, int bundleCrc) {
+    public static int importServerCurves(Minecraft mc, Map<String, List<double[]>> serverHops, int bundleCrc) {
         if (mc == null || mc.level == null || serverHops == null || serverHops.isEmpty()) {
-            return;
+            return 0;
         }
         ensureWorldCache(mc);
-        final long epoch = WORLD_EPOCH.get();
         final String wk = WorldIdentity.computeWorldKey(mc);
         final Path cacheDir = cacheDirFor(mc);
-        TRACK_WORKER.execute(() -> {
-            try {
-                PendingDiskFlush flushSnap = null;
-                int imported = 0;
-                synchronized (CACHE_LOCK) {
-                    if (WORLD_EPOCH.get() != epoch || !wk.equals(currentWorldKey)) {
-                        return;
-                    }
-                    imported = importServerCurvesDirect(serverHops);
-                    if (imported > 0 && cacheDir != null && !wk.isEmpty()) {
-                        lastDiskSaveMs = System.currentTimeMillis();
-                        cacheDirty = false;
-                        Path file = cacheFileForDir(cacheDir, wk);
-                        flushSnap = enqueuePendingFlushLocked(
-                                wk, file,
-                                new ArrayList<>(cachedRails.values()),
-                                new HashMap<>(cachedHops));
-                    }
-                }
-                if (flushSnap != null) {
-                    executeFlushAndTrack(flushSnap);
-                }
-                if (imported > 0) {
-                    latestClientFingerprint = 0L;
-                    lastClientTriggerMs = 0L;
-                    MtrBridge.bumpDataGeneration();
-                    System.out.println("[MetroNav] Imported " + imported
-                            + " server MTR track curves (crc=" + Integer.toHexString(bundleCrc) + ")");
-                }
-            } catch (Throwable ignored) {
+        final PendingDiskFlush flushSnap;
+        final int imported;
+        synchronized (CACHE_LOCK) {
+            if (wk.isEmpty() || !wk.equals(currentWorldKey)) {
+                return 0;
             }
-        });
+            imported = importServerCurvesDirect(serverHops);
+            if (imported > 0 && cacheDir != null) {
+                lastDiskSaveMs = System.currentTimeMillis();
+                cacheDirty = false;
+                Path file = cacheFileForDir(cacheDir, wk);
+                flushSnap = enqueuePendingFlushLocked(
+                        wk, file,
+                        new ArrayList<>(cachedRails.values()),
+                        new HashMap<>(cachedHops));
+            } else {
+                flushSnap = null;
+            }
+        }
+        if (flushSnap != null) {
+            submitFlushAsync(flushSnap);
+        }
+        if (imported > 0) {
+            latestClientFingerprint = 0L;
+            lastClientTriggerMs = 0L;
+            MtrBridge.bumpDataGeneration();
+            System.out.println("[MetroNav] Imported " + imported
+                    + " server MTR track curves (crc=" + Integer.toHexString(bundleCrc) + ")");
+        }
+        return imported;
     }
 
     /** Marks the cached singleplayer Simulator index for an immediate background refresh. */

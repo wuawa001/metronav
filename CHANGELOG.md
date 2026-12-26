@@ -1,6 +1,17 @@
 # Changelog
 
-> 注意：历史版本（`v1.7.9-v53` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v54](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v54)**（Fabric & Forge｜MC 1.20.1 / 1.20.4，配套插件 `opPNciTY-MapLabels-1.5.3.jar`）。
+> 注意：历史版本（`v1.7.9-v54` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v55](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v55)**（Fabric & Forge｜MC 1.20.1 / 1.20.4，配套插件 `opPNciTY-MapLabels-1.5.4.jar`）。
+
+## [1.7.9-v55] + opPNciTY-MapLabels 1.5.4 — 联机底图防卡死与全城轨道曲线可靠送达修复
+
+- **客户端 `MetroNav 1.7.9-v55`**：
+  - `MtrTrackGeometry.importServerCurves` 改为在锁内直接写入内存并返回实际导入跳段数（仅磁盘写盘异步），消除进服 `WORLD_EPOCH` 竞态导致的 150 条轨道曲线静默丢失；
+  - `ServerMapSync` 仅在真实导入成功后写入 `track_curves.crc`（记录 `crc:count`），避免仅采集到 1 段附近局部铁轨就误报 CRC 跳过全城曲线；增加进服 6 档退避重拉与 `cachedTrackHopCount() == 0` 自动自愈恢复；
+  - `ServerMapSync` 区域同步超时由 8s 提升至 15s，超时重传保留已收分片不再整块重来，新增冷却后自动续传轮次，并接入地图顶部刷新按钮（`↻`）手动重拉底图与轨道曲线。
+- **配套服务端插件 `opPNciTY-MapLabels 1.5.4`**：
+  - 解除 Ping 保护基线延迟死锁：过期实时订阅自动清理挂起槽位使连接恢复空闲，持续暂停超过 8 秒仅清理一次旧流、平滑上调基线并降级为低速保底涓流，不再永久卡在 `0 B/s`；
+  - 暂停期间同步放行 `0x04` 轨道曲线（与 `0x01` 清单同级），且在下发底图清单与跨世界切回主城时主动补推 `0x04`；
+  - 实时列车/标点与底图分片交替公平调度，防止开图看车饿死底图流；收到已在队列中区域的重传请求时自动回绕分片指针至第 0 片，彻底消除超时重试失步。
 
 ## [1.7.9-v54] + opPNciTY-MapLabels 1.5.3 — 审查复核收口（解码池防卡死、活跃缓存保护与 0x03/0x04/0x05/0x06 完整门控）
 

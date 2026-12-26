@@ -226,7 +226,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
     static final class RegionStream {
         final long regionKey;
         final List<byte[]> chunks;
-        int nextIdx;
+        volatile int nextIdx;
 
         RegionStream(long regionKey, List<byte[]> chunks) {
             this.regionKey = regionKey;
@@ -253,6 +253,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         int lastSampledPingMs = 0;
         int pausedTicks;
         int idleTicks;
+        boolean preferRegionNext;
 
         PlayerSendState(long warmupUntilMs) {
             this.warmupUntilMs = warmupUntilMs;
@@ -272,6 +273,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
             this.pendingLiveMarkersPkt = null;
             this.lastSentLiveMarkersPkt = null;
             this.pausedTicks = 0;
+            this.preferRegionNext = false;
         }
     }
 
@@ -1158,6 +1160,9 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         Map<Long, RegionEntry> cat = this.resolveCatalogForWorld(p.getWorld());
         PlayerSendState st = getOrCreateState(uid);
         int reqEpoch = st.worldEpoch.get();
+        if (this.trackSyncEnabled && st.lastSentTrackCrc == 0) {
+            this.sendTrackCurvesTo(p, 0);
+        }
         Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
             if (this.sendStates.get(uid) != st || st.worldEpoch.get() != reqEpoch) return;
             try {
@@ -1332,8 +1337,9 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
                 st.trackSyncClient = true;
                 if (!this.trackSyncEnabled) return;
                 long now = System.currentTimeMillis();
+                long cdMs = clientKnownCrc == 0 ? 1000L : MANIFEST_COOLDOWN_MS;
                 Long prev = this.lastTrackReqMs.get(uid);
-                if (prev != null && now - prev < MANIFEST_COOLDOWN_MS) {
+                if (prev != null && now - prev < cdMs) {
                     return;
                 }
                 this.lastTrackReqMs.put(uid, now);
@@ -1694,7 +1700,21 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         UUID uid = player.getUniqueId();
         PlayerSendState st = getOrCreateState(uid);
         long rKey = pairKey(rx, rz);
-        if (st.queuedRegionKeys.contains(rKey) || st.regionStreams.size() >= MAX_ACTIVE_REGIONS_PER_PLAYER) {
+        if (st.queuedRegionKeys.contains(rKey)) {
+            boolean rewound = false;
+            for (RegionStream rs : st.regionStreams) {
+                if (rs.regionKey == rKey) {
+                    rs.nextIdx = 0;
+                    rewound = true;
+                    break;
+                }
+            }
+            if (rewound) {
+                return;
+            }
+            st.queuedRegionKeys.remove(rKey);
+        }
+        if (st.regionStreams.size() >= MAX_ACTIVE_REGIONS_PER_PLAYER) {
             return;
         }
         Map<Long, RegionEntry> cat = this.resolveCatalogForWorld(player.getWorld());
@@ -1769,40 +1789,11 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         }
     }
 
-    static byte[] pollNextReadyPacket(
+    private static byte[] pollRegionPacket(
             PlayerSendState st,
             double maxPlayerBucket,
             double globalByteBudget,
             double maxGlobalBucket) {
-        byte[] ctrl = st.controlQueue.peek();
-        if (ctrl != null) {
-            double needP = Math.min(ctrl.length, maxPlayerBucket);
-            double needG = Math.min(ctrl.length, maxGlobalBucket);
-            if (st.byteBudget >= needP && globalByteBudget >= needG) {
-                return st.controlQueue.poll();
-            }
-            return null;
-        }
-        byte[] livePkt = st.pendingLiveTrainsPkt;
-        if (livePkt != null) {
-            double needP = Math.min(livePkt.length, maxPlayerBucket);
-            double needG = Math.min(livePkt.length, maxGlobalBucket);
-            if (st.byteBudget >= needP && globalByteBudget >= needG) {
-                st.pendingLiveTrainsPkt = null;
-                return livePkt;
-            }
-            return null;
-        }
-        byte[] markerPkt = st.pendingLiveMarkersPkt;
-        if (markerPkt != null) {
-            double needP = Math.min(markerPkt.length, maxPlayerBucket);
-            double needG = Math.min(markerPkt.length, maxGlobalBucket);
-            if (st.byteBudget >= needP && globalByteBudget >= needG) {
-                st.pendingLiveMarkersPkt = null;
-                return markerPkt;
-            }
-            return null;
-        }
         RegionStream rs = st.regionStreams.peek();
         if (rs == null) return null;
         if (rs.nextIdx >= rs.chunks.size()) {
@@ -1831,6 +1822,58 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
         return pkt;
     }
 
+    static byte[] pollNextReadyPacket(
+            PlayerSendState st,
+            double maxPlayerBucket,
+            double globalByteBudget,
+            double maxGlobalBucket) {
+        byte[] ctrl = st.controlQueue.peek();
+        if (ctrl != null) {
+            double needP = Math.min(ctrl.length, maxPlayerBucket);
+            double needG = Math.min(ctrl.length, maxGlobalBucket);
+            if (st.byteBudget >= needP && globalByteBudget >= needG) {
+                return st.controlQueue.poll();
+            }
+            return null;
+        }
+        boolean hasRegion = !st.regionStreams.isEmpty();
+        if (hasRegion && st.preferRegionNext) {
+            byte[] reg = pollRegionPacket(st, maxPlayerBucket, globalByteBudget, maxGlobalBucket);
+            if (reg != null) {
+                st.preferRegionNext = false;
+                return reg;
+            }
+            return null;
+        }
+        byte[] livePkt = st.pendingLiveTrainsPkt;
+        if (livePkt != null) {
+            double needP = Math.min(livePkt.length, maxPlayerBucket);
+            double needG = Math.min(livePkt.length, maxGlobalBucket);
+            if (st.byteBudget >= needP && globalByteBudget >= needG) {
+                st.pendingLiveTrainsPkt = null;
+                if (hasRegion) st.preferRegionNext = true;
+                return livePkt;
+            }
+            return null;
+        }
+        byte[] markerPkt = st.pendingLiveMarkersPkt;
+        if (markerPkt != null) {
+            double needP = Math.min(markerPkt.length, maxPlayerBucket);
+            double needG = Math.min(markerPkt.length, maxGlobalBucket);
+            if (st.byteBudget >= needP && globalByteBudget >= needG) {
+                st.pendingLiveMarkersPkt = null;
+                if (hasRegion) st.preferRegionNext = true;
+                return markerPkt;
+            }
+            return null;
+        }
+        byte[] reg = pollRegionPacket(st, maxPlayerBucket, globalByteBudget, maxGlobalBucket);
+        if (reg != null) {
+            st.preferRegionNext = false;
+        }
+        return reg;
+    }
+
     private static int safeGetPing(Player p) {
         try {
             return Math.max(0, p.getPing());
@@ -1850,6 +1893,7 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
             this.globalByteBudget = 0.0;
             return;
         }
+        long nowMs = System.currentTimeMillis();
         double bytesPerTickPlayerBase = this.maxBytesPerSecPlayer / 20.0;
         double bytesPerTickGlobal = this.maxBytesPerSecGlobal / 20.0;
         double maxPlayerBucket = Math.max(this.regionChunkBytes + 64.0, bytesPerTickPlayerBase * 2.0);
@@ -1869,6 +1913,10 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
                 this.liveSyncWatermarkMs.remove(uid);
                 this.liveSyncInFlight.remove(uid);
                 continue;
+            }
+            if (nowMs >= st.liveTrainsSubUntilMs) {
+                st.pendingLiveTrainsPkt = null;
+                st.pendingLiveMarkersPkt = null;
             }
             if (st.isIdle()) {
                 st.idleTicks++;
@@ -1895,21 +1943,33 @@ public final class OpCityMapLabelsPlugin extends JavaPlugin
                     this.pausePingDeltaMs);
             if (rate <= 0.0) {
                 st.pausedTicks++;
-                st.byteBudget = Math.min(st.byteBudget, 0.0);
-                if (st.pausedTicks >= PAUSE_DROP_STALE_TICKS && !st.regionStreams.isEmpty()) {
+                if (st.pausedTicks == PAUSE_DROP_STALE_TICKS && !st.regionStreams.isEmpty()) {
                     st.regionStreams.clear();
                     st.queuedRegionKeys.clear();
                 }
-                if (st.pausedTicks % 20 == 1) {
-                    byte[] ctrl = st.controlQueue.peek();
-                    if (ctrl != null && ctrl.length > 0 && ctrl[0] == PKT_MANIFEST) {
-                        st.controlQueue.poll();
-                        sendPluginPacketSafe(p, ctrl);
+                if (st.pausedTicks >= PAUSE_DROP_STALE_TICKS && st.pausedTicks % 20 == 0 && ping > 0) {
+                    int clamped = Math.max(MIN_BASELINE_PING_MS, Math.min(MAX_BASELINE_PING_MS, ping));
+                    if (st.baselinePingMs < clamped) {
+                        st.baselinePingMs = (st.baselinePingMs * 7 + clamped) / 8;
                     }
                 }
-                continue;
+                if (st.pausedTicks <= PAUSE_DROP_STALE_TICKS) {
+                    st.byteBudget = Math.min(st.byteBudget, 0.0);
+                    if (st.pausedTicks % 10 == 1) {
+                        byte[] ctrl = st.controlQueue.peek();
+                        if (ctrl != null && ctrl.length > 0
+                                && (ctrl[0] == PKT_MANIFEST || ctrl[0] == PKT_TRACK_CURVES)) {
+                            st.controlQueue.poll();
+                            sendPluginPacketSafe(p, ctrl);
+                        }
+                    }
+                    continue;
+                }
+                // Sustained high latency (>8s): degrade to gentle trickle floor instead of permanent deadlock
+                rate = Math.max(256.0, bytesPerTickPlayerBase * 0.15);
+            } else {
+                st.pausedTicks = 0;
             }
-            st.pausedTicks = 0;
             st.byteBudget = Math.min(maxPlayerBucket, st.byteBudget + rate);
             if (active == null) active = new ArrayList<>();
             active.add(e);

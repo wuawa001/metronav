@@ -68,8 +68,10 @@ public final class ServerMapSync {
     }
 
     private static final int MAX_IN_FLIGHT = 2;
-    private static final long REGION_TIMEOUT_MS = 8000L;
-    private static final int MAX_RETRIES = 3;
+    private static final long REGION_TIMEOUT_MS = 15000L;
+    private static final int MAX_RETRIES = 4;
+    private static final int MAX_FAILED_ROUNDS = 3;
+    private static final long FAILED_ROUND_COOLDOWN_MS = 30000L;
     private static final int MAX_REGION_BYTES = 4 * 1024 * 1024;
     private static final int MAX_CHUNKS = 256;
     private static final int LIVE_MAGIC = 0x4D4E4C56; // "MNLV"
@@ -127,6 +129,9 @@ public final class ServerMapSync {
     private int trackReqAttempts = 0;
     private long lastTrackReqMs = 0L;
     private boolean trackBundleReceived = false;
+    private volatile Map<String, List<double[]>> lastAppliedTrackHops = null;
+    private volatile int lastAppliedTrackCrc = 0;
+    private long lastTrackSelfHealMs = 0L;
     private int trackAsmCrc = 0;
     private int trackAsmTotal = 0;
     private byte[][] trackAsmChunks = null;
@@ -148,6 +153,9 @@ public final class ServerMapSync {
 
     // 同步队列与在途状态
     private final List<ManifestEntry> pendingDownload = new ArrayList<>();
+    private final List<ManifestEntry> failedRegions = new ArrayList<>();
+    private int failedRound = 0;
+    private long nextFailedRoundMs = 0L;
     private final Map<Long, InFlightState> inFlight = new ConcurrentHashMap<>();
     private final Map<Long, Integer> retries = new ConcurrentHashMap<>();
     private volatile int totalRegions = 0;
@@ -289,6 +297,41 @@ public final class ServerMapSync {
         }
     }
 
+    /** 手动刷新入口：重拉失败/停滞底图区域并补拉缺失轨道曲线。 */
+    public void requestManualResync() {
+        boolean sendManifest = false;
+        Path trackDir = null;
+        synchronized (this.lock) {
+            if (this.sessionKey.isEmpty()) {
+                return;
+            }
+            if (!this.failedRegions.isEmpty()) {
+                this.pendingDownload.addAll(this.failedRegions);
+                this.failedRegions.clear();
+            }
+            for (InFlightState st : this.inFlight.values()) {
+                st.lastActivityMs = 0L;
+            }
+            this.retries.clear();
+            this.failedRound = 0;
+            this.nextFailedRoundMs = 0L;
+            if (!this.manifestReceived) {
+                this.manifestAttempts = 0;
+                this.lastManifestReqMs = 0L;
+                sendManifest = true;
+            }
+            this.trackBundleReceived = false;
+            this.trackReqAttempts = 0;
+            this.lastTrackReqMs = 0L;
+            trackDir = this.sessionDimDir;
+        }
+        if (sendManifest) {
+            sendBytes(new byte[]{PKT_MANIFEST});
+        }
+        requestTrackCurves(trackDir);
+        pumpRequests(System.currentTimeMillis());
+    }
+
     public int getTotalRegions() {
         return this.totalRegions;
     }
@@ -367,14 +410,35 @@ public final class ServerMapSync {
                     shouldReqManifest = true;
                 }
             }
-            if (!this.trackBundleReceived && this.trackReqAttempts < 3) {
-                long tDelay = this.trackReqAttempts == 0 ? 1200L
-                        : (this.trackReqAttempts == 1 ? 4500L : 9000L);
+            if (!this.trackBundleReceived && this.trackReqAttempts < 6) {
+                long tDelay = switch (this.trackReqAttempts) {
+                    case 0 -> 1200L;
+                    case 1 -> 4500L;
+                    case 2 -> 9000L;
+                    case 3 -> 20000L;
+                    case 4 -> 40000L;
+                    default -> 75000L;
+                };
                 if (now - this.joinTimeMs >= tDelay && now - this.lastTrackReqMs >= 2000L) {
                     this.trackReqAttempts++;
                     this.lastTrackReqMs = now;
                     shouldReqTracks = true;
                     trackDimDir = this.sessionDimDir;
+                }
+            } else if (this.trackBundleReceived && now - this.lastTrackSelfHealMs >= 3000L) {
+                this.lastTrackSelfHealMs = now;
+                if (MtrBridge.available() && MtrBridge.cachedTrackHopCount() == 0) {
+                    Map<String, List<double[]>> cachedHops = this.lastAppliedTrackHops;
+                    int cachedCrc = this.lastAppliedTrackCrc;
+                    if (cachedHops != null && !cachedHops.isEmpty()) {
+                        MtrBridge.importServerTrackCurves(cachedHops, cachedCrc);
+                    } else {
+                        this.trackBundleReceived = false;
+                        this.trackReqAttempts = 0;
+                        this.lastTrackReqMs = now;
+                        shouldReqTracks = true;
+                        trackDimDir = this.sessionDimDir;
+                    }
                 }
             }
         }
@@ -714,13 +778,22 @@ public final class ServerMapSync {
     private void requestTrackCurves(Path dimDir) {
         int knownCrc = 0;
         try {
-            // 仅当本地轨道缓存确实非空时才上报已知 CRC，避免删除 metronav-tracks/*.bin 后跳过补拉
-            if (dimDir != null && MtrBridge.cachedTrackHopCount() > 0) {
+            // 仅当本地轨道缓存已完整匹配记录条数（或旧格式 >=20 条）时才上报已知 CRC，避免 1 条局部轨道误导服务端跳过全部 150 条曲线
+            int localHops = MtrBridge.cachedTrackHopCount();
+            if (dimDir != null && localHops > 0) {
                 Path marker = dimDir.resolve("track_curves.crc");
                 if (Files.isRegularFile(marker, new LinkOption[0])) {
                     String raw = Files.readString(marker, StandardCharsets.UTF_8).trim();
                     if (!raw.isEmpty()) {
-                        knownCrc = (int) Long.parseLong(raw, 16);
+                        int colon = raw.indexOf(':');
+                        String hexPart = colon > 0 ? raw.substring(0, colon) : raw;
+                        int expectedCount = 20;
+                        if (colon > 0 && colon + 1 < raw.length()) {
+                            expectedCount = Math.max(1, Integer.parseInt(raw.substring(colon + 1).trim()));
+                        }
+                        if (localHops >= expectedCount) {
+                            knownCrc = (int) Long.parseLong(hexPart.trim(), 16);
+                        }
                     }
                 }
             }
@@ -807,28 +880,36 @@ public final class ServerMapSync {
         if (hops == null || hops.isEmpty() || this.epoch.get() != expectedEpoch) {
             return;
         }
+        TrackCurvesCallback cb = this.trackCurvesCallback;
+        int imported = 0;
+        if (cb != null) {
+            cb.onTrackCurvesReady(hops, expectedCrc);
+            imported = hops.size();
+        } else {
+            try {
+                imported = MtrBridge.importServerTrackCurves(hops, expectedCrc);
+            } catch (Throwable ignored) {
+                imported = 0;
+            }
+        }
+        if (imported <= 0 || this.epoch.get() != expectedEpoch) {
+            return;
+        }
         synchronized (this.lock) {
             if (this.epoch.get() != expectedEpoch) {
                 return;
             }
             this.trackBundleReceived = true;
+            this.lastAppliedTrackHops = hops;
+            this.lastAppliedTrackCrc = expectedCrc;
         }
         if (dimDir != null) {
             try {
                 Files.createDirectories(dimDir);
                 Files.writeString(dimDir.resolve("track_curves.crc"),
-                        Integer.toHexString(expectedCrc), StandardCharsets.UTF_8);
+                        Integer.toHexString(expectedCrc) + ":" + imported, StandardCharsets.UTF_8);
             } catch (Throwable ignored) {
             }
-        }
-        TrackCurvesCallback cb = this.trackCurvesCallback;
-        if (cb != null) {
-            cb.onTrackCurvesReady(hops, expectedCrc);
-            return;
-        }
-        try {
-            MtrBridge.importServerTrackCurves(hops, expectedCrc);
-        } catch (Throwable ignored) {
         }
     }
 
@@ -1071,29 +1152,55 @@ public final class ServerMapSync {
     private void requeueIfAllowed(ManifestEntry entry) {
         long rKey = regionKey(entry.rx, entry.rz);
         int tries = this.retries.merge(rKey, 1, Integer::sum);
-        if (tries <= MAX_RETRIES) {
-            synchronized (this.lock) {
+        synchronized (this.lock) {
+            if (tries <= MAX_RETRIES) {
                 this.pendingDownload.add(entry);
+            } else {
+                this.failedRegions.add(entry);
             }
         }
     }
 
     void pumpRequests(long now) {
-        // 1. 清理超时在途请求并重新排队
+        // 1. 对超时在途请求保留已收分片并原地重发，超出重试次数才转入冷却队列等待下一轮续传
+        List<ManifestEntry> toSend = new ArrayList<>();
         for (Iterator<Map.Entry<Long, InFlightState>> it = this.inFlight.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<Long, InFlightState> e = it.next();
-            if (now - e.getValue().lastActivityMs > REGION_TIMEOUT_MS) {
-                it.remove();
-                requeueIfAllowed(e.getValue().entry);
+            InFlightState st = e.getValue();
+            if (now - st.lastActivityMs > REGION_TIMEOUT_MS) {
+                long rKey = e.getKey();
+                int tries = this.retries.merge(rKey, 1, Integer::sum);
+                if (tries <= MAX_RETRIES) {
+                    st.lastActivityMs = now;
+                    toSend.add(st.entry);
+                } else {
+                    it.remove();
+                    synchronized (this.lock) {
+                        this.failedRegions.add(st.entry);
+                    }
+                }
             }
         }
 
-        // 2. 始终挑距离玩家当前位置最近的待同步区域，最多保持 MAX_IN_FLIGHT 个并发
-        List<ManifestEntry> toSend = new ArrayList<>();
+        // 2. 若本轮已空且存在失败区域，冷却后自动发起下一轮续传（最多 MAX_FAILED_ROUNDS 轮）
         int pRx = this.playerRx;
         int pRz = this.playerRz;
         synchronized (this.lock) {
-            while (this.inFlight.size() + toSend.size() < MAX_IN_FLIGHT && !this.pendingDownload.isEmpty()) {
+            if (this.pendingDownload.isEmpty() && this.inFlight.isEmpty()
+                    && !this.failedRegions.isEmpty() && this.failedRound < MAX_FAILED_ROUNDS) {
+                if (this.nextFailedRoundMs == 0L) {
+                    this.nextFailedRoundMs = now + FAILED_ROUND_COOLDOWN_MS;
+                } else if (now >= this.nextFailedRoundMs) {
+                    this.failedRound++;
+                    this.nextFailedRoundMs = 0L;
+                    this.retries.clear();
+                    this.pendingDownload.addAll(this.failedRegions);
+                    this.failedRegions.clear();
+                }
+            }
+
+            // 3. 始终挑距离玩家当前位置最近的待同步区域，最多保持 MAX_IN_FLIGHT 个并发
+            while (this.inFlight.size() < MAX_IN_FLIGHT && !this.pendingDownload.isEmpty()) {
                 int bestIdx = 0;
                 long bestDist = Long.MAX_VALUE;
                 for (int i = 0; i < this.pendingDownload.size(); i++) {
@@ -1163,6 +1270,9 @@ public final class ServerMapSync {
         this.trackReqAttempts = 0;
         this.lastTrackReqMs = 0L;
         this.trackBundleReceived = false;
+        this.lastAppliedTrackHops = null;
+        this.lastAppliedTrackCrc = 0;
+        this.lastTrackSelfHealMs = 0L;
         this.trackAsmCrc = 0;
         this.trackAsmTotal = 0;
         this.trackAsmChunks = null;
@@ -1176,6 +1286,9 @@ public final class ServerMapSync {
         this.receivedParts.clear();
         this.pendingManifest.clear();
         this.pendingDownload.clear();
+        this.failedRegions.clear();
+        this.failedRound = 0;
+        this.nextFailedRoundMs = 0L;
         this.inFlight.clear();
         this.retries.clear();
         this.totalRegions = 0;
