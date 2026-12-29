@@ -37,6 +37,10 @@ public final class WalkPlanner {
 
     /** 上一次 {@link #path} 有没有用上自动路网（没用到就是直线兜底）。 */
     private static RoadGraph.Result lastRoad;
+    /** 上一次 {@link #drivePath} 是否在道路尽头/无道路处断开（未拉斜线穿草地）。 */
+    private static boolean lastDriveDisconnected;
+    /** 上一次 {@link #drivePath} 道路终点距实际目标点的剩余水平距离（米）。 */
+    private static double lastDriveGapMeters;
 
     /** Cap on straight-line fallback waypoints so ultra-far coordinates (up to 30M blocks) never freeze (R5). */
     public static final int MAX_STRAIGHT_WAYPOINTS = 512;
@@ -70,19 +74,40 @@ public final class WalkPlanner {
 
     public static List<double[]> drivePath(ClientLevel level, double ax, double ay, double az,
                                            double bx, double by, double bz, double headingX, double headingZ) {
-        if (Math.hypot(bx - ax, bz - az) > MAX_ROAD_GRAPH_DIST) {
+        lastDriveDisconnected = false;
+        lastDriveGapMeters = 0.0;
+        double straight = Math.hypot(bx - ax, bz - az);
+        if (straight > MAX_ROAD_GRAPH_DIST) {
             lastRoad = null;
-            return straightPath(level, ax, ay, az, bx, by, bz);
+            lastDriveDisconnected = true;
+            lastDriveGapMeters = straight;
+            return new ArrayList<>();
         }
         lastRoad = RoadGraph.findPath(level, RoadGraph.Profile.DRIVE, ax, ay, az, bx, by, bz, headingX, headingZ);
-        if (lastRoad != null) {
+        if (lastRoad != null && lastRoad.points != null && lastRoad.points.size() >= 2) {
+            double[] tail = lastRoad.points.get(lastRoad.points.size() - 1);
+            double gap = Math.hypot(bx - tail[0], bz - tail[2]);
+            if (lastRoad.roadEndedEarly || gap > 6.0) {
+                lastDriveDisconnected = true;
+                lastDriveGapMeters = gap;
+            }
             return lastRoad.points;
         }
-        lastRoad = RoadGraph.findPath(level, RoadGraph.Profile.WALK, ax, ay, az, bx, by, bz, headingX, headingZ);
-        if (lastRoad != null) {
-            return lastRoad.points;
-        }
-        return straightPath(level, ax, ay, az, bx, by, bz);
+        // 驾车模式下无连通道路时不再拉斜线穿草地/绿化带，而是明确断开并提示下车步行
+        lastRoad = null;
+        lastDriveDisconnected = true;
+        lastDriveGapMeters = straight;
+        return new ArrayList<>();
+    }
+
+    /** 上一次 drivePath() 是否因无连通道路或终点位于草地/非路面而在路边断开。 */
+    public static boolean lastDriveDisconnected() {
+        return lastDriveDisconnected;
+    }
+
+    /** 上一次 drivePath() 道路尽头距目标点的水平距离（米）。 */
+    public static double lastDriveGapMeters() {
+        return lastDriveGapMeters;
     }
 
     /** 上一次 path() 的路网结果；null = 走的直线兜底。 */

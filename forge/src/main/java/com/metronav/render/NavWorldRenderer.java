@@ -63,6 +63,7 @@ public final class NavWorldRenderer {
                 RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
                 try {
                     if (target.isDrive()) {
+                        if (!target.disconnected) {
                         // 车道级 3D 地面半透明发光光毯
                         buf.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
                         double pyDrive = client.player.getY() + 0.16;
@@ -74,7 +75,7 @@ public final class NavWorldRenderer {
                         for (int i = 0; i < segLimit; i++) {
                             NavigationSession.Waypoint a = session.waypointAt(curIdx + i);
                             NavigationSession.Waypoint b = session.waypointAt(curIdx + i + 1);
-                            if (a == null || b == null || a.legIndex != b.legIndex || !a.isDrive()) continue;
+                            if (a == null || b == null || a.legIndex != b.legIndex || !a.isDrive() || b.disconnected) continue;
                             int segCol = a.lineColor != 0 ? a.lineColor : 0x10B981;
                             drawLaneRibbonQuad(worldMat, buf, camPos,
                                     a.x, a.y + 0.16, a.z, b.x, b.y + 0.16, b.z, 1.25, segCol, 68);
@@ -92,12 +93,13 @@ public final class NavWorldRenderer {
                         for (int i = 0; i < segLimit; i++) {
                             NavigationSession.Waypoint a = session.waypointAt(curIdx + i);
                             NavigationSession.Waypoint b = session.waypointAt(curIdx + i + 1);
-                            if (a == null || b == null || a.legIndex != b.legIndex || !a.isDrive()) continue;
+                            if (a == null || b == null || a.legIndex != b.legIndex || !a.isDrive() || b.disconnected) continue;
                             int segCol = a.lineColor != 0 ? a.lineColor : 0x10B981;
                             drawLaneRailsAndChevrons(worldMat, buf, camPos,
                                     a.x, a.y + 0.20, a.z, b.x, b.y + 0.20, b.z, 1.25, segCol, phase);
                         }
                         BufferUploader.drawWithShader(buf.end());
+                        }
                     } else {
                         RenderSystem.lineWidth(4.5f);
                         buf.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);

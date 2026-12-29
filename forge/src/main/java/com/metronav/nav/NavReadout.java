@@ -143,7 +143,15 @@ public final class NavReadout {
                     cue
             );
         }
-        String hint = session.upcomingTransfer() != null ? I18n.tr("metronav.nav.next_transfer", session.upcomingTransfer()) : null;
+        String hint = null;
+        if (wp.isDrive() && session.isCurrentLegRoadDisconnected()) {
+            double gap = session.currentLegRoadGapMeters();
+            hint = wp.disconnected
+                    ? I18n.tr("metronav.nav.drive_no_road_hint")
+                    : I18n.tr("metronav.nav.drive_roadside_hint", Math.round(gap));
+        } else if (session.upcomingTransfer() != null) {
+            hint = I18n.tr("metronav.nav.next_transfer", session.upcomingTransfer());
+        }
         return new NavReadout(
                 State.STEP,
                 header,

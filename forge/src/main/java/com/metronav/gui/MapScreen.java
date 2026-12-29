@@ -4,7 +4,9 @@ import com.metronav.I18n;
 import com.metronav.MetroNavConfig;
 import com.metronav.MtrBridge;
 import com.metronav.MtrLiveTracker;
+import com.metronav.WorldIdentity;
 import com.metronav.map.Map3DBuildings;
+import com.metronav.map.Map3DMesh;
 import com.metronav.map.MapCache;
 import com.metronav.map.MapPlaceStore;
 import com.metronav.map.PersonalPlaceStore;
@@ -59,8 +61,94 @@ public class MapScreen extends Screen {
     /** Bound open-map key reference (set by Fabric/Forge client entrypoints) so pressing N again toggles map closed. */
     public static volatile KeyMapping toggleKey = null;
 
+    /** 跨开关地图持久化的搜索与路线预览快照（按世界/服务器隔离，避免 Esc 关闭地图后丢失路线）。 */
+    public static final class PersistedState {
+        public final String worldKey;
+        public final String searchQuery;
+        public final double[] destPos;
+        public final Long destStationId;
+        public final RoutePlanner.Plan previewPlan;
+        public final List<RoutePlanner.Plan> previewPlans;
+        public final int selectedPlanIndex;
+        public final boolean previewStarted;
+        public final boolean segmentMode;
+        public final List<double[]> waypoints;
+        public final RoutePlanner.Plan segmentPlan;
+        public final double viewCX;
+        public final double viewCZ;
+        public final double zoom;
+        public final boolean follow;
+        public final Set<String> filteredLineKeys;
+
+        public PersistedState(String worldKey, String searchQuery, double[] destPos, Long destStationId,
+                              RoutePlanner.Plan previewPlan, List<RoutePlanner.Plan> previewPlans,
+                              int selectedPlanIndex, boolean previewStarted, boolean segmentMode,
+                              List<double[]> waypoints, RoutePlanner.Plan segmentPlan,
+                              double viewCX, double viewCZ, double zoom, boolean follow,
+                              Set<String> filteredLineKeys) {
+            this.worldKey = worldKey == null ? "" : worldKey;
+            this.searchQuery = searchQuery == null ? "" : searchQuery;
+            this.destPos = destPos != null ? destPos.clone() : null;
+            this.destStationId = destStationId;
+            this.previewPlan = previewPlan;
+            this.previewPlans = previewPlans != null ? new ArrayList<>(previewPlans) : new ArrayList<>();
+            this.selectedPlanIndex = selectedPlanIndex;
+            this.previewStarted = previewStarted;
+            this.segmentMode = segmentMode;
+            this.waypoints = new ArrayList<>();
+            if (waypoints != null) {
+                for (double[] wp : waypoints) {
+                    if (wp != null) this.waypoints.add(wp.clone());
+                }
+            }
+            this.segmentPlan = segmentPlan;
+            this.viewCX = viewCX;
+            this.viewCZ = viewCZ;
+            this.zoom = zoom;
+            this.follow = follow;
+            this.filteredLineKeys = filteredLineKeys != null ? new LinkedHashSet<>(filteredLineKeys) : new LinkedHashSet<>();
+        }
+    }
+
+    private static PersistedState persistedState = null;
+
+    /** 跨开关地图复用的线网索引与线路列表缓存（相同世界/代次/指纹时按 N 零耗时复用）。 */
+    private static String cachedNetWorldKey = "";
+    private static int cachedNetGen = Integer.MIN_VALUE;
+    private static long cachedNetFingerprint = Long.MIN_VALUE;
+    private static RailwayIndex cachedNetIndex = null;
+    private static List<LineEntry> cachedNetLineEntries = null;
+    private static Map<Long, String> cachedNetRouteIdToLineKey = null;
+    private static Map<Long, String> cachedNetRouteDisplayNames = null;
+
+    public static void savePersistedSnapshot(PersistedState state) {
+        persistedState = state;
+    }
+
+    public static PersistedState getPersistedSnapshot(String worldKey) {
+        if (persistedState == null) return null;
+        String wk = worldKey == null ? "" : worldKey;
+        return persistedState.worldKey.equals(wk) ? persistedState : null;
+    }
+
+    public static void clearPersistedState() {
+        persistedState = null;
+    }
+
+    private static String currentWorldKey(Minecraft client) {
+        try {
+            return WorldIdentity.computeWorldKey(client);
+        } catch (Throwable ignored) {
+            return "default";
+        }
+    }
+
     private final MapCache mapCache = MapCache.get();
     private RailwayIndex index = new RailwayIndex();
+    private final Map<Long, String> routeDisplayNameCache = new HashMap<>();
+    private int[] trainOrderScratch = new int[64];
+    private int[] trainPrioScratch = new int[64];
+    private double frameWorldMinX, frameWorldMaxX, frameWorldMinZ, frameWorldMaxZ;
     private double viewCX;
     private double viewCZ;
     private double zoom = 0.25;
@@ -276,6 +364,7 @@ public class MapScreen extends Screen {
         super(Component.literal(I18n.tr("metronav.map.title")));
         Minecraft client = Minecraft.getInstance();
         this.mapCache.checkWorldChange(client);
+        String worldKey = currentWorldKey(client);
         if (client != null && client.player != null) {
             this.viewCX = client.player.getX();
             this.viewCZ = client.player.getZ();
@@ -283,12 +372,32 @@ public class MapScreen extends Screen {
         this.targetCX = this.viewCX;
         this.targetCZ = this.viewCZ;
         this.targetZoom = this.zoom;
-        this.index = buildIndex();
-        this.lastRouteCount = this.index.routes.size();
-        this.lastCurvedHops = this.index.curvedHopCount();
-        this.lastDataGen = MtrBridge.dataGeneration();
-        this.lastDataFingerprint = MtrBridge.dataFingerprint();
-        rebuildLineEntries();
+
+        int curGen = MtrBridge.dataGeneration();
+        long curFp = MtrBridge.dataFingerprint();
+        if (cachedNetIndex != null && worldKey.equals(cachedNetWorldKey)
+                && curGen == cachedNetGen && curFp == cachedNetFingerprint
+                && !cachedNetIndex.routes.isEmpty()) {
+            this.index = cachedNetIndex;
+            this.lastRouteCount = this.index.routes.size();
+            this.lastCurvedHops = this.index.curvedHopCount();
+            this.lastDataGen = curGen;
+            this.lastDataFingerprint = curFp;
+            this.lineEntries.clear();
+            this.lineEntries.addAll(cachedNetLineEntries);
+            this.routeIdToLineKey.clear();
+            this.routeIdToLineKey.putAll(cachedNetRouteIdToLineKey);
+            this.routeDisplayNameCache.clear();
+            this.routeDisplayNameCache.putAll(cachedNetRouteDisplayNames);
+        } else {
+            this.index = buildIndex();
+            this.lastRouteCount = this.index.routes.size();
+            this.lastCurvedHops = this.index.curvedHopCount();
+            this.lastDataGen = curGen;
+            this.lastDataFingerprint = curFp;
+            rebuildLineEntries();
+            updateNetworkCache(worldKey, curGen, curFp);
+        }
         this.mapCache.setIndex(this.index);
         XaeroMapSource xaero = this.mapCache.getXaero();
         if (xaero == null) {
@@ -297,8 +406,9 @@ public class MapScreen extends Screen {
         }
         if (client != null) {
             this.mapCache.update(client);
-            MapPlaceStore.get().sync(client, true);
+            MapPlaceStore.get().sync(client, false);
         }
+        restorePersistedState(worldKey);
         if (xaero != null) {
             this.statusText = I18n.tr("metronav.map.status_xaero",
                     xaero.regionCount(), this.index.stations.size(), this.lineEntries.size());
@@ -308,6 +418,89 @@ public class MapScreen extends Screen {
         }
     }
 
+    private void updateNetworkCache(String worldKey, int dataGen, long dataFp) {
+        cachedNetWorldKey = worldKey == null ? "" : worldKey;
+        cachedNetGen = dataGen;
+        cachedNetFingerprint = dataFp;
+        cachedNetIndex = this.index;
+        cachedNetLineEntries = new ArrayList<>(this.lineEntries);
+        cachedNetRouteIdToLineKey = new HashMap<>(this.routeIdToLineKey);
+        cachedNetRouteDisplayNames = new HashMap<>(this.routeDisplayNameCache);
+    }
+
+    private void saveCurrentPersistedState() {
+        Minecraft client = Minecraft.getInstance();
+        String worldKey = currentWorldKey(client);
+        persistedState = new PersistedState(
+                worldKey,
+                this.searchQuery,
+                this.destPos,
+                this.destStationId,
+                this.previewPlan,
+                this.previewPlans,
+                this.selectedPlanIndex,
+                this.previewStarted && NavigationSession.get().isActive(),
+                this.segmentMode,
+                this.waypoints,
+                this.segmentPlan,
+                this.viewCX,
+                this.viewCZ,
+                this.zoom,
+                this.follow,
+                this.filteredLineKeys
+        );
+    }
+
+    private void restorePersistedState(String worldKey) {
+        PersistedState st = getPersistedSnapshot(worldKey);
+        if (st == null) {
+            return;
+        }
+        this.searchQuery = st.searchQuery;
+        this.destPos = st.destPos != null ? st.destPos.clone() : null;
+        this.destStationId = st.destStationId;
+        this.previewPlan = st.previewPlan;
+        this.previewPlans.clear();
+        this.previewPlans.addAll(st.previewPlans);
+        this.selectedPlanIndex = Math.max(0, Math.min(st.selectedPlanIndex, Math.max(0, this.previewPlans.size() - 1)));
+        if (this.previewPlan == null && !this.previewPlans.isEmpty()) {
+            this.previewPlan = this.previewPlans.get(this.selectedPlanIndex);
+        }
+        this.previewStarted = st.previewStarted && NavigationSession.get().isActive();
+        this.segmentMode = st.segmentMode;
+        this.waypoints.clear();
+        for (double[] wp : st.waypoints) {
+            if (wp != null) this.waypoints.add(wp.clone());
+        }
+        this.segmentPlan = st.segmentPlan;
+        this.filteredLineKeys.clear();
+        this.filteredLineKeys.addAll(st.filteredLineKeys);
+        if (Double.isFinite(st.viewCX) && Double.isFinite(st.viewCZ) && Double.isFinite(st.zoom) && st.zoom > 0.01) {
+            this.viewCX = st.viewCX;
+            this.viewCZ = st.viewCZ;
+            this.zoom = st.zoom;
+            this.targetCX = st.viewCX;
+            this.targetCZ = st.viewCZ;
+            this.targetZoom = st.zoom;
+            this.follow = st.follow;
+            this.initialOverviewSet = true;
+        }
+    }
+
+    @Override
+    public void onClose() {
+        saveCurrentPersistedState();
+        Map3DMesh.setInteractivePanning(false);
+        super.onClose();
+    }
+
+    @Override
+    public void removed() {
+        saveCurrentPersistedState();
+        Map3DMesh.setInteractivePanning(false);
+        super.removed();
+    }
+
     private static RailwayIndex buildIndex() {
         return MtrBridge.buildRailwayIndex();
     }
@@ -315,6 +508,7 @@ public class MapScreen extends Screen {
     private void rebuildLineEntries() {
         this.lineEntries.clear();
         this.routeIdToLineKey.clear();
+        this.routeDisplayNameCache.clear();
         if (this.index == null || this.index.routes.isEmpty()) {
             this.filteredLineKeys.clear();
             this.lineFilterScroll = 0;
@@ -327,6 +521,7 @@ public class MapScreen extends Screen {
             if (display == null || display.isEmpty()) {
                 display = I18n.tr("metronav.common.line_fallback", rn.id);
             }
+            this.routeDisplayNameCache.put(rn.id, display);
             String key = display + "|" + (rn.color & 0xFFFFFF);
             LineEntry entry = grouped.get(key);
             if (entry == null) {
@@ -530,6 +725,7 @@ public class MapScreen extends Screen {
             this.lastDataGen = MtrBridge.dataGeneration();
             this.lastDataFingerprint = MtrBridge.dataFingerprint();
             rebuildLineEntries();
+            updateNetworkCache(currentWorldKey(Minecraft.getInstance()), this.lastDataGen, this.lastDataFingerprint);
             this.mapCache.setIndex(this.index);
         }
 
@@ -560,7 +756,7 @@ public class MapScreen extends Screen {
             this.setFocused(this.placeNameBox);
         }
 
-        MapPlaceStore.get().sync(Minecraft.getInstance(), true);
+        MapPlaceStore.get().sync(Minecraft.getInstance(), false);
         this.lastPlaceCount = MapPlaceStore.get().all().size();
         updateSearchMatches();
 
@@ -979,6 +1175,11 @@ public class MapScreen extends Screen {
         this.waypoints.clear();
         this.segmentPlan = null;
         this.segmentMode = false;
+        this.searchQuery = "";
+        if (this.searchBox != null) {
+            this.searchBox.setValue("");
+        }
+        clearPersistedState();
         NavigationSession.get().stop();
         this.statusText = I18n.tr("metronav.map.status.cleared");
     }
@@ -996,6 +1197,7 @@ public class MapScreen extends Screen {
         this.lastDataGen = MtrBridge.dataGeneration();
         this.lastDataFingerprint = MtrBridge.dataFingerprint();
         rebuildLineEntries();
+        updateNetworkCache(currentWorldKey(client), this.lastDataGen, this.lastDataFingerprint);
         this.mapCache.setIndex(this.index);
         if (client != null) {
             this.mapCache.triggerAsyncDetect(client, true);
@@ -1072,6 +1274,7 @@ public class MapScreen extends Screen {
                         this.lastRouteCount = built.routes.size();
                         this.lastCurvedHops = curved;
                         rebuildLineEntries();
+                        updateNetworkCache(currentWorldKey(client), this.lastDataGen, this.lastDataFingerprint);
                         this.mapCache.setIndex(built);
                         updateSearchMatches();
                     }
@@ -1206,6 +1409,7 @@ public class MapScreen extends Screen {
     @Override
     public void render(GuiGraphics ctx, int mouseX, int mouseY, float delta) {
         updateAnimations(mouseX, mouseY);
+        Map3DMesh.setInteractivePanning(this.pressed || Math.hypot(this.velX, this.velZ) > 35.0);
         super.render(ctx, mouseX, mouseY, delta);
 
         // Full-bleed adaptive map backdrop (clean transit canvas in Schematic mode)
@@ -2143,16 +2347,41 @@ public class MapScreen extends Screen {
     }
 
     private String resolveTrainLineName(LiveTrainInfo tr) {
+        if (tr.routeId != 0L) {
+            String cached = this.routeDisplayNameCache.get(tr.routeId);
+            if (cached != null) return cached;
+        }
         RailwayIndex.RouteNode rn = (this.index != null && tr.routeId != 0L)
                 ? this.index.routes.get(tr.routeId) : null;
         boolean express = rn != null && rn.express;
         if (tr.routeName != null && !tr.routeName.isEmpty()) {
-            return NavText.lineName(tr.routeName, express);
+            String computed = NavText.lineName(tr.routeName, express);
+            if (tr.routeId != 0L) this.routeDisplayNameCache.put(tr.routeId, computed);
+            return computed;
         }
         if (rn != null && rn.name != null && !rn.name.isEmpty()) {
-            return NavText.lineName(rn.name, express);
+            String computed = NavText.lineName(rn.name, express);
+            this.routeDisplayNameCache.put(tr.routeId, computed);
+            return computed;
         }
         return I18n.tr("metronav.hud.cue_live_train");
+    }
+
+    /** Zero-allocation primitive insertion sort (descending priority) for live train label placement. */
+    public static void sortIndicesByPriorityDesc(int[] order, int[] prio, int count) {
+        for (int i = 0; i < count; i++) {
+            order[i] = i;
+        }
+        for (int i = 1; i < count; i++) {
+            int idx = order[i];
+            int p = prio[idx];
+            int j = i - 1;
+            while (j >= 0 && prio[order[j]] < p) {
+                order[j + 1] = order[j];
+                j--;
+            }
+            order[j + 1] = idx;
+        }
     }
 
     private static void emitBoxQuad(Matrix4f mat, BufferBuilder buf, float cx, float cy, float half, int argb) {
@@ -2312,18 +2541,21 @@ public class MapScreen extends Screen {
         // Compact inline status tags at all zoom levels (non-overlapping, capped at 10-16, hoverable & clickable)
         if (!labelCandidates.isEmpty()) {
             ctx.drawManaged(() -> {
-            // Prioritize tracked / boarding / approaching / manual trains before cruising trains
+            // Prioritize tracked / boarding / approaching / manual trains with zero-allocation primitive sort
             int nCand = labelCandidates.size();
-            Integer[] order = new Integer[nCand];
-            for (int i = 0; i < nCand; i++) order[i] = i;
-            java.util.Arrays.sort(order, (ia, ib) -> Integer.compare(
-                    trainLabelPriority(labelCandidates.get(ib)),
-                    trainLabelPriority(labelCandidates.get(ia))));
+            if (this.trainOrderScratch.length < nCand) {
+                this.trainOrderScratch = new int[Math.max(nCand, this.trainOrderScratch.length * 2)];
+                this.trainPrioScratch = new int[this.trainOrderScratch.length];
+            }
+            for (int i = 0; i < nCand; i++) {
+                this.trainPrioScratch[i] = trainLabelPriority(labelCandidates.get(i));
+            }
+            sortIndicesByPriorityDesc(this.trainOrderScratch, this.trainPrioScratch, nCand);
 
             int[][] placed = new int[maxLabels][4];
             int placedCount = 0;
             for (int oi = 0; oi < nCand && placedCount < maxLabels; oi++) {
-                int idx = order[oi];
+                int idx = this.trainOrderScratch[oi];
                 LiveTrainInfo tr = labelCandidates.get(idx);
                 float[] xy = labelCoords.get(idx);
                 String ln = NavTheme.truncate(this.font, resolveTrainLineName(tr), 54);
@@ -3002,6 +3234,7 @@ public class MapScreen extends Screen {
         boolean started = false;
         LongOpenHashSet drawnSegments = this.drawnSegmentsScratch;
         drawnSegments.clear();
+        updateRouteFrustumBounds(width);
         int haloCol = NavTheme.isLight() ? 0xCCFFFFFF : 0xCC09101C;
         for (RailwayIndex.RouteNode route : this.index.routes.values()) {
             String key = this.routeIdToLineKey.get(route.id);
@@ -3017,6 +3250,7 @@ public class MapScreen extends Screen {
         boolean started = false;
         LongOpenHashSet drawnSegments = this.drawnSegmentsScratch;
         drawnSegments.clear();
+        updateRouteFrustumBounds(width);
         for (RailwayIndex.RouteNode route : this.index.routes.values()) {
             if (useFilter) {
                 String key = this.routeIdToLineKey.get(route.id);
@@ -3027,6 +3261,38 @@ public class MapScreen extends Screen {
             started = emitRouteSegments(mat, buf, started, drawnSegments, route, col, width);
         }
         flushColorBuffer(buf, started);
+    }
+
+    private void updateRouteFrustumBounds(float width) {
+        double zX = this.zoom;
+        double zZ = zoomZ();
+        this.frameWorldMinX = this.viewCX - (mapCX() + width + 4.0) / zX;
+        this.frameWorldMaxX = this.viewCX + (this.width - mapCX() + width + 4.0) / zX;
+        this.frameWorldMinZ = this.viewCZ + (TOP - mapCY() - width - 4.0) / zZ;
+        this.frameWorldMaxZ = this.viewCZ + (this.height - mapCY() + width + 4.0) / zZ;
+    }
+
+    /** Screen-space LOD decimation: counts segments emitted when intermediate points closer than minPx are skipped. */
+    public static int countDecimatedCurveSegments(List<double[]> curve, double zoomX, double zoomZ, double minPx) {
+        if (curve == null || curve.size() < 2) return 0;
+        double minPx2 = minPx * minPx;
+        int last = 0;
+        int emitted = 0;
+        int lastIdx = curve.size() - 1;
+        for (int k = 1; k <= lastIdx; k++) {
+            double[] p0 = curve.get(last);
+            double[] p1 = curve.get(k);
+            if (k < lastIdx) {
+                double dx = (p1[0] - p0[0]) * zoomX;
+                double dz = (p1[2] - p0[2]) * zoomZ;
+                if (dx * dx + dz * dz < minPx2) {
+                    continue;
+                }
+            }
+            emitted++;
+            last = k;
+        }
+        return emitted;
     }
 
     private boolean emitRouteSegments(
@@ -3052,16 +3318,11 @@ public class MapScreen extends Screen {
         List<double[]> curve = route.hopCurve(hopIdx, false);
         long segKey = (Math.min(idA, idB) * 31L) ^ Math.max(idA, idB) ^ ((long) (route.color & 0xFFFFFF) << 32);
         if (curve != null && curve.size() >= 2) {
-            // O(1) hop-level frustum cull before looping curved segments
+            // O(1) hop-level frustum cull using hoisted per-pass bounds
             double[] aabb = route.hopBounds(hopIdx);
             if (aabb != null) {
-                double zX = this.zoom;
-                double zZ = zoomZ();
-                double wMinX = this.viewCX - (mapCX() + width + 4.0) / zX;
-                double wMaxX = this.viewCX + (this.width - mapCX() + width + 4.0) / zX;
-                double wMinZ = this.viewCZ + (TOP - mapCY() - width - 4.0) / zZ;
-                double wMaxZ = this.viewCZ + (this.height - mapCY() + width + 4.0) / zZ;
-                if (aabb[1] < wMinX || aabb[0] > wMaxX || aabb[3] < wMinZ || aabb[2] > wMaxZ) {
+                if (aabb[1] < this.frameWorldMinX || aabb[0] > this.frameWorldMaxX
+                        || aabb[3] < this.frameWorldMinZ || aabb[2] > this.frameWorldMaxZ) {
                     return started;
                 }
             }
@@ -3069,10 +3330,23 @@ public class MapScreen extends Screen {
             long midHash = (Math.round(mid[0] / 24.0) * 1000003L) ^ Math.round(mid[2] / 24.0);
             segKey ^= (midHash * 131L);
             if (!drawnSegments.add(segKey)) return started;
-            for (int k = 0; k + 1 < curve.size(); k++) {
-                double[] p0 = curve.get(k);
-                double[] p1 = curve.get(k + 1);
+            // Screen-space LOD decimation: skip intermediate sub-segments shorter than 3.0px
+            double zX = this.zoom;
+            double zZ = zoomZ();
+            int lastEmit = 0;
+            int lastIdx = curve.size() - 1;
+            for (int k = 1; k <= lastIdx; k++) {
+                double[] p0 = curve.get(lastEmit);
+                double[] p1 = curve.get(k);
+                if (k < lastIdx) {
+                    double sdx = (p1[0] - p0[0]) * zX;
+                    double sdz = (p1[2] - p0[2]) * zZ;
+                    if (sdx * sdx + sdz * sdz < 9.0) {
+                        continue;
+                    }
+                }
                 started = appendWorldLineQuad(mat, buf, started, p0[0], p0[2], p1[0], p1[2], col, width);
+                lastEmit = k;
             }
             return started;
         }
@@ -3745,10 +4019,17 @@ public class MapScreen extends Screen {
                             cardX + 20, ly + 12, NavTheme.textMuted());
                 } else if (leg.isDrive()) {
                     int pw = NavTheme.drawPillBadge(ctx, this.font, I18n.tr("metronav.common.drive"), cardX + 19, ly, 0x10B981);
-                    String dDesc = I18n.tr("metronav.map.card.drive_desc", Math.round(leg.distance));
+                    String dDesc;
+                    if (leg.roadDisconnected) {
+                        dDesc = leg.points.size() >= 2
+                                ? I18n.tr("metronav.map.card.drive_roadside", Math.round(leg.distance), Math.round(leg.roadGapMeters))
+                                : I18n.tr("metronav.map.card.drive_no_road");
+                    } else {
+                        dDesc = I18n.tr("metronav.map.card.drive_desc", Math.round(leg.distance));
+                    }
                     NavTheme.drawText(ctx, this.font,
                             NavTheme.truncate(this.font, dDesc, cardW - pw - 28),
-                            cardX + 23 + pw, ly + 2, NavTheme.textPrimary());
+                            cardX + 23 + pw, ly + 2, leg.roadDisconnected ? NavTheme.textAmber() : NavTheme.textPrimary());
                 } else {
                     int pw = NavTheme.drawPillBadge(ctx, this.font, I18n.tr("metronav.common.walk"), cardX + 19, ly, 0x0284C7);
                     String wDesc = (leg.name != null && !leg.name.isEmpty() ? leg.name : I18n.tr("metronav.map.card.walk_access"))
@@ -4953,6 +5234,7 @@ public class MapScreen extends Screen {
                 sz = wp[2];
             }
         }
+        combined.recomputeTotalDistance();
         this.segmentPlan = combined.legs.isEmpty() ? null : combined;
         if (this.segmentPlan != null) {
             this.segmentPlan.unreachable = false;

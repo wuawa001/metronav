@@ -92,11 +92,20 @@ public class NavigationSession {
         public final String action;
         public final boolean area;
         public final boolean transfer;
+        public final boolean disconnected;
         public final double areaMinX, areaMinZ, areaMaxX, areaMaxZ;
 
         Waypoint(double x, double y, double z, int kind, int legIndex, double radius, double speed,
                  int lineColor, String lineName, String title, String action,
                  boolean area, boolean transfer, double areaMinX, double areaMinZ, double areaMaxX, double areaMaxZ) {
+            this(x, y, z, kind, legIndex, radius, speed, lineColor, lineName, title, action,
+                    area, transfer, false, areaMinX, areaMinZ, areaMaxX, areaMaxZ);
+        }
+
+        Waypoint(double x, double y, double z, int kind, int legIndex, double radius, double speed,
+                 int lineColor, String lineName, String title, String action,
+                 boolean area, boolean transfer, boolean disconnected,
+                 double areaMinX, double areaMinZ, double areaMaxX, double areaMaxZ) {
             this.x = x;
             this.y = y;
             this.z = z;
@@ -110,10 +119,18 @@ public class NavigationSession {
             this.action = action;
             this.area = area;
             this.transfer = transfer;
+            this.disconnected = disconnected;
             this.areaMinX = areaMinX;
             this.areaMinZ = areaMinZ;
             this.areaMaxX = areaMaxX;
             this.areaMaxZ = areaMaxZ;
+        }
+
+        public double distanceTo3D(Waypoint other) {
+            double dx = x - other.x;
+            double dy = y - other.y;
+            double dz = z - other.z;
+            return Math.sqrt(dx * dx + dy * dy + dz * dz);
         }
 
         public double distanceTo(double px, double pz) {
@@ -142,16 +159,24 @@ public class NavigationSession {
         public final int color;
         public final long routeId;
         public final List<double[]> trackPoints;
+        public final double plannedDistance;
+        public final boolean roadDisconnected;
+        public final double roadGapMeters;
 
         LegView(int kind, String name, int color) {
-            this(kind, name, color, 0L, null);
+            this(kind, name, color, 0L, null, 0.0, false, 0.0);
         }
 
         LegView(int kind, String name, int color, long routeId) {
-            this(kind, name, color, routeId, null);
+            this(kind, name, color, routeId, null, 0.0, false, 0.0);
         }
 
         LegView(int kind, String name, int color, long routeId, List<double[]> trackPoints) {
+            this(kind, name, color, routeId, trackPoints, 0.0, false, 0.0);
+        }
+
+        LegView(int kind, String name, int color, long routeId, List<double[]> trackPoints,
+                double plannedDistance, boolean roadDisconnected, double roadGapMeters) {
             this.kind = kind;
             this.name = name;
             this.color = color;
@@ -159,6 +184,9 @@ public class NavigationSession {
             this.trackPoints = (trackPoints == null || trackPoints.isEmpty())
                     ? Collections.emptyList()
                     : Collections.unmodifiableList(new ArrayList<>(trackPoints));
+            this.plannedDistance = plannedDistance;
+            this.roadDisconnected = roadDisconnected;
+            this.roadGapMeters = roadGapMeters;
         }
     }
 
@@ -212,11 +240,14 @@ public class NavigationSession {
     private double chain = 0;
     /** cum[i] = 从 0 号航点走到 i 号航点的累计链长；用来把「整段剩余」换算成「到第 k 个点还有多远」。 */
     private double[] cum = new double[0];
+    private double[] segScale = new double[0];
     private double[] tailTravelSec = new double[0];
     private int[] tailBoardings = new int[0];
     private int[] tailTransfers = new int[0];
     private boolean offRoute = false;
     private int offRouteTicks = 0;
+    private boolean roadDisconnectedEnd = false;
+    private double roadGapMeters = 0.0;
 
     /** 站区包围盒最多认多远：MTR 的 station area 是玩家手画的，大站能画到 500x200 格。 */
     private static final double AREA_CLAMP = 120.0;
@@ -289,10 +320,29 @@ public class NavigationSession {
             destZ = dp[2];
         }
         boolean seenMetroLeg = false;
+        roadDisconnectedEnd = false;
+        roadGapMeters = 0.0;
         for (int li = 0; li < plan.legs.size(); li++) {
             RoutePlanner.Leg leg = plan.legs.get(li);
             RoutePlanner.Leg next = li + 1 < plan.legs.size() ? plan.legs.get(li + 1) : null;
             boolean isLastLeg = li == plan.legs.size() - 1;
+            if (leg.isDrive() && leg.roadDisconnected && isLastLeg) {
+                roadDisconnectedEnd = true;
+                roadGapMeters = leg.roadGapMeters;
+            }
+            if (leg.isDrive() && leg.points.isEmpty() && leg.roadDisconnected) {
+                String lineName = I18n.tr("metronav.common.drive");
+                String title = destNamed ? destinationName : I18n.tr("metronav.nav.drive_title");
+                String action = I18n.tr("metronav.nav.drive_no_road_hint");
+                waypoints.add(new Waypoint(destX, destY, destZ, RoutePlanner.DRIVE, li,
+                        MetroNavConfig.get().driveArrivalRadius, Math.max(4.0, leg.speed),
+                        RoutePlanner.DRIVE_COLOR, lineName, title, action,
+                        false, false, true, 0, 0, 0, 0));
+                waypointStation.add(0L);
+                legs.add(new LegView(leg.kind, leg.name, leg.color, leg.routeId, leg.trackPoints,
+                        leg.distance, leg.roadDisconnected, leg.roadGapMeters));
+                continue;
+            }
             for (int i = 0; i < leg.points.size(); i++) {
                 double[] p = leg.points.get(i);
                 boolean isFirstOfPlan = waypoints.isEmpty();
@@ -402,7 +452,8 @@ public class NavigationSession {
                         lineColor, lineName, title, action, area, transfer, aminX, aminZ, amaxX, amaxZ));
                 waypointStation.add(leg.isMetro() && i < leg.stationIds.size() ? leg.stationIds.get(i) : 0L);
             }
-            legs.add(new LegView(leg.kind, leg.name, leg.color, leg.routeId, leg.trackPoints));
+            legs.add(new LegView(leg.kind, leg.name, leg.color, leg.routeId, leg.trackPoints,
+                    leg.distance, leg.roadDisconnected, leg.roadGapMeters));
             if (leg.isMetro()) {
                 seenMetroLeg = true;
             }
@@ -469,7 +520,7 @@ public class NavigationSession {
      * 到达判定必须以「点下去的那个点」为锚，而不是以「计划最后生成的航点」为锚。
      */
     private void appendTailToDestination() {
-        if (waypoints.isEmpty()) {
+        if (waypoints.isEmpty() || roadDisconnectedEnd) {
             return;
         }
         int lastIdx = waypoints.size() - 1;
@@ -554,6 +605,8 @@ public class NavigationSession {
         chain = 0;
         offRoute = false;
         offRouteTicks = 0;
+        roadDisconnectedEnd = false;
+        roadGapMeters = 0.0;
         blockedTicks = 0;
         elevMismatchTicks = 0;
         lastWalkLegChecked = -1;
@@ -601,11 +654,42 @@ public class NavigationSession {
         chain = 0;
         int n = waypoints.size();
         cum = new double[n];
+        segScale = new double[n];
         tailTravelSec = new double[n];
         tailBoardings = new int[n];
         tailTransfers = new int[n];
+        // 对每个路段按 plannedDistance / 折线弦长求和做比例对齐，且不把跨段换乘跳变计入里程，
+        // 确保总里程与各分段里程之和 100% 一致（消除联运少算 ~88m 的偏差）。
+        int legCount = legs.size();
+        double[] legChordSum = new double[legCount];
         for (int i = 0; i + 1 < n; i++) {
-            chain += waypoints.get(i).distanceTo(waypoints.get(i + 1));
+            Waypoint a = waypoints.get(i);
+            Waypoint b = waypoints.get(i + 1);
+            if (a.legIndex == b.legIndex && a.legIndex >= 0 && a.legIndex < legCount) {
+                legChordSum[a.legIndex] += a.isMetro() ? a.distanceTo(b) : a.distanceTo3D(b);
+            }
+        }
+        double[] legScale = new double[legCount];
+        for (int li = 0; li < legCount; li++) {
+            LegView lv = legs.get(li);
+            if (lv != null && lv.plannedDistance > 0.0 && legChordSum[li] > 1e-6) {
+                legScale[li] = lv.plannedDistance / legChordSum[li];
+            } else {
+                legScale[li] = 1.0;
+            }
+        }
+        for (int i = 0; i + 1 < n; i++) {
+            Waypoint a = waypoints.get(i);
+            Waypoint b = waypoints.get(i + 1);
+            double seg = 0.0;
+            if (a.legIndex == b.legIndex) {
+                double sc = (a.legIndex >= 0 && a.legIndex < legCount) ? legScale[a.legIndex] : 1.0;
+                segScale[i] = sc;
+                seg = (a.isMetro() ? a.distanceTo(b) : a.distanceTo3D(b)) * sc;
+            } else {
+                segScale[i] = 0.0;
+            }
+            chain += seg;
             cum[i + 1] = chain;
         }
         if (n == 1) {
@@ -614,7 +698,8 @@ public class NavigationSession {
         for (int i = n - 2; i >= 0; i--) {
             Waypoint a = waypoints.get(i);
             Waypoint b = waypoints.get(i + 1);
-            tailTravelSec[i] = tailTravelSec[i + 1] + a.distanceTo(b) / speedOf(b);
+            double seg = Math.max(0.0, cum[i + 1] - cum[i]);
+            tailTravelSec[i] = tailTravelSec[i + 1] + seg / speedOf(b);
         }
         int bAcc = 0;
         int tAcc = 0;
@@ -633,6 +718,33 @@ public class NavigationSession {
             tailBoardings[i] = bAcc;
             tailTransfers[i] = tAcc;
         }
+    }
+
+    /** 当前导航的末段驾车路径是否因目的地位于草地/非铺装路面而在路边断开。 */
+    public boolean isRoadDisconnectedEnd() {
+        return active && roadDisconnectedEnd;
+    }
+
+    /** 末段驾车路径断开点距实际目标点的剩余距离（米）。 */
+    public double roadGapMeters() {
+        return roadGapMeters;
+    }
+
+    /** 当前所在路段是否为无连通道路/路边断开的驾车段（提示下车步行，不画绿线）。 */
+    public boolean isCurrentLegRoadDisconnected() {
+        if (!active || nextIndex >= waypoints.size()) return false;
+        Waypoint cur = waypoints.get(nextIndex);
+        if (!cur.isDrive()) return false;
+        if (cur.disconnected) return true;
+        LegView lv = legAt(cur.legIndex);
+        return lv != null && lv.roadDisconnected;
+    }
+
+    public double currentLegRoadGapMeters() {
+        if (!active || nextIndex >= waypoints.size()) return 0.0;
+        Waypoint cur = waypoints.get(nextIndex);
+        LegView lv = legAt(cur.legIndex);
+        return lv != null ? lv.roadGapMeters : roadGapMeters;
     }
 
     public boolean isActive() {
@@ -1716,13 +1828,18 @@ public class NavigationSession {
         }
         Waypoint b = waypoints.get(nextIndex + 1);
         double tail = (nextIndex + 1 < cum.length) ? Math.max(0.0, chain - cum[nextIndex + 1]) : 0.0;
+        if (a.legIndex != b.legIndex) {
+            // 跨段交接点不额外叠加站内跳变距离
+            return a.distanceTo(px, pz) + tail;
+        }
+        double sc = nextIndex < segScale.length ? segScale[nextIndex] : 1.0;
+        double segLen = (nextIndex + 1 < cum.length) ? Math.max(0.0, cum[nextIndex + 1] - cum[nextIndex]) : a.distanceTo(b) * sc;
         double vx = b.x - a.x;
         double vz = b.z - a.z;
         double len2 = vx * vx + vz * vz;
         if (len2 < 1e-9) {
             return a.distanceTo(px, pz) + tail;
         }
-        double len = Math.sqrt(len2);
         double t = ((px - a.x) * vx + (pz - a.z) * vz) / len2;
         if (t < 0) {
             t = 0;
@@ -1731,7 +1848,7 @@ public class NavigationSession {
         }
         double qx = a.x + vx * t;
         double qz = a.z + vz * t;
-        return Math.hypot(px - qx, pz - qz) + len * (1.0 - t) + tail;
+        return Math.hypot(px - qx, pz - qz) + segLen * (1.0 - t) + tail;
     }
 
     public double remainingSeconds(double px, double py, double pz) {

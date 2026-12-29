@@ -33,9 +33,23 @@ public final class Map3DMesh {
     static final int COARSE_DIV = 4;    // 远景：每格 8x8 方块
     static final int CN = N / COARSE_DIV;
     private static final short NO_HEIGHT = Short.MIN_VALUE;
-    private static final int MAX_GPU_REGIONS = 40;
+    private static final int MAX_GPU_REGIONS = 220;
+    private static final int MAX_FINE_GPU_REGIONS = 24;
     private static final int MAX_UPLOADS_PER_FRAME = 2;
     private static final float DEPTH_PER_BLOCK = 1.5f;
+    private static volatile boolean interactivePanning = false;
+    private static final List<MapCache.RegionTile> VISIBLE_SCRATCH = new ArrayList<>(64);
+    private static final Matrix4f SCRATCH_BASE_MV = new Matrix4f();
+    private static final Matrix4f SCRATCH_LOCAL = new Matrix4f();
+    private static final Matrix4f SCRATCH_MV = new Matrix4f();
+
+    public static void setInteractivePanning(boolean panning) {
+        interactivePanning = panning;
+    }
+
+    public static int maxGpuRegions() {
+        return MAX_GPU_REGIONS;
+    }
 
     /** CPU 网格：每顶点 x,h,z,u,v 五个 float + 一个明暗字节。 */
     public static final class MeshData {
@@ -426,7 +440,7 @@ public final class Map3DMesh {
         float kx = (float) (zoomX * 0.20 * effect); // 轻微东侧视角，露出东立面
         float maxLiftY = 220 * ky, maxLiftX = 220 * kx;
 
-        List<MapCache.RegionTile> visible = new ArrayList<>();
+        VISIBLE_SCRATCH.clear();
         for (MapCache.RegionTile tile : MapCache.get().getRegionTiles()) {
             double sx0 = mapCX + (tile.rx * 512.0 - viewCX) * zoomX;
             double sz0 = mapCY + (tile.rz * 512.0 - viewCZ) * zoomZ;
@@ -435,9 +449,9 @@ public final class Map3DMesh {
             if (sx1 < -1 || sx0 - maxLiftX > screenW + 1 || sz1 < topBar - 1 || sz0 - maxLiftY > screenH + 1) {
                 continue;
             }
-            visible.add(tile);
+            VISIBLE_SCRATCH.add(tile);
         }
-        if (visible.isEmpty()) {
+        if (VISIBLE_SCRATCH.isEmpty()) {
             return true;
         }
 
@@ -449,17 +463,20 @@ public final class Map3DMesh {
         RenderSystem.disableCull();
         RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
         // 必须左乘 RenderSystem.getModelViewMatrix()（含 GUI 的 z=-11000 偏移），否则会被 ortho(1000..21000) 裁切！
-        Matrix4f baseMv = new Matrix4f(RenderSystem.getModelViewMatrix()).mul(ctx.pose().last().pose());
+        SCRATCH_BASE_MV.set(RenderSystem.getModelViewMatrix()).mul(ctx.pose().last().pose());
         Matrix4f proj = RenderSystem.getProjectionMatrix();
 
+        // 交互拖动/惯性滑行期间暂停主线程 VBO 上传与 LRU 驱逐，杜绝拖动卡顿
+        int uploadBudget = interactivePanning ? 0 : MAX_UPLOADS_PER_FRAME;
         int uploads = 0;
-        for (MapCache.RegionTile tile : visible) {
+        for (int vi = 0; vi < VISIBLE_SCRATCH.size(); vi++) {
+            MapCache.RegionTile tile = VISIBLE_SCRATCH.get(vi);
             RegionEntry e = REGIONS.get(key(tile.rx, tile.rz));
             if (e == null) continue;
             // 先确保远景 LOD 就绪（体积小、生成快），放大后再升级为精细网格
             if (e.coarseVbo == null && !e.coarseEmpty) {
                 MeshData md = e.coarseData;
-                if (md != null && uploads < MAX_UPLOADS_PER_FRAME) {
+                if (md != null && uploads < uploadBudget) {
                     if (md.vertexCount == 0) {
                         e.coarseEmpty = true;
                     } else {
@@ -473,7 +490,7 @@ public final class Map3DMesh {
             }
             if (useFine && e.fineVbo == null && !e.fineEmpty) {
                 MeshData md = e.fineData;
-                if (md != null && uploads < MAX_UPLOADS_PER_FRAME) {
+                if (md != null && uploads < uploadBudget) {
                     if (md.vertexCount == 0) {
                         e.fineEmpty = true;
                     } else {
@@ -491,15 +508,15 @@ public final class Map3DMesh {
             // 区域局部坐标 (x, h, z) -> 屏幕：平行斜投影，深度 = 高度（正 Z 越靠近镜头）
             float tx = (float) (mapCX + (tile.rx * 512.0 - viewCX) * zoomX);
             float ty = (float) (mapCY + (tile.rz * 512.0 - viewCZ) * zoomZ);
-            Matrix4f local = new Matrix4f(
+            SCRATCH_LOCAL.set(
                     (float) zoomX, 0f, 0f, 0f,
                     -kx, -ky, DEPTH_PER_BLOCK, 0f,
                     0f, (float) zoomZ, 0f, 0f,
                     tx, ty, 10f, 1f);
-            Matrix4f mv = new Matrix4f(baseMv).mul(local);
+            SCRATCH_MV.set(SCRATCH_BASE_MV).mul(SCRATCH_LOCAL);
             RenderSystem.setShaderTexture(0, tile.loc);
             vbo.bind();
-            vbo.drawWithShader(mv, proj, GameRenderer.getPositionTexColorShader());
+            vbo.drawWithShader(SCRATCH_MV, proj, GameRenderer.getPositionTexColorShader());
         }
         VertexBuffer.unbind();
 
@@ -507,7 +524,7 @@ public final class Map3DMesh {
         RenderSystem.clear(GL11.GL_DEPTH_BUFFER_BIT, Minecraft.ON_OSX);
         RenderSystem.disableDepthTest();
         RenderSystem.enableCull();
-        if (uploads > 0) {
+        if (uploads > 0 && !interactivePanning) {
             evictGpu();
         }
         return true;
@@ -531,12 +548,12 @@ public final class Map3DMesh {
             closeVbos(oldest);
             count--;
         }
-        // 精细网格额外回收：不在本帧使用的精细 VBO 超过 12 个时释放
+        // 精细网格额外回收：不在本帧使用的精细 VBO 超过上限时释放
         int fineCount = 0;
         for (RegionEntry e : REGIONS.values()) {
             if (e.fineVbo != null) fineCount++;
         }
-        while (fineCount > 12) {
+        while (fineCount > MAX_FINE_GPU_REGIONS) {
             RegionEntry oldest = null;
             for (RegionEntry e : REGIONS.values()) {
                 if (e.fineVbo != null && e.lastDrawFrame < frameCounter

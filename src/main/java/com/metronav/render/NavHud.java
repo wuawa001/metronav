@@ -141,7 +141,8 @@ public final class NavHud {
 
             Font font = client.font;
             NavigationSession.Waypoint target = session.currentTarget();
-            int dirIdx = target != null ? computeArrowIndex(client, session, target) : 4;
+            NavigationSession.Waypoint aimTarget = target != null ? computeWalkAim(session, target, px, pz) : null;
+            int dirIdx = aimTarget != null ? computeArrowIndex(client, session, target, aimTarget) : 4;
             if (dirIdx < 0 || dirIdx > 7) dirIdx = 4;
 
             int cardW = 268;
@@ -150,8 +151,8 @@ public final class NavHud {
             int botH = 21;
 
             // Pre-evaluate dynamic sub-cards so total HUD height is exact for bottom-corner anchoring
-            String turnHint = (readout.state == NavReadout.State.STEP && target != null && !target.isMetro())
-                    ? upcomingWalkTurn(session, px, pz) : "";
+            String turnHint = (readout.state == NavReadout.State.STEP && target != null && !target.isMetro() && aimTarget == target)
+                    ? upcomingWalkTurn(session, px, pz, yaw, dirIdx) : "";
             if (readout.state != NavReadout.State.ARRIVED && target != null && target.isDrive() && client.level != null) {
                 long nowMs = System.currentTimeMillis();
                 if (cachedLaneInfo == null || nowMs - lastLaneSampleMs >= 200L) {
@@ -226,7 +227,7 @@ public final class NavHud {
             int signColor;
             int iconIndex;
             String boxSubLabel;
-            double stepDist = target != null ? target.distanceTo(px, pz) : 0.0;
+            double stepDist = aimTarget != null ? aimTarget.distanceTo(px, pz) : (target != null ? target.distanceTo(px, pz) : 0.0);
 
             if (readout.state == NavReadout.State.ARRIVED) {
                 signColor = NavTheme.SIGN_GREEN;
@@ -803,24 +804,63 @@ public final class NavHud {
         return Math.round(meters) + "m";
     }
 
-    private static String upcomingWalkTurn(NavigationSession session, double px, double pz) {
+    private static String upcomingWalkTurn(NavigationSession session, double px, double pz,
+                                           float playerYawDeg, int arrowIdx) {
         int cur = session.currentIndex();
         int count = session.waypointCount();
         if (cur < 0 || cur + 1 >= count) return "";
         NavigationSession.Waypoint wp1 = session.waypointAt(cur);
         NavigationSession.Waypoint wp2 = session.waypointAt(cur + 1);
+        return computeWalkTurnCue(px, pz, playerYawDeg, arrowIdx, wp1, wp2);
+    }
+
+    /**
+     * Computes the upcoming walk/drive turn cue while guaranteeing consistency with the HUD arrow:
+     * only emits "ahead Xm turn left/right" when the arrow points straight ahead (idx 4),
+     * wp1 is >= 5m away (above the 4m lookahead switch), the next leg segment is >= 4m (no micro-jog),
+     * and the bend at wp1 is >= 40 degrees.
+     */
+    public static String computeWalkTurnCue(double px, double pz, float playerYawDeg, int arrowIdx,
+                                            NavigationSession.Waypoint wp1, NavigationSession.Waypoint wp2) {
         if (wp1 == null || wp2 == null || wp1.isMetro() || wp2.isMetro()) return "";
+        if (wp1.legIndex != wp2.legIndex) return "";
+        // Arrow is not straight ahead: player must first turn toward wp1 per the arrow; never emit a conflicting cue.
+        if (arrowIdx != 4) return "";
         double d1 = wp1.distanceTo(px, pz);
-        if (d1 > 35.0 || d1 < 1.5) return "";
+        if (d1 > 35.0 || d1 < 5.0) return "";
+        double seg2 = Math.hypot(wp2.x - wp1.x, wp2.z - wp1.z);
+        if (seg2 < 4.0) return "";
         double a1 = Math.atan2(-(wp1.x - px), wp1.z - pz);
+        double rel1 = wrapDeg(Math.toDegrees(a1) - playerYawDeg);
+        if (Math.abs(rel1) > 35.0) return "";
         double a2 = Math.atan2(-(wp2.x - wp1.x), wp2.z - wp1.z);
         double diff = Math.toDegrees(Math.atan2(Math.sin(a2 - a1), Math.cos(a2 - a1)));
-        if (diff > 35.0) {
+        if (diff >= 40.0) {
             return I18n.tr("metronav.hud.turn_right_ahead", Math.round(d1));
-        } else if (diff < -35.0) {
+        } else if (diff <= -40.0) {
             return I18n.tr("metronav.hud.turn_left_ahead", Math.round(d1));
         }
         return "";
+    }
+
+    /** Shared lookahead aim point so arrow direction, box distance, and turn text never disagree. */
+    static NavigationSession.Waypoint computeWalkAim(NavigationSession session, NavigationSession.Waypoint target,
+                                                     double px, double pz) {
+        if (target == null) return null;
+        double dist = Math.hypot(target.x - px, target.z - pz);
+        if (dist < 4.0 && !target.isMetro() && session != null) {
+            int cur = session.currentIndex();
+            if (cur >= 0 && cur + 1 < session.waypointCount()) {
+                NavigationSession.Waypoint nextWp = session.waypointAt(cur + 1);
+                if (nextWp != null && !nextWp.isMetro() && nextWp.legIndex == target.legIndex) {
+                    double ndist = Math.hypot(nextWp.x - px, nextWp.z - pz);
+                    if (ndist >= 1.0) {
+                        return nextWp;
+                    }
+                }
+            }
+        }
+        return target;
     }
 
     private static double wrapDeg(double deg) {
@@ -830,31 +870,33 @@ public final class NavHud {
         return d;
     }
 
+    /** Computes discrete 8-way arrow index (0=back..4=straight..5=front-right..3=front-left) from player yaw & target. */
+    public static int computeRawArrowIndex(double px, double pz, float playerYawDeg, double tx, double tz) {
+        double dx = tx - px;
+        double dz = tz - pz;
+        if (Math.hypot(dx, dz) < 0.75) return 4;
+        double playerYawRad = Math.toRadians(playerYawDeg);
+        double targetAngle = Math.atan2(-dx, dz);
+        double relDeg = Math.toDegrees(Math.atan2(Math.sin(targetAngle - playerYawRad), Math.cos(targetAngle - playerYawRad)));
+        int idx = ((int) Math.floor((relDeg + 180.0 + 22.5) / 45.0)) % 8;
+        if (idx < 0) idx += 8;
+        return idx;
+    }
+
     private static int computeArrowIndex(Minecraft client, NavigationSession session, NavigationSession.Waypoint target) {
         double px = client.player.getX();
         double pz = client.player.getZ();
-        NavigationSession.Waypoint aim = target;
+        return computeArrowIndex(client, session, target, computeWalkAim(session, target, px, pz));
+    }
+
+    private static int computeArrowIndex(Minecraft client, NavigationSession session,
+                                         NavigationSession.Waypoint target, NavigationSession.Waypoint aim) {
+        double px = client.player.getX();
+        double pz = client.player.getZ();
+        if (aim == null) aim = target;
         double dx = aim.x - px;
         double dz = aim.z - pz;
         double dist = Math.hypot(dx, dz);
-
-        if (dist < 4.0 && !target.isMetro() && session != null) {
-            int cur = session.currentIndex();
-            if (cur >= 0 && cur + 1 < session.waypointCount()) {
-                NavigationSession.Waypoint nextWp = session.waypointAt(cur + 1);
-                if (nextWp != null && !nextWp.isMetro() && nextWp.legIndex == target.legIndex) {
-                    double ndx = nextWp.x - px;
-                    double ndz = nextWp.z - pz;
-                    double ndist = Math.hypot(ndx, ndz);
-                    if (ndist >= 1.0) {
-                        aim = nextWp;
-                        dx = ndx;
-                        dz = ndz;
-                        dist = ndist;
-                    }
-                }
-            }
-        }
 
         if (dist < 0.75) {
             return lastIdx >= 0 ? lastIdx : 4;

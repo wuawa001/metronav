@@ -398,5 +398,9 @@
   "metronav.marker.event_tag": "[事件] %s",
   "metronav.share.incoming": "收到分享: %s (%d, %d)",
   "metronav.share.btn_go": "一键导航",
-  "metronav.settings.mute_mtr_pa": "导航屏蔽MTR报站"
+  "metronav.settings.mute_mtr_pa": "导航屏蔽MTR报站",
+  "metronav.nav.drive_roadside_hint": "车道止于路边（距终点约 %dm），请下车步行",
+  "metronav.nav.drive_no_road_hint": "附近无连通车道，已断开车道引导，请下车步行",
+  "metronav.map.card.drive_roadside": "驾车 %dm · 路边止步（余 %dm 步行）",
+  "metronav.map.card.drive_no_road": "无连通车道 · 已断开请步行"
 }

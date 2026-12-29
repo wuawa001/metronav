@@ -291,18 +291,25 @@ public final class RoadGraph {
         public final boolean vehicle;
         /** 是否因终点超出已加载区块或封闭在建筑内而仅完成前沿避障段（需后续续算）。 */
         public final boolean partial;
+        /** 驾车模式下是否因终点位于草地/非道路区域而在路边提前断开（严禁拉斜线穿草地）。 */
+        public final boolean roadEndedEarly;
 
         Result(List<double[]> points, double rawLength, int visited, int spacing, boolean vehicle) {
-            this(points, rawLength, visited, spacing, vehicle, false);
+            this(points, rawLength, visited, spacing, vehicle, false, false);
         }
 
         Result(List<double[]> points, double rawLength, int visited, int spacing, boolean vehicle, boolean partial) {
+            this(points, rawLength, visited, spacing, vehicle, partial, false);
+        }
+
+        Result(List<double[]> points, double rawLength, int visited, int spacing, boolean vehicle, boolean partial, boolean roadEndedEarly) {
             this.points = points;
             this.rawLength = rawLength;
             this.visited = visited;
             this.spacing = spacing;
             this.vehicle = vehicle;
             this.partial = partial;
+            this.roadEndedEarly = roadEndedEarly;
         }
     }
 
@@ -435,20 +442,55 @@ public final class RoadGraph {
                 trace("attempt=" + attempt + " spacing=" + spacing + " -> null visited=" + w.visited);
                 continue;
             }
-            List<double[]> simplified = simplify(world, outcome.path, profile);
+            List<double[]> pathToSimplify = outcome.path;
+            boolean roadEndedEarly = false;
+            if (profile.vehicle) {
+                int lastRoadIdx = -1;
+                for (int ri = pathToSimplify.size() - 1; ri >= 0; ri--) {
+                    double[] rp = pathToSimplify.get(ri);
+                    if (world.isRoadSurface((int) Math.floor(rp[0]), (int) Math.floor(rp[1] - 0.05), (int) Math.floor(rp[2]))) {
+                        lastRoadIdx = ri;
+                        break;
+                    }
+                }
+                if (lastRoadIdx < 1) {
+                    // 整条路径都不在铺装道路上（全草地/无道路），不拉绿线穿草地
+                    trace("attempt=" + attempt + " drive path has <2 road nodes, rejecting off-road path");
+                    continue;
+                }
+                if (lastRoadIdx < pathToSimplify.size() - 1) {
+                    pathToSimplify = new ArrayList<>(pathToSimplify.subList(0, lastRoadIdx + 1));
+                    roadEndedEarly = true;
+                }
+            }
+            List<double[]> simplified = simplify(world, pathToSimplify, profile);
             List<double[]> points = resample(world, simplified, profile.vehicle ? 10.0 : 8.0, profile.height, profile.vehicle);
             if (outcome.appendDest) {
                 double[] tail = points.get(points.size() - 1);
                 if (Math.hypot(bx - tail[0], bz - tail[2]) > 1.5) {
-                    points.add(new double[]{bx, by, bz});
+                    if (!profile.vehicle) {
+                        points.add(new double[]{bx, by, bz});
+                    } else {
+                        boolean destOnRoad = world.isRoadSurface((int) Math.floor(bx), (int) Math.floor(by - 0.05), (int) Math.floor(bz));
+                        double[] destPt = new double[]{bx, by, bz};
+                        if (destOnRoad && clearLine(world, tail, destPt, profile)) {
+                            points.add(destPt);
+                        } else {
+                            roadEndedEarly = true;
+                        }
+                    }
                 }
             }
             if (points.size() < 2) {
                 continue;
             }
-            Result res = new Result(points, polyLength(outcome.path), w.visited, spacing, profile.vehicle, outcome.partial);
+            double[] finalTail = points.get(points.size() - 1);
+            if (profile.vehicle && Math.hypot(bx - finalTail[0], bz - finalTail[2]) > 6.0) {
+                roadEndedEarly = true;
+            }
+            Result res = new Result(points, polyLength(pathToSimplify), w.visited, spacing, profile.vehicle, outcome.partial, roadEndedEarly);
             if (!outcome.partial) {
-                trace("ok full spacing=" + spacing + " pts=" + points.size() + " visited=" + w.visited);
+                trace("ok full spacing=" + spacing + " pts=" + points.size() + " visited=" + w.visited + " roadEndedEarly=" + roadEndedEarly);
                 return res;
             }
             if (bestPartial == null) {
@@ -549,7 +591,9 @@ public final class RoadGraph {
             return null;
         }
         boolean hasFarTail = handoffIdx < mapPts.size() - 1;
-        return new Result(stitched, polyLength(stitched), visited, 4, true, hasFarTail);
+        double[] lastStitched = stitched.get(stitched.size() - 1);
+        boolean endedEarly = Math.hypot(bx - lastStitched[0], bz - lastStitched[2]) > 6.0;
+        return new Result(stitched, polyLength(stitched), visited, 4, true, hasFarTail, endedEarly);
     }
 
     private static boolean isMapGrass(int abgr) {
@@ -1068,12 +1112,31 @@ public final class RoadGraph {
                 ordered.add(p);
             }
         }
+        // 截断终点处的草坪/绿化带尾段，贴着最后一个道路/非草地节点止步，严禁拉斜线穿草地
+        int lastNonGrass = -1;
+        for (int i = ordered.size() - 1; i >= 0; i--) {
+            double[] p = ordered.get(i);
+            if (!isMapGrass(px.sampleABGR((int) Math.floor(p[0]), (int) Math.floor(p[2])))) {
+                lastNonGrass = i;
+                break;
+            }
+        }
+        if (lastNonGrass < 1) {
+            return null;
+        }
+        if (lastNonGrass < ordered.size() - 1) {
+            ordered = new ArrayList<>(ordered.subList(0, lastNonGrass + 1));
+        }
         double[] tail = ordered.get(ordered.size() - 1);
-        if (Math.hypot(bx - tail[0], bz - tail[2]) > 1.0) {
-            ordered.add(new double[]{bx, hasHeights ? tail[1] : by, bz});
+        boolean destGrass = isMapGrass(px.sampleABGR((int) Math.floor(bx), (int) Math.floor(bz)));
+        if (!destGrass && Math.hypot(bx - tail[0], bz - tail[2]) > 1.0) {
+            double[] destPt = new double[]{bx, hasHeights ? tail[1] : by, bz};
+            if (mapClearLine(px, tail, destPt, true, hasHeights)) {
+                ordered.add(destPt);
+            }
         }
 
-        // 沿高度连续且不跨草坪/建筑的道路化简并每 12 格重采样
+        // 沿高度连续且不跨草坪/建筑的道路化简并每 12 格重采样（绝不因 bGrass 关闭 avoidGrass）
         List<double[]> simp = new ArrayList<>();
         simp.add(ordered.get(0));
         int idx = 0;
@@ -1085,7 +1148,10 @@ public final class RoadGraph {
             for (int j = lim; j > idx + 1; j--) {
                 double[] bPt = ordered.get(j);
                 boolean bGrass = isMapGrass(px.sampleABGR((int) Math.floor(bPt[0]), (int) Math.floor(bPt[2])));
-                if (mapClearLine(px, aPt, bPt, !aGrass && !bGrass, hasHeights)) {
+                if (!aGrass && bGrass) {
+                    continue;
+                }
+                if (mapClearLine(px, aPt, bPt, !aGrass, hasHeights)) {
                     best = j;
                     break;
                 }
@@ -1811,9 +1877,9 @@ public final class RoadGraph {
         double maxAllowedY = Math.max(a[1], b[1]) + 0.35;
         // 驾车用 1.25 格半宽确保不擦碰路灯/护栏；步行用 0.42 格半宽确保不擦碰墙角
         double half = profile.vehicle ? 1.25 : 0.42;
+        // 驾车模式起点在路面上时全程禁止拉斜线离开路面（绝不因终点在草地上而放行穿草坪）
         boolean stayOnRoad = profile.vehicle
-                && world.isRoadSurface((int) Math.floor(a[0]), (int) Math.floor(a[1] - 0.05), (int) Math.floor(a[2]))
-                && world.isRoadSurface((int) Math.floor(b[0]), (int) Math.floor(b[1] - 0.05), (int) Math.floor(b[2]));
+                && world.isRoadSurface((int) Math.floor(a[0]), (int) Math.floor(a[1] - 0.05), (int) Math.floor(a[2]));
         for (int s = 1; s <= steps; s++) {
             double t = (double) s / steps;
             double xf = a[0] + dx * t;

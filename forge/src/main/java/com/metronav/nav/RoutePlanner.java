@@ -2,6 +2,7 @@ package com.metronav.nav;
 
 import com.metronav.I18n;
 import com.metronav.MetroNavConfig;
+import com.metronav.map.MapPlaceStore;
 import net.minecraft.client.multiplayer.ClientLevel;
 
 import java.util.ArrayList;
@@ -39,6 +40,10 @@ public final class RoutePlanner {
          *  与 points 严格分离，避免影响导航航点数与乘车停站计数。 */
         public final List<double[]> trackPoints = new ArrayList<>();
         public final List<String> stationNames = new ArrayList<>();
+        /** 驾车段是否在路边/无道路处提前断开（严禁拉斜线穿草地）。 */
+        public boolean roadDisconnected = false;
+        /** 驾车段断开点距实际目标点的剩余距离（米）。 */
+        public double roadGapMeters = 0.0;
 
         public boolean isMetro() {
             return kind == METRO;
@@ -96,6 +101,17 @@ public final class RoutePlanner {
                 }
             }
             return sum;
+        }
+
+        /** 统一总里程口径：严格等于各展示路段 leg.distance 之和，杜绝总计与分段不自洽。 */
+        public void recomputeTotalDistance() {
+            double sum = 0.0;
+            for (Leg l : legs) {
+                if (l != null && Double.isFinite(l.distance) && l.distance > 0.0) {
+                    sum += l.distance;
+                }
+            }
+            this.totalDistance = sum;
         }
 
         public String routeSignature() {
@@ -394,9 +410,7 @@ public final class RoutePlanner {
         if (curLeg != null && curLeg.stationIds.size() >= 2) {
             finishLeg(index, routeList, routeIndexById, curLeg, plan);
         }
-        for (Leg leg : plan.legs) {
-            plan.totalDistance += leg.distance;
-        }
+        plan.recomputeTotalDistance();
         plan.unreachable = false;
         plan.estSeconds = goal.realCost;
         RailwayIndex.StationNode d = index.stations.get(destId);
@@ -525,24 +539,122 @@ public final class RoutePlanner {
         out.add(pt);
     }
 
-    /** 查找距离 (x, z) 在 maxRadius 格内最近的至多 limit 个车站（按水平距离升序）。 */
+    private static final double STATION_ACCESS_CLAMP = 120.0;
+    private static final String[] ENTRANCE_KEYWORDS = {"口", "入口", "出口", "进站", "出站", "exit", "entrance"};
+
+    /**
+     * 解析车站出入口接入点（三级降级策略，避免步行距离按大站站台中心多算 100~200m）：
+     * <ol>
+     *   <li>优先匹配 {@link MapPlaceStore} 中带车站名与出入口关键词（如“城东A口/入口”）且在站区 220m 内的标注点；</li>
+     *   <li>次选使用 MTR 站区包围盒（按 ±120m 钳位）最近边界点（玩家已在站区内时返回当前位置，步行距离为 0）；</li>
+     *   <li>若无入口标注且站区无有效包围盒，回退到车站中心坐标 (sn.x, sn.y, sn.z)。</li>
+     * </ol>
+     */
+    public static double[] stationAccessPoint(RailwayIndex.StationNode sn, double fromX, double fromY, double fromZ) {
+        List<MapPlaceStore.Place> places = Collections.emptyList();
+        try {
+            places = MapPlaceStore.get().all();
+        } catch (Throwable ignored) {
+        }
+        return stationAccessPoint(sn, fromX, fromY, fromZ, places);
+    }
+
+    public static double[] stationAccessPoint(RailwayIndex.StationNode sn, double fromX, double fromY, double fromZ,
+                                              List<MapPlaceStore.Place> places) {
+        if (sn == null) {
+            return new double[]{fromX, fromY, fromZ};
+        }
+        double cMinX = Math.max(sn.minX, sn.x - STATION_ACCESS_CLAMP);
+        double cMaxX = Math.min(sn.maxX, sn.x + STATION_ACCESS_CLAMP);
+        double cMinZ = Math.max(sn.minZ, sn.z - STATION_ACCESS_CLAMP);
+        double cMaxZ = Math.min(sn.maxZ, sn.z + STATION_ACCESS_CLAMP);
+        boolean validBox = (cMaxX - cMinX >= 4.0) || (cMaxZ - cMinZ >= 4.0);
+        if (cMinX > cMaxX) {
+            cMinX = sn.x;
+            cMaxX = sn.x;
+        }
+        if (cMinZ > cMaxZ) {
+            cMinZ = sn.z;
+            cMaxZ = sn.z;
+        }
+
+        // Tier 1: Explicit station entrance pin in MapPlaceStore (e.g. "城东A口", "城东入口")
+        if (places != null && !places.isEmpty() && sn.name != null && !sn.name.isEmpty()) {
+            String baseName = sn.name.trim().toLowerCase(java.util.Locale.ROOT);
+            if (baseName.endsWith("站") && baseName.length() > 1) {
+                baseName = baseName.substring(0, baseName.length() - 1);
+            }
+            MapPlaceStore.Place bestPin = null;
+            double bestDist = Double.MAX_VALUE;
+            for (MapPlaceStore.Place p : places) {
+                if (p == null || p.name == null) continue;
+                String pn = p.name.trim().toLowerCase(java.util.Locale.ROOT);
+                if (!pn.contains(baseName)) continue;
+                boolean hasKw = false;
+                for (String kw : ENTRANCE_KEYWORDS) {
+                    if (pn.contains(kw)) {
+                        hasKw = true;
+                        break;
+                    }
+                }
+                if (!hasKw) continue;
+                double boxDx = Math.max(0.0, Math.max(cMinX - p.x, p.x - cMaxX));
+                double boxDz = Math.max(0.0, Math.max(cMinZ - p.z, p.z - cMaxZ));
+                if (Math.hypot(boxDx, boxDz) > 220.0) continue;
+                double d = Math.hypot(p.x - fromX, p.z - fromZ);
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestPin = p;
+                }
+            }
+            if (bestPin != null) {
+                return new double[]{bestPin.x, sn.y, bestPin.z};
+            }
+        }
+
+        // Tier 2: Station footprint boundary (0m if already inside; 1.5m inset from nearest edge if outside)
+        if (validBox) {
+            if (fromX >= cMinX - 0.5 && fromX <= cMaxX + 0.5 && fromZ >= cMinZ - 0.5 && fromZ <= cMaxZ + 0.5) {
+                return new double[]{fromX, sn.y, fromZ};
+            }
+            double bx = Math.max(cMinX, Math.min(cMaxX, fromX));
+            double bz = Math.max(cMinZ, Math.min(cMaxZ, fromZ));
+            double toCx = sn.x - bx;
+            double toCz = sn.z - bz;
+            double toCLen = Math.hypot(toCx, toCz);
+            if (toCLen > 2.0) {
+                double inset = Math.min(1.5, toCLen * 0.25);
+                bx += (toCx / toCLen) * inset;
+                bz += (toCz / toCLen) * inset;
+            }
+            return new double[]{bx, sn.y, bz};
+        }
+
+        // Tier 3: Fallback to station center
+        return new double[]{sn.x, sn.y, sn.z};
+    }
+
+    private static double stationAccessDistXZ(RailwayIndex.StationNode sn, double fromX, double fromZ) {
+        double[] ap = stationAccessPoint(sn, fromX, sn.y, fromZ);
+        return Math.hypot(ap[0] - fromX, ap[2] - fromZ);
+    }
+
+    /** 查找距离 (x, z) 在 maxRadius 格内最近的至多 limit 个车站（按出入口/边界水平距离升序）。 */
     private static List<RailwayIndex.StationNode> nearestStations(RailwayIndex index, double x, double z,
                                                                   double maxRadius, int limit) {
         List<RailwayIndex.StationNode> list = new ArrayList<>();
         if (index == null || index.stations.isEmpty()) {
             return list;
         }
-        double r2 = maxRadius * maxRadius;
+        Map<Long, Double> dists = new HashMap<>();
         for (RailwayIndex.StationNode sn : index.stations.values()) {
-            double dx = sn.x - x;
-            double dz = sn.z - z;
-            if (dx * dx + dz * dz <= r2) {
+            double d = stationAccessDistXZ(sn, x, z);
+            if (d <= maxRadius) {
                 list.add(sn);
+                dists.put(sn.id, d);
             }
         }
-        list.sort((a, b) -> Double.compare(
-                (a.x - x) * (a.x - x) + (a.z - z) * (a.z - z),
-                (b.x - x) * (b.x - x) + (b.z - z) * (b.z - z)));
+        list.sort(Comparator.comparingDouble(a -> dists.getOrDefault(a.id, Double.MAX_VALUE)));
         if (list.size() > limit) {
             return new ArrayList<>(list.subList(0, limit));
         }
@@ -566,14 +678,26 @@ public final class RoutePlanner {
         }
     }
 
+    private static final class DrivePathEntry {
+        final List<double[]> points;
+        final boolean disconnected;
+        final double gapMeters;
+
+        DrivePathEntry(List<double[]> points, boolean disconnected, double gapMeters) {
+            this.points = points;
+            this.disconnected = disconnected;
+            this.gapMeters = gapMeters;
+        }
+    }
+
     /** Shared road-path cache between planMixed and planMixedAlternatives to eliminate duplicate searches (R4). */
     private static final class MixedContext {
         Plan primary;
         Plan pureDirectPlan; // pure walk or pure drive plan computed during primary evaluation
         final Map<Long, List<double[]>> oWalkCache = new HashMap<>();
         final Map<Long, List<double[]>> dWalkCache = new HashMap<>();
-        final Map<Long, List<double[]>> oDriveCache = new HashMap<>();
-        final Map<Long, List<double[]>> dDriveCache = new HashMap<>();
+        final Map<Long, DrivePathEntry> oDriveCache = new HashMap<>();
+        final Map<Long, DrivePathEntry> dDriveCache = new HashMap<>();
         final Map<String, Plan> metroCache = new HashMap<>();
     }
 
@@ -602,12 +726,12 @@ public final class RoutePlanner {
         long penKey = Math.round(searchTransferPenalty);
         List<MetroCandidate> all = new ArrayList<>();
         for (RailwayIndex.StationNode o : origins) {
-            double d1 = Math.hypot(o.x - px, o.z - pz);
+            double d1 = stationAccessDistXZ(o, px, pz);
             for (RailwayIndex.StationNode d : dests) {
                 if (o.id == d.id) {
                     continue;
                 }
-                double d2 = Math.hypot(dx - d.x, dz - d.z);
+                double d2 = stationAccessDistXZ(d, dx, dz);
                 Plan mp;
                 if (metroCache != null) {
                     String ck = o.id + ">" + d.id + "@" + penKey;
@@ -655,13 +779,14 @@ public final class RoutePlanner {
             return null;
         }
         double walkSpeed = Math.max(0.5, cfg.walkSpeedMps);
+        double[] oAccess = stationAccessPoint(mc.origin, px, py, pz);
+        double[] dAccess = stationAccessPoint(mc.dest, dx, dy, dz);
         List<double[]> w1 = originWalkCache.computeIfAbsent(mc.origin.id,
-                id -> WalkPlanner.path(level, px, py, pz, mc.origin.x, mc.origin.y, mc.origin.z));
+                id -> WalkPlanner.path(level, px, py, pz, oAccess[0], oAccess[1], oAccess[2]));
         List<double[]> w2 = destWalkCache.computeIfAbsent(mc.dest.id,
-                id -> WalkPlanner.path(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz));
+                id -> WalkPlanner.path(level, dAccess[0], dAccess[1], dAccess[2], dx, dy, dz));
         double w1d = WalkPlanner.pathLength(w1);
         double w2d = WalkPlanner.pathLength(w2);
-        double totalSec = mc.metro.estSeconds + (w1d + w2d) / walkSpeed;
 
         Plan p = new Plan();
         p.unreachable = false;
@@ -673,6 +798,7 @@ public final class RoutePlanner {
             p.destinationName = exactDestStation.name;
             p.destStationId = exactDestStation.id;
         }
+        double includedWalk = 0.0;
         if (w1.size() >= 2 && w1d >= 6.0) {
             Leg wl = new Leg();
             wl.kind = WALK;
@@ -682,6 +808,7 @@ public final class RoutePlanner {
             wl.points.addAll(w1);
             wl.distance = w1d;
             p.legs.add(wl);
+            includedWalk += w1d;
         }
         p.legs.addAll(mc.metro.legs);
         if (w2.size() >= 2 && w2d >= 6.0) {
@@ -693,10 +820,11 @@ public final class RoutePlanner {
             wl2.points.addAll(w2);
             wl2.distance = w2d;
             p.legs.add(wl2);
+            includedWalk += w2d;
         }
         p.walkTransferMeters = mc.metro.walkTransferMeters;
-        p.estSeconds = totalSec;
-        p.totalDistance = mc.metro.totalDistance + w1d + w2d;
+        p.estSeconds = mc.metro.estSeconds + includedWalk / walkSpeed;
+        p.recomputeTotalDistance();
         return p;
     }
 
@@ -899,22 +1027,42 @@ public final class RoutePlanner {
         return false;
     }
 
+    private static DrivePathEntry computeDriveEntry(ClientLevel level, double ax, double ay, double az,
+                                                      double bx, double by, double bz) {
+        List<double[]> pts = WalkPlanner.drivePath(level, ax, ay, az, bx, by, bz);
+        return new DrivePathEntry(pts, WalkPlanner.lastDriveDisconnected(), WalkPlanner.lastDriveGapMeters());
+    }
+
     private static Plan assembleDriveMetroPlan(ClientLevel level, double px, double py, double pz,
                                                double dx, double dy, double dz,
                                                MetroCandidate mc, RailwayIndex.StationNode exactDestStation,
                                                MetroNavConfig cfg, String strategyKey,
-                                               Map<Long, List<double[]>> oDriveCache,
-                                               Map<Long, List<double[]>> dDriveCache,
+                                               Map<Long, DrivePathEntry> oDriveCache,
+                                               Map<Long, DrivePathEntry> dDriveCache,
                                                Map<Long, List<double[]>> dWalkCache) {
         if (mc == null || mc.metro == null || mc.metro.legs.isEmpty()) return null;
         double driveSpeed = Math.max(4.0, cfg.driveSpeedMps);
-        List<double[]> d1Pts = oDriveCache.computeIfAbsent(mc.origin.id,
-                id -> WalkPlanner.drivePath(level, px, py, pz, mc.origin.x, mc.origin.y, mc.origin.z));
+        double[] oAccess = stationAccessPoint(mc.origin, px, py, pz);
+        double[] dAccess = stationAccessPoint(mc.dest, dx, dy, dz);
+        DrivePathEntry d1Entry = oDriveCache.computeIfAbsent(mc.origin.id,
+                id -> computeDriveEntry(level, px, py, pz, oAccess[0], oAccess[1], oAccess[2]));
+        List<double[]> d1Pts = d1Entry.points;
         double d1Dist = WalkPlanner.pathLength(d1Pts);
-        boolean lastWalk = Math.hypot(dx - mc.dest.x, dz - mc.dest.z) <= 45.0;
-        List<double[]> d2Pts = lastWalk
-                ? dWalkCache.computeIfAbsent(mc.dest.id, id -> WalkPlanner.path(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz))
-                : dDriveCache.computeIfAbsent(mc.dest.id, id -> WalkPlanner.drivePath(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz));
+        double destAccessGap = Math.hypot(dx - dAccess[0], dz - dAccess[2]);
+        boolean lastWalk = destAccessGap <= 45.0;
+        List<double[]> d2Pts;
+        boolean d2Disconnected = false;
+        double d2Gap = 0.0;
+        if (lastWalk) {
+            d2Pts = dWalkCache.computeIfAbsent(mc.dest.id,
+                    id -> WalkPlanner.path(level, dAccess[0], dAccess[1], dAccess[2], dx, dy, dz));
+        } else {
+            DrivePathEntry d2Entry = dDriveCache.computeIfAbsent(mc.dest.id,
+                    id -> computeDriveEntry(level, dAccess[0], dAccess[1], dAccess[2], dx, dy, dz));
+            d2Pts = d2Entry.points;
+            d2Disconnected = d2Entry.disconnected;
+            d2Gap = d2Entry.gapMeters;
+        }
         double d2Dist = WalkPlanner.pathLength(d2Pts);
         double egressSpeed = lastWalk ? Math.max(2.0, cfg.walkSpeedMps) : driveSpeed;
 
@@ -928,6 +1076,7 @@ public final class RoutePlanner {
             pr.destinationName = exactDestStation.name;
             pr.destStationId = exactDestStation.id;
         }
+        double extraSec = 0.0;
         if (d1Pts.size() >= 2 && d1Dist >= 8.0) {
             Leg l1 = new Leg();
             l1.kind = DRIVE;
@@ -936,10 +1085,13 @@ public final class RoutePlanner {
             l1.speed = driveSpeed;
             l1.points.addAll(d1Pts);
             l1.distance = d1Dist;
+            l1.roadDisconnected = d1Entry.disconnected;
+            l1.roadGapMeters = d1Entry.gapMeters;
             pr.legs.add(l1);
+            extraSec += d1Dist / driveSpeed;
         }
         pr.legs.addAll(mc.metro.legs);
-        if (d2Pts.size() >= 2 && d2Dist >= 8.0) {
+        if ((d2Pts.size() >= 2 && d2Dist >= 8.0) || (!lastWalk && d2Disconnected && destAccessGap >= 8.0)) {
             Leg l2 = new Leg();
             l2.kind = lastWalk ? WALK : DRIVE;
             l2.name = I18n.tr(lastWalk ? "metronav.plan.walk_to_dest" : "metronav.plan.drive_to_dest");
@@ -947,10 +1099,13 @@ public final class RoutePlanner {
             l2.speed = egressSpeed;
             l2.points.addAll(d2Pts);
             l2.distance = d2Dist;
+            l2.roadDisconnected = d2Disconnected;
+            l2.roadGapMeters = d2Gap;
             pr.legs.add(l2);
+            extraSec += d2Dist / egressSpeed;
         }
-        pr.estSeconds = mc.metro.estSeconds + d1Dist / driveSpeed + d2Dist / egressSpeed;
-        pr.totalDistance = mc.metro.totalDistance + d1Dist + d2Dist;
+        pr.estSeconds = mc.metro.estSeconds + extraSec;
+        pr.recomputeTotalDistance();
         return pr;
     }
 
@@ -982,9 +1137,11 @@ public final class RoutePlanner {
         if (cfg.driveMode) {
             List<double[]> drivePts = WalkPlanner.drivePath(level, px, py, pz, dx, dy, dz);
             RoadGraph.Result driveRoad = WalkPlanner.lastRoad();
+            boolean driveDisconnected = WalkPlanner.lastDriveDisconnected();
+            double driveGap = WalkPlanner.lastDriveGapMeters();
             double driveDist = WalkPlanner.pathLength(drivePts);
             double driveSpeed = Math.max(4.0, cfg.driveSpeedMps);
-            double driveSec = driveDist / driveSpeed;
+            double driveSec = driveDist / driveSpeed + (driveDisconnected ? driveGap / Math.max(2.0, cfg.walkSpeedMps) : 0.0);
 
             Plan pureDrive = new Plan();
             pureDrive.unreachable = false;
@@ -1004,12 +1161,20 @@ public final class RoutePlanner {
             dl.speed = driveSpeed;
             dl.points.addAll(drivePts);
             dl.distance = driveDist;
+            dl.roadDisconnected = driveDisconnected;
+            dl.roadGapMeters = driveGap;
             pureDrive.legs.add(dl);
             pureDrive.estSeconds = driveSec;
-            pureDrive.totalDistance = driveDist;
-            pureDrive.decisionNote = pureDrive.viaRoads
-                    ? I18n.tr(driveRoad.vehicle ? "metronav.plan.wide_road" : "metronav.plan.road_avoid", NavText.distance(driveDist))
-                    : I18n.tr("metronav.plan.beyond_loaded");
+            pureDrive.recomputeTotalDistance();
+            if (driveDisconnected) {
+                pureDrive.decisionNote = drivePts.size() >= 2
+                        ? I18n.tr("metronav.nav.drive_roadside_hint", Math.round(driveGap))
+                        : I18n.tr("metronav.nav.drive_no_road_hint");
+            } else {
+                pureDrive.decisionNote = pureDrive.viaRoads
+                        ? I18n.tr(driveRoad.vehicle ? "metronav.plan.wide_road" : "metronav.plan.road_avoid", NavText.distance(driveDist))
+                        : I18n.tr("metronav.plan.beyond_loaded");
+            }
             ctx.pureDirectPlan = pureDrive;
 
             if (directDist >= 220.0) {
@@ -1039,20 +1204,30 @@ public final class RoutePlanner {
             return ctx;
         }
 
-        List<double[]> walkPts = WalkPlanner.path(level, px, py, pz, dx, dy, dz);
+        // 目的地恰好是车站中心时，纯步行目标点对齐到车站出入口/边界，避免多算站内 100~200m
+        double walkTargetX = dx;
+        double walkTargetY = dy;
+        double walkTargetZ = dz;
+        if (exactDestStation != null && Math.hypot(dx - exactDestStation.x, dz - exactDestStation.z) <= 8.0) {
+            double[] stAccess = stationAccessPoint(exactDestStation, px, py, pz);
+            walkTargetX = stAccess[0];
+            walkTargetY = stAccess[1];
+            walkTargetZ = stAccess[2];
+        }
+        List<double[]> walkPts = WalkPlanner.path(level, px, py, pz, walkTargetX, walkTargetY, walkTargetZ);
         RoadGraph.Result walkRoad = WalkPlanner.lastRoad();
         plan.viaRoads = walkRoad != null;
         double walkDist = WalkPlanner.pathLength(walkPts);
-        plan.roadExtraMeters = walkDist0(walkDist, px, pz, dx, dz, walkRoad);
+        plan.roadExtraMeters = walkDist0(walkDist, px, pz, walkTargetX, walkTargetZ, walkRoad);
         double walkSpeed = Math.max(0.5, cfg.walkSpeedMps);
         double walkSec = walkDist / walkSpeed;
 
         // Cache reusable pure-walk plan for R1/R4
         Plan pureWalk = new Plan();
         pureWalk.unreachable = false;
-        pureWalk.destX = dx;
-        pureWalk.destY = dy;
-        pureWalk.destZ = dz;
+        pureWalk.destX = walkTargetX;
+        pureWalk.destY = walkTargetY;
+        pureWalk.destZ = walkTargetZ;
         if (exactDestStation != null) {
             pureWalk.destinationName = exactDestStation.name;
             pureWalk.destStationId = exactDestStation.id;
@@ -1061,14 +1236,16 @@ public final class RoutePlanner {
         pureWalk.roadExtraMeters = plan.roadExtraMeters;
         Leg pwl = new Leg();
         pwl.kind = WALK;
-        pwl.name = I18n.tr("metronav.plan.walk_towards_dest");
+        pwl.name = exactDestStation != null
+                ? I18n.tr("metronav.plan.walk_to", exactDestStation.name)
+                : I18n.tr("metronav.plan.walk_towards_dest");
         pwl.color = WALK_COLOR;
         pwl.speed = cfg.walkSpeedMps;
         pwl.points.addAll(walkPts);
         pwl.distance = walkDist;
         pureWalk.legs.add(pwl);
         pureWalk.estSeconds = walkSec;
-        pureWalk.totalDistance = walkDist;
+        pureWalk.recomputeTotalDistance();
         ctx.pureDirectPlan = pureWalk;
 
         MetroCandidate mc = bestMetroCandidate(index, px, pz, dx, dz, walkSpeed, cfg, ctx.metroCache);
@@ -1080,14 +1257,17 @@ public final class RoutePlanner {
         Plan metro = null;
         double metroTotalSec = Double.MAX_VALUE;
         if (mc != null) {
-            w1 = WalkPlanner.path(level, px, py, pz, mc.origin.x, mc.origin.y, mc.origin.z);
-            w2 = WalkPlanner.path(level, mc.dest.x, mc.dest.y, mc.dest.z, dx, dy, dz);
+            double[] oAccess = stationAccessPoint(mc.origin, px, py, pz);
+            double[] dAccess = stationAccessPoint(mc.dest, dx, dy, dz);
+            w1 = WalkPlanner.path(level, px, py, pz, oAccess[0], oAccess[1], oAccess[2]);
+            w2 = WalkPlanner.path(level, dAccess[0], dAccess[1], dAccess[2], dx, dy, dz);
             // R4: Seed caches so planMixedAlternatives never recomputes these walks
             ctx.oWalkCache.put(mc.origin.id, w1);
             ctx.dWalkCache.put(mc.dest.id, w2);
             double w1d = WalkPlanner.pathLength(w1);
             double w2d = WalkPlanner.pathLength(w2);
-            metroTotalSec = mc.metro.estSeconds + (w1d + w2d) / walkSpeed;
+            double incWalk = (w1.size() >= 2 && w1d >= 6.0 ? w1d : 0.0) + (w2.size() >= 2 && w2d >= 6.0 ? w2d : 0.0);
+            metroTotalSec = mc.metro.estSeconds + incWalk / walkSpeed;
             metro = mc.metro;
         }
 
@@ -1144,7 +1324,7 @@ public final class RoutePlanner {
             }
             plan.walkTransferMeters = metro.walkTransferMeters;
             plan.estSeconds = metroTotalSec;
-            plan.totalDistance = metro.totalDistance + w1d + w2d;
+            plan.recomputeTotalDistance();
             ctx.primary = plan;
         } else {
             ctx.primary = pureWalk;

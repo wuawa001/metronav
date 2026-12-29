@@ -462,7 +462,7 @@ public final class Map3DBuildings {
     public static void render(GuiGraphics ctx, double viewCX, double viewCZ,
                               double zoomX, double zoomZ, double mapTilt,
                               int mapCX, int mapCY, int screenW, int screenH, int topBar) {
-        if (mapTilt <= 0.02 || zoomX < 0.12 || zoomZ <= 0.01) {
+        if (mapTilt <= 0.02 || zoomX < 0.20 || zoomZ <= 0.01) {
             return;
         }
         Minecraft client = Minecraft.getInstance();
@@ -474,7 +474,7 @@ public final class Map3DBuildings {
             resetForLevel(lid);
         }
 
-        double zoomFade = Math.max(0.0, Math.min(1.0, (zoomX - 0.12) / 0.13));
+        double zoomFade = Math.max(0.0, Math.min(1.0, (zoomX - 0.20) / 0.14));
         double effect = mapTilt * zoomFade;
         if (effect <= 0.02) {
             return;
