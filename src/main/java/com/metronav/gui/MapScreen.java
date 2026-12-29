@@ -110,7 +110,15 @@ public class MapScreen extends Screen {
         }
     }
 
-    private static PersistedState persistedState = null;
+    /** 按世界+维度分槽的持久化映射（上限 8 槽），断线空 key 绝不覆写，跨维度（如下界）互不覆盖。 */
+    private static final int MAX_PERSISTED_SLOTS = 8;
+    private static final Map<String, PersistedState> PERSISTED_BY_WORLD =
+            new LinkedHashMap<String, PersistedState>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, PersistedState> eldest) {
+                    return size() > MAX_PERSISTED_SLOTS;
+                }
+            };
 
     /** 跨开关地图复用的线网索引与线路列表缓存（相同世界/代次/指纹时按 N 零耗时复用）。 */
     private static String cachedNetWorldKey = "";
@@ -121,25 +129,44 @@ public class MapScreen extends Screen {
     private static Map<Long, String> cachedNetRouteIdToLineKey = null;
     private static Map<Long, String> cachedNetRouteDisplayNames = null;
 
-    public static void savePersistedSnapshot(PersistedState state) {
-        persistedState = state;
+    public static synchronized void savePersistedSnapshot(PersistedState state) {
+        if (state == null || state.worldKey == null || state.worldKey.isEmpty()) {
+            return;
+        }
+        PERSISTED_BY_WORLD.put(state.worldKey, state);
     }
 
-    public static PersistedState getPersistedSnapshot(String worldKey) {
-        if (persistedState == null) return null;
-        String wk = worldKey == null ? "" : worldKey;
-        return persistedState.worldKey.equals(wk) ? persistedState : null;
+    public static synchronized PersistedState getPersistedSnapshot(String worldKey) {
+        if (worldKey == null || worldKey.isEmpty()) {
+            return null;
+        }
+        return PERSISTED_BY_WORLD.get(worldKey);
     }
 
-    public static void clearPersistedState() {
-        persistedState = null;
+    public static synchronized void clearPersistedState(String worldKey) {
+        if (worldKey == null || worldKey.isEmpty()) {
+            return;
+        }
+        PERSISTED_BY_WORLD.remove(worldKey);
+    }
+
+    public static synchronized void clearPersistedState() {
+        PERSISTED_BY_WORLD.clear();
+    }
+
+    public static synchronized int persistedSlotCount() {
+        return PERSISTED_BY_WORLD.size();
     }
 
     private static String currentWorldKey(Minecraft client) {
+        if (client == null || client.level == null) {
+            return "";
+        }
         try {
-            return WorldIdentity.computeWorldKey(client);
+            String wk = WorldIdentity.computeWorldKey(client);
+            return wk == null ? "" : wk;
         } catch (Throwable ignored) {
-            return "default";
+            return "";
         }
     }
 
@@ -431,7 +458,11 @@ public class MapScreen extends Screen {
     private void saveCurrentPersistedState() {
         Minecraft client = Minecraft.getInstance();
         String worldKey = currentWorldKey(client);
-        persistedState = new PersistedState(
+        // 断线或卸载世界时 client.level 为 null、worldKey 为空，严禁覆写有效快照
+        if (worldKey.isEmpty()) {
+            return;
+        }
+        savePersistedSnapshot(new PersistedState(
                 worldKey,
                 this.searchQuery,
                 this.destPos,
@@ -448,7 +479,7 @@ public class MapScreen extends Screen {
                 this.zoom,
                 this.follow,
                 this.filteredLineKeys
-        );
+        ));
     }
 
     private void restorePersistedState(String worldKey) {
@@ -1179,7 +1210,10 @@ public class MapScreen extends Screen {
         if (this.searchBox != null) {
             this.searchBox.setValue("");
         }
-        clearPersistedState();
+        String wk = currentWorldKey(Minecraft.getInstance());
+        if (!wk.isEmpty()) {
+            clearPersistedState(wk);
+        }
         NavigationSession.get().stop();
         this.statusText = I18n.tr("metronav.map.status.cleared");
     }
@@ -3970,6 +4004,10 @@ public class MapScreen extends Screen {
             String kpiLine1 = I18n.tr("metronav.map.card.kpi1", NavText.duration(remSec), NavTheme.formatEtaClock(remSec));
             String xferText = transfers == 0 ? I18n.tr("metronav.common.direct") : I18n.tr("metronav.common.transfers", transfers);
             String kpiLine2 = I18n.tr("metronav.map.card.kpi2", NavText.distance(remDist), xferText);
+            double walkGap = activePlan.disconnectedWalkGapMeters();
+            if (walkGap >= 1.0) {
+                kpiLine2 = kpiLine2 + I18n.tr("metronav.map.card.kpi_gap", Math.round(walkGap));
+            }
             NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, kpiLine1, cardW - 16), cardX + 8, cardY + 25, NavTheme.textGreen());
             NavTheme.drawText(ctx, this.font, NavTheme.truncate(this.font, kpiLine2, cardW - 16), cardX + 8, cardY + 37, NavTheme.textSecondary());
 

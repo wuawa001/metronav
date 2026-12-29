@@ -402,5 +402,6 @@
   "metronav.nav.drive_roadside_hint": "Road ends at curb (~%dm to dest); walk from here",
   "metronav.nav.drive_no_road_hint": "No connected road nearby; drive guidance paused, walk instead",
   "metronav.map.card.drive_roadside": "Drive %dm · Curb drop-off (%dm walk)",
-  "metronav.map.card.drive_no_road": "No road access · Walk instead"
+  "metronav.map.card.drive_no_road": "No road access · Walk instead",
+  "metronav.map.card.kpi_gap": " + ~%dm walk"
 }

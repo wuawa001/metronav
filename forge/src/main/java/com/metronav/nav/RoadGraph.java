@@ -913,6 +913,13 @@ public final class RoadGraph {
         long deadline = System.nanoTime() + 240_000_000L;
         int expanded = 0;
         int foundIdx = -1;
+        // 宏观驾车硬禁穿草地：仅允许起点本身在草坪边缘时于 12m 脱困半径内驶出上路，一旦上路严禁再进草地；
+        // 终点位于草地时追踪距目标最近的合法路面节点 bestRoadIdx，于路边止步断开。
+        byte startKind = ensureMapCell(px, startIdx, sgx * sp + sp / 2, sgz * sp + sp / 2, hasHeights, cellKind, cellH, cellPen);
+        boolean startOnGrass = (startKind == 5);
+        double grassEscapeRadius = Math.max(12.0, sp * 2.0);
+        int bestRoadIdx = -1;
+        double bestRoadDist = Double.POSITIVE_INFINITY;
 
         while (heapSize > 0 && expanded < 110000) {
             if ((expanded & 511) == 0 && expanded > 0 && System.nanoTime() > deadline) {
@@ -961,6 +968,13 @@ public final class RoadGraph {
             int cz0 = gz * sp + sp / 2;
             byte curKind = ensureMapCell(px, curIdx, cx0, cz0, hasHeights, cellKind, cellH, cellPen);
             boolean curPaved = (curKind == 2 || curKind == 3);
+            if (curKind != 1 && curKind != 5 && curIdx != startIdx) {
+                double dEnd = Math.hypot(cx0 - bx, cz0 - bz);
+                if (dEnd < bestRoadDist) {
+                    bestRoadDist = dEnd;
+                    bestRoadIdx = curIdx;
+                }
+            }
             for (int di = 0; di < DIRS.length; di++) {
                 int[] d = DIRS[di];
                 int nx = gx + d[0];
@@ -976,6 +990,12 @@ public final class RoadGraph {
                     continue;
                 }
                 boolean dstGrass = (nk == 5);
+                if (dstGrass) {
+                    // 严禁中段切草坪抄近路：仅在起点本身处于草地边缘且仍在脱困半径内时允许迈出
+                    if (!(startOnGrass && curKind == 5 && Math.hypot(nx0 - ax, nz0 - az) <= grassEscapeRadius)) {
+                        continue;
+                    }
+                }
                 boolean dstPaved = (nk == 2 || nk == 3);
                 boolean clean = (nk == 2);
                 double obsPen = cellPen[nIdx];
@@ -1088,7 +1108,12 @@ public final class RoadGraph {
         }
 
         if (foundIdx < 0) {
-            return null;
+            // 终点在草地/无路区域时，回退至已沿道路逼近终点的最近合法路面节点
+            if (bestRoadIdx >= 0 && bestRoadDist < straight - 4.0) {
+                foundIdx = bestRoadIdx;
+            } else {
+                return null;
+            }
         }
 
         List<double[]> raw = new ArrayList<>();
@@ -1136,7 +1161,7 @@ public final class RoadGraph {
             }
         }
 
-        // 沿高度连续且不跨草坪/建筑的道路化简并每 12 格重采样（绝不因 bGrass 关闭 avoidGrass）
+        // 沿高度连续且不跨草坪/建筑的道路化简并每 12 格重采样（起点在草地时禁止跨越化简，严禁拉直线穿草地）
         List<double[]> simp = new ArrayList<>();
         simp.add(ordered.get(0));
         int idx = 0;
@@ -1145,15 +1170,17 @@ public final class RoadGraph {
             int lim = Math.min(ordered.size() - 1, idx + 14);
             double[] aPt = ordered.get(idx);
             boolean aGrass = isMapGrass(px.sampleABGR((int) Math.floor(aPt[0]), (int) Math.floor(aPt[2])));
-            for (int j = lim; j > idx + 1; j--) {
-                double[] bPt = ordered.get(j);
-                boolean bGrass = isMapGrass(px.sampleABGR((int) Math.floor(bPt[0]), (int) Math.floor(bPt[2])));
-                if (!aGrass && bGrass) {
-                    continue;
-                }
-                if (mapClearLine(px, aPt, bPt, !aGrass, hasHeights)) {
-                    best = j;
-                    break;
+            if (!aGrass) {
+                for (int j = lim; j > idx + 1; j--) {
+                    double[] bPt = ordered.get(j);
+                    boolean bGrass = isMapGrass(px.sampleABGR((int) Math.floor(bPt[0]), (int) Math.floor(bPt[2])));
+                    if (bGrass) {
+                        continue;
+                    }
+                    if (mapClearLine(px, aPt, bPt, true, hasHeights)) {
+                        best = j;
+                        break;
+                    }
                 }
             }
             simp.add(ordered.get(best));

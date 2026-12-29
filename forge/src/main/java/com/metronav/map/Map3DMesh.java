@@ -33,8 +33,8 @@ public final class Map3DMesh {
     static final int COARSE_DIV = 4;    // 远景：每格 8x8 方块
     static final int CN = N / COARSE_DIV;
     private static final short NO_HEIGHT = Short.MIN_VALUE;
-    private static final int MAX_GPU_REGIONS = 220;
-    private static final int MAX_FINE_GPU_REGIONS = 24;
+    private static final int MAX_GPU_REGIONS = computeGpuRegionLimit(Runtime.getRuntime().maxMemory());
+    private static final int MAX_FINE_GPU_REGIONS = computeFineGpuRegionLimit(Runtime.getRuntime().maxMemory());
     private static final int MAX_UPLOADS_PER_FRAME = 2;
     private static final float DEPTH_PER_BLOCK = 1.5f;
     private static volatile boolean interactivePanning = false;
@@ -47,8 +47,27 @@ public final class Map3DMesh {
         interactivePanning = panning;
     }
 
+    /** 按客户端可用堆内存分档确定常驻 GPU 区域上限，兼顾低配集显安全与大城 179+ 区域零驱逐。 */
+    public static int computeGpuRegionLimit(long maxHeapBytes) {
+        long gib = 1024L * 1024L * 1024L;
+        if (maxHeapBytes > 0 && maxHeapBytes <= 2L * gib) return 96;
+        if (maxHeapBytes > 0 && maxHeapBytes <= 4L * gib) return 160;
+        return 240;
+    }
+
+    public static int computeFineGpuRegionLimit(long maxHeapBytes) {
+        long gib = 1024L * 1024L * 1024L;
+        if (maxHeapBytes > 0 && maxHeapBytes <= 2L * gib) return 12;
+        if (maxHeapBytes > 0 && maxHeapBytes <= 4L * gib) return 18;
+        return 28;
+    }
+
     public static int maxGpuRegions() {
         return MAX_GPU_REGIONS;
+    }
+
+    public static int maxFineGpuRegions() {
+        return MAX_FINE_GPU_REGIONS;
     }
 
     /** CPU 网格：每顶点 x,h,z,u,v 五个 float + 一个明暗字节。 */
@@ -466,8 +485,9 @@ public final class Map3DMesh {
         SCRATCH_BASE_MV.set(RenderSystem.getModelViewMatrix()).mul(ctx.pose().last().pose());
         Matrix4f proj = RenderSystem.getProjectionMatrix();
 
-        // 交互拖动/惯性滑行期间暂停主线程 VBO 上传与 LRU 驱逐，杜绝拖动卡顿
-        int uploadBudget = interactivePanning ? 0 : MAX_UPLOADS_PER_FRAME;
+        // 交互拖动/惯性滑行期间禁止 LRU 驱逐与精细 VBO 上传，但允许最多 1 个缺失粗略远景 VBO 补齐以防长时间空白
+        int coarseUploadBudget = interactivePanning ? 1 : MAX_UPLOADS_PER_FRAME;
+        int fineUploadBudget = interactivePanning ? 0 : MAX_UPLOADS_PER_FRAME;
         int uploads = 0;
         for (int vi = 0; vi < VISIBLE_SCRATCH.size(); vi++) {
             MapCache.RegionTile tile = VISIBLE_SCRATCH.get(vi);
@@ -476,7 +496,7 @@ public final class Map3DMesh {
             // 先确保远景 LOD 就绪（体积小、生成快），放大后再升级为精细网格
             if (e.coarseVbo == null && !e.coarseEmpty) {
                 MeshData md = e.coarseData;
-                if (md != null && uploads < uploadBudget) {
+                if (md != null && uploads < coarseUploadBudget) {
                     if (md.vertexCount == 0) {
                         e.coarseEmpty = true;
                     } else {
@@ -490,7 +510,7 @@ public final class Map3DMesh {
             }
             if (useFine && e.fineVbo == null && !e.fineEmpty) {
                 MeshData md = e.fineData;
-                if (md != null && uploads < uploadBudget) {
+                if (md != null && uploads < fineUploadBudget) {
                     if (md.vertexCount == 0) {
                         e.fineEmpty = true;
                     } else {

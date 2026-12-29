@@ -402,5 +402,6 @@
   "metronav.nav.drive_roadside_hint": "车道止于路边（距终点约 %dm），请下车步行",
   "metronav.nav.drive_no_road_hint": "附近无连通车道，已断开车道引导，请下车步行",
   "metronav.map.card.drive_roadside": "驾车 %dm · 路边止步（余 %dm 步行）",
-  "metronav.map.card.drive_no_road": "无连通车道 · 已断开请步行"
+  "metronav.map.card.drive_no_road": "无连通车道 · 已断开请步行",
+  "metronav.map.card.kpi_gap": " + 约 %dm 步行"
 }

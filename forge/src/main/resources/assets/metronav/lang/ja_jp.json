@@ -402,5 +402,6 @@
   "metronav.nav.drive_roadside_hint": "車道は路肩で終了（目的地まで約%dm）、降車して徒歩へ",
   "metronav.nav.drive_no_road_hint": "接続道路がないため車道案内を中断しました。徒歩でお進みください",
   "metronav.map.card.drive_roadside": "車 %dm · 路肩停止（残り徒歩 %dm）",
-  "metronav.map.card.drive_no_road": "接続道路なし · 徒歩切替"
+  "metronav.map.card.drive_no_road": "接続道路なし · 徒歩切替",
+  "metronav.map.card.kpi_gap": " + 徒歩約%dm"
 }

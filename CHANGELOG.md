@@ -1,6 +1,14 @@
 # Changelog
 
-> 注意：历史版本（`v1.7.9-v57` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v58](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v58)**（Fabric & Forge｜MC 1.20.1 / 1.20.4，配套插件 `opPNciTY-MapLabels-1.5.4.jar`）。
+> 注意：历史版本（`v1.7.9-v58` 及更早版本）已过时，**不推荐使用**，请直接下载最新推荐版本 **[v1.7.9-v59](https://github.com/wuawa001/metronav/releases/tag/v1.7.9-v59)**（Fabric & Forge｜MC 1.20.1 / 1.20.4，配套插件 `opPNciTY-MapLabels-1.5.4.jar`）。
+
+## [1.7.9-v59] — v58 边界残留 5 项收口与自测入仓
+
+- **P3-A 断线保护与跨维度分槽**：`MapScreen` 持久化快照改为按世界+维度分槽的 8 槽 LRU 缓存，断线或卸载世界时（`worldKey` 为空）跳过保存绝不覆写有效路线；清除按钮仅清理当前维度槽位。
+- **P1-B 车站出入口严格匹配与地表高度对齐**：`RoutePlanner.isStationEntranceLabel` 要求以站名开头并收紧出入口正则（仅认 `入口/出口/进站口/出站口/站口/地铁口/[A-Z0-9东西南北]口/[0-9一二三四五六七八九十]号口`，显式排除路口/港口/河口/村口等误配）；接入点高度优先贴合地面层而非地下站台 Y。
+- **P2-B 宏观道路中段硬禁穿草地**：`RoadGraph.findMapRoadPath` 将草地由 8.5 倍代价改为硬禁行（仅起点本身在草地边缘时允许 12m 内脱困上路，上路后严禁中途再进草地），终点位于草地时自动回退至沿路最接近终点的合法路面节点并在化简阶段禁止跨草拉直。
+- **P2-A 兜底尾段里程对齐与断开步行缺口明示**：`NavigationSession.appendTailToDestination` 补上的步行尾段纳入 `plannedDistance` 与 `totalDistance`，杜绝剩余里程大于总里程的倒挂；行程卡片总览行在驾车路边断开时附注剩余步行距离（`+ 约 Xm 步行`）。
+- **P3-B 显存分档与自测入仓**：`Map3DMesh` 按客户端内存动态设置 GPU 区域上限（`<=2GB: 96/12`、`<=4GB: 160/18`、`>4GB: 240/28`），拖动期间暂停驱逐与精细上传但允许补齐 1 个缺失远景粗网格减少空白；将 `src/test/java/com/metronav/nav/MetroNavV59SelfTest.java` 正式提交入仓以便独立复现全部自测与量化基准。
 
 ## [1.7.9-v58] — 实测 6 项专项修复（步行方向/车站入口/联运总里程/车道禁穿草地/路线持久化/地图流畅度）
 

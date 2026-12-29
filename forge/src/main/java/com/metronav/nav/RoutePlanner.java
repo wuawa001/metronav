@@ -114,6 +114,17 @@ public final class RoutePlanner {
             this.totalDistance = sum;
         }
 
+        /** 若方案含路边断开的驾车段，返回断开处距目标点的剩余步行距离（米），供路线卡片明示。 */
+        public double disconnectedWalkGapMeters() {
+            double gap = 0.0;
+            for (Leg l : legs) {
+                if (l != null && l.isDrive() && l.roadDisconnected && Double.isFinite(l.roadGapMeters) && l.roadGapMeters > 0.0) {
+                    gap += l.roadGapMeters;
+                }
+            }
+            return gap;
+        }
+
         public String routeSignature() {
             StringBuilder sb = new StringBuilder();
             for (Leg l : legs) {
@@ -540,23 +551,80 @@ public final class RoutePlanner {
     }
 
     private static final double STATION_ACCESS_CLAMP = 120.0;
-    private static final String[] ENTRANCE_KEYWORDS = {"口", "入口", "出口", "进站", "出站", "exit", "entrance"};
+    private static final String[] EXPLICIT_ENTRANCE_KEYWORDS = {
+            "入口", "出口", "进站口", "出站口", "站口", "地铁口", "进站", "出站", "exit", "entrance"
+    };
+    private static final String[] EXCLUDED_NON_ENTRANCE_WORDS = {
+            "路口", "港口", "河口", "村口", "渡口", "岔口", "街口", "门口", "巷口", "山口", "洞口", "谷口", "海口", "江口", "水口"
+    };
+    private static final java.util.regex.Pattern SHORT_GATE_PATTERN =
+            java.util.regex.Pattern.compile("^(?:[a-z][0-9]?|[0-9]{1,2}|[东西南北中]|[一二三四五六七八九十])号?口$");
+
+    /**
+     * 严格校验地名标注是否为指定车站的轨道交通出入口（杜绝“城东路口/港口”及短站名子串误配）：
+     * 要求标注名以站名开头，显式排除道路/水系/地名后缀，仅认出入口关键词或规范口号（如 A口/1号口/东口）。
+     */
+    public static boolean isStationEntranceLabel(String stationName, String placeName) {
+        if (stationName == null || placeName == null) return false;
+        String baseName = stationName.trim().toLowerCase(java.util.Locale.ROOT);
+        if (baseName.endsWith("站") && baseName.length() > 1) {
+            baseName = baseName.substring(0, baseName.length() - 1);
+        }
+        if (baseName.isEmpty()) return false;
+        String pn = placeName.trim().toLowerCase(java.util.Locale.ROOT);
+        if (!pn.startsWith(baseName)) return false;
+        String rest = pn.substring(baseName.length()).trim();
+        if (rest.startsWith("站")) {
+            rest = rest.substring(1).trim();
+        }
+        while (!rest.isEmpty() && (rest.charAt(0) == '-' || rest.charAt(0) == '_' || rest.charAt(0) == '·' || rest.charAt(0) == ' ')) {
+            rest = rest.substring(1);
+        }
+        if (rest.isEmpty()) return false;
+        for (String bad : EXCLUDED_NON_ENTRANCE_WORDS) {
+            if (rest.contains(bad)) return false;
+        }
+        for (String kw : EXPLICIT_ENTRANCE_KEYWORDS) {
+            if (rest.contains(kw)) return true;
+        }
+        return SHORT_GATE_PATTERN.matcher(rest).matches();
+    }
 
     /**
      * 解析车站出入口接入点（三级降级策略，避免步行距离按大站站台中心多算 100~200m）：
      * <ol>
-     *   <li>优先匹配 {@link MapPlaceStore} 中带车站名与出入口关键词（如“城东A口/入口”）且在站区 220m 内的标注点；</li>
-     *   <li>次选使用 MTR 站区包围盒（按 ±120m 钳位）最近边界点（玩家已在站区内时返回当前位置，步行距离为 0）；</li>
+     *   <li>优先匹配 {@link MapPlaceStore} 中以站名开头且符合出入口规范（如“城东A口/入口”，排除路口/港口）且在站区 220m 内的标注点；</li>
+     *   <li>次选使用 MTR 站区包围盒（按 ±120m 钳位）最近边界点（玩家已在站区内时与 NavigationSession 进站判定一致，步行距离归 0）；</li>
      *   <li>若无入口标注且站区无有效包围盒，回退到车站中心坐标 (sn.x, sn.y, sn.z)。</li>
      * </ol>
      */
     public static double[] stationAccessPoint(RailwayIndex.StationNode sn, double fromX, double fromY, double fromZ) {
+        return stationAccessPoint(sn, null, fromX, fromY, fromZ);
+    }
+
+    public static double[] stationAccessPoint(RailwayIndex.StationNode sn, ClientLevel level,
+                                              double fromX, double fromY, double fromZ) {
         List<MapPlaceStore.Place> places = Collections.emptyList();
         try {
             places = MapPlaceStore.get().all();
         } catch (Throwable ignored) {
         }
-        return stationAccessPoint(sn, fromX, fromY, fromZ, places);
+        double[] pt = stationAccessPoint(sn, fromX, fromY, fromZ, places);
+        if (level != null && pt != null && pt.length >= 3) {
+            // 入口通常位于地面层，深埋地下站不能强行用地下站台 Y 造成垂直穿地寻路
+            double groundY = RoadGraph.standY(level, (int) Math.floor(pt[0]), (int) Math.floor(pt[2]), fromY, 2);
+            if (!Double.isNaN(groundY) && Math.abs(groundY - fromY) <= 24.0) {
+                pt[1] = groundY;
+            } else {
+                double surfY = WalkPlanner.surfaceY(level, pt[0], pt[2], Double.NaN);
+                if (!Double.isNaN(surfY) && Math.abs(surfY - fromY) <= 18.0) {
+                    pt[1] = surfY;
+                } else {
+                    pt[1] = fromY;
+                }
+            }
+        }
+        return pt;
     }
 
     public static double[] stationAccessPoint(RailwayIndex.StationNode sn, double fromX, double fromY, double fromZ,
@@ -578,26 +646,12 @@ public final class RoutePlanner {
             cMaxZ = sn.z;
         }
 
-        // Tier 1: Explicit station entrance pin in MapPlaceStore (e.g. "城东A口", "城东入口")
+        // Tier 1: Explicit station entrance pin in MapPlaceStore (strict prefix + transit entrance match)
         if (places != null && !places.isEmpty() && sn.name != null && !sn.name.isEmpty()) {
-            String baseName = sn.name.trim().toLowerCase(java.util.Locale.ROOT);
-            if (baseName.endsWith("站") && baseName.length() > 1) {
-                baseName = baseName.substring(0, baseName.length() - 1);
-            }
             MapPlaceStore.Place bestPin = null;
             double bestDist = Double.MAX_VALUE;
             for (MapPlaceStore.Place p : places) {
-                if (p == null || p.name == null) continue;
-                String pn = p.name.trim().toLowerCase(java.util.Locale.ROOT);
-                if (!pn.contains(baseName)) continue;
-                boolean hasKw = false;
-                for (String kw : ENTRANCE_KEYWORDS) {
-                    if (pn.contains(kw)) {
-                        hasKw = true;
-                        break;
-                    }
-                }
-                if (!hasKw) continue;
+                if (p == null || !isStationEntranceLabel(sn.name, p.name)) continue;
                 double boxDx = Math.max(0.0, Math.max(cMinX - p.x, p.x - cMaxX));
                 double boxDz = Math.max(0.0, Math.max(cMinZ - p.z, p.z - cMaxZ));
                 if (Math.hypot(boxDx, boxDz) > 220.0) continue;
@@ -608,14 +662,14 @@ public final class RoutePlanner {
                 }
             }
             if (bestPin != null) {
-                return new double[]{bestPin.x, sn.y, bestPin.z};
+                return new double[]{bestPin.x, fromY, bestPin.z};
             }
         }
 
         // Tier 2: Station footprint boundary (0m if already inside; 1.5m inset from nearest edge if outside)
         if (validBox) {
             if (fromX >= cMinX - 0.5 && fromX <= cMaxX + 0.5 && fromZ >= cMinZ - 0.5 && fromZ <= cMaxZ + 0.5) {
-                return new double[]{fromX, sn.y, fromZ};
+                return new double[]{fromX, fromY, fromZ};
             }
             double bx = Math.max(cMinX, Math.min(cMaxX, fromX));
             double bz = Math.max(cMinZ, Math.min(cMaxZ, fromZ));
@@ -627,7 +681,7 @@ public final class RoutePlanner {
                 bx += (toCx / toCLen) * inset;
                 bz += (toCz / toCLen) * inset;
             }
-            return new double[]{bx, sn.y, bz};
+            return new double[]{bx, fromY, bz};
         }
 
         // Tier 3: Fallback to station center
@@ -779,8 +833,8 @@ public final class RoutePlanner {
             return null;
         }
         double walkSpeed = Math.max(0.5, cfg.walkSpeedMps);
-        double[] oAccess = stationAccessPoint(mc.origin, px, py, pz);
-        double[] dAccess = stationAccessPoint(mc.dest, dx, dy, dz);
+        double[] oAccess = stationAccessPoint(mc.origin, level, px, py, pz);
+        double[] dAccess = stationAccessPoint(mc.dest, level, dx, dy, dz);
         List<double[]> w1 = originWalkCache.computeIfAbsent(mc.origin.id,
                 id -> WalkPlanner.path(level, px, py, pz, oAccess[0], oAccess[1], oAccess[2]));
         List<double[]> w2 = destWalkCache.computeIfAbsent(mc.dest.id,
@@ -1042,8 +1096,8 @@ public final class RoutePlanner {
                                                Map<Long, List<double[]>> dWalkCache) {
         if (mc == null || mc.metro == null || mc.metro.legs.isEmpty()) return null;
         double driveSpeed = Math.max(4.0, cfg.driveSpeedMps);
-        double[] oAccess = stationAccessPoint(mc.origin, px, py, pz);
-        double[] dAccess = stationAccessPoint(mc.dest, dx, dy, dz);
+        double[] oAccess = stationAccessPoint(mc.origin, level, px, py, pz);
+        double[] dAccess = stationAccessPoint(mc.dest, level, dx, dy, dz);
         DrivePathEntry d1Entry = oDriveCache.computeIfAbsent(mc.origin.id,
                 id -> computeDriveEntry(level, px, py, pz, oAccess[0], oAccess[1], oAccess[2]));
         List<double[]> d1Pts = d1Entry.points;
@@ -1209,7 +1263,7 @@ public final class RoutePlanner {
         double walkTargetY = dy;
         double walkTargetZ = dz;
         if (exactDestStation != null && Math.hypot(dx - exactDestStation.x, dz - exactDestStation.z) <= 8.0) {
-            double[] stAccess = stationAccessPoint(exactDestStation, px, py, pz);
+            double[] stAccess = stationAccessPoint(exactDestStation, level, px, py, pz);
             walkTargetX = stAccess[0];
             walkTargetY = stAccess[1];
             walkTargetZ = stAccess[2];
@@ -1257,8 +1311,8 @@ public final class RoutePlanner {
         Plan metro = null;
         double metroTotalSec = Double.MAX_VALUE;
         if (mc != null) {
-            double[] oAccess = stationAccessPoint(mc.origin, px, py, pz);
-            double[] dAccess = stationAccessPoint(mc.dest, dx, dy, dz);
+            double[] oAccess = stationAccessPoint(mc.origin, level, px, py, pz);
+            double[] dAccess = stationAccessPoint(mc.dest, level, dx, dy, dz);
             w1 = WalkPlanner.path(level, px, py, pz, oAccess[0], oAccess[1], oAccess[2]);
             w2 = WalkPlanner.path(level, dAccess[0], dAccess[1], dAccess[2], dx, dy, dz);
             // R4: Seed caches so planMixedAlternatives never recomputes these walks

@@ -502,8 +502,9 @@ public class NavigationSession {
         alertUntilMs = 0L;
         lastNextStationWpIdx = -1;
         recomputeChain();
-        totalDistance = plan.totalDistance;
-        estSeconds = plan.estSeconds;
+        // 错站兜底追加步行尾段时同步纳入总里程，彻底消除「剩余里程 > 总里程」倒挂
+        totalDistance = Math.max(plan.totalDistance, chain);
+        estSeconds = Math.max(plan.estSeconds, tailTravelSec.length > 0 ? tailTravelSec[0] : 0.0);
         try {
             Minecraft mc = Minecraft.getInstance();
             PersonalPlaceStore.get().recordRecent(mc, destinationName, destX, destY, destZ, destStationId);
@@ -562,7 +563,9 @@ public class NavigationSession {
                     false, false, 0, 0, 0, 0));
             waypointStation.add(0L);
         }
-        legs.add(new LegView(RoutePlanner.WALK, I18n.tr("metronav.common.walk"), RoutePlanner.WALK_COLOR));
+        double tailLen = WalkPlanner.pathLength(pts);
+        legs.add(new LegView(RoutePlanner.WALK, I18n.tr("metronav.common.walk"), RoutePlanner.WALK_COLOR,
+                0L, null, tailLen, false, 0.0));
         debugLog("appendTail: endsAtWrongStation=" + endsAtWrongStation
                 + " lastStation=" + lastStation + " want=" + destStationId
                 + " gap=" + Math.round(gap) + " m, added " + (pts.size() - 1) + " walk points");
